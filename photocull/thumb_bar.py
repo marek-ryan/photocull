@@ -1,0 +1,165 @@
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, QSize, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PyQt6.QtWidgets import QHBoxLayout, QScrollArea, QWidget
+
+from .loader import ImageLoader
+from .state import AppState
+
+THUMB_W = 130
+THUMB_H = 95
+# Cell dimensions — widget that holds one thumbnail
+CELL_W = THUMB_W + 10   # 140
+CELL_H = THUMB_H + 20   # 115  (image + text row)
+# Strip height must fit: layout margins (top 4 + bot 4 = 8) + cell (115) + scrollbar (~18) + 4 buffer
+STRIP_H = CELL_H + 34   # 149
+
+_BG = QColor(24, 24, 24)
+_CELL_BG = QColor(42, 42, 42)
+_SEL_BORDER = QColor(65, 145, 235)
+_DEL_OVERLAY = QColor(0, 0, 0, 165)
+_NAME_FG = QColor(148, 148, 148)
+_DEL_LABEL = QColor(220, 55, 55)
+
+
+class _ThumbCell(QWidget):
+    clicked = pyqtSignal(int)
+
+    def __init__(self, idx: int, path: Path, state: AppState, parent=None):
+        super().__init__(parent)
+        self.idx = idx
+        self.path = path
+        self.state = state
+        self._pixmap: QPixmap | None = None
+        self._selected = False
+        self.setFixedSize(CELL_W, CELL_H)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        self._pixmap = pixmap
+        self.update()
+
+    def set_selected(self, selected: bool) -> None:
+        if self._selected != selected:
+            self._selected = selected
+            self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.fillRect(self.rect(), _BG)
+
+        img_x, img_y = 5, 3
+
+        if self._pixmap and not self._pixmap.isNull():
+            scaled = self._pixmap.scaled(
+                QSize(THUMB_W, THUMB_H),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            dx = img_x + (THUMB_W - scaled.width()) // 2
+            dy = img_y + (THUMB_H - scaled.height()) // 2
+            p.drawPixmap(dx, dy, scaled)
+
+            if self.state.is_delete(self.path):
+                p.fillRect(dx, dy, scaled.width(), scaled.height(), _DEL_OVERLAY)
+                font = QFont()
+                font.setPointSize(7)
+                font.setBold(True)
+                p.setFont(font)
+                p.setPen(_DEL_LABEL)
+                p.drawText(dx + 3, dy + 11, "DEL")
+        else:
+            p.fillRect(img_x, img_y, THUMB_W, THUMB_H, _CELL_BG)
+
+        if self._selected:
+            pen = QPen(_SEL_BORDER, 2)
+            p.setPen(pen)
+            p.drawRect(img_x, img_y, THUMB_W, THUMB_H)
+
+        name = self.path.name
+        if len(name) > 18:
+            name = name[:15] + "…"
+        font = QFont()
+        font.setPointSize(7)
+        p.setFont(font)
+        p.setPen(_NAME_FG)
+        # text sits below the image, within the remaining cell height
+        p.drawText(img_x, img_y + THUMB_H + 13, name)
+
+        p.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.idx)
+        super().mousePressEvent(event)
+
+
+class ThumbBar(QScrollArea):
+    image_selected = pyqtSignal(int)
+
+    def __init__(self, state: AppState, loader: ImageLoader, parent=None):
+        super().__init__(parent)
+        self.state = state
+        self.loader = loader
+        self._cells: list[_ThumbCell] = []
+
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFixedHeight(STRIP_H)
+        self.setWidgetResizable(False)
+        self.setStyleSheet("background: #181818; border: none; border-top: 1px solid #2a2a2a;")
+
+        self._container = QWidget()
+        self._layout = QHBoxLayout(self._container)
+        self._layout.setContentsMargins(6, 4, 6, 4)
+        self._layout.setSpacing(4)
+        self._container.setFixedHeight(CELL_H + 8)  # match layout margins exactly
+        self.setWidget(self._container)
+
+        loader.thumbnail_ready.connect(self._on_thumb_ready)
+        self._build_cells()
+
+    def _build_cells(self):
+        for idx, path in enumerate(self.state.images):
+            cell = _ThumbCell(idx, path, self.state)
+            cell.clicked.connect(self.image_selected.emit)
+            self._layout.addWidget(cell)
+            self._cells.append(cell)
+            self.loader.request_thumbnail(path)
+
+        spacing = self._layout.spacing()
+        margins = self._layout.contentsMargins()
+        total_w = (
+            len(self._cells) * CELL_W
+            + max(0, len(self._cells) - 1) * spacing
+            + margins.left()
+            + margins.right()
+        )
+        self._container.setFixedWidth(max(total_w, 1))
+
+    def rebuild(self) -> None:
+        for cell in self._cells:
+            self._layout.removeWidget(cell)
+            cell.deleteLater()
+        self._cells.clear()
+        self._build_cells()
+
+    def _on_thumb_ready(self, path: Path, pixmap: QPixmap) -> None:
+        for cell in self._cells:
+            if cell.path == path:
+                cell.set_pixmap(pixmap)
+                break
+
+    def set_selected(self, indices: set[int]) -> None:
+        for cell in self._cells:
+            cell.set_selected(cell.idx in indices)
+
+    def refresh_marks(self) -> None:
+        for cell in self._cells:
+            cell.update()
+
+    def scroll_to(self, idx: int) -> None:
+        if 0 <= idx < len(self._cells):
+            self.ensureWidgetVisible(self._cells[idx])
