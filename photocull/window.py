@@ -46,8 +46,9 @@ d               toggle delete for selected
 ?               show this help
 
 ── always ──────────────────────────────
-Tab         cycle active panel
-1 / 2 / 4   single / 2-up / quad layout
+Tab / Shift+Tab      cycle active panel forward / back
+Shift+h/j/k/l       jump to panel left/down/up/right
+1 / 2 / 4           single / 2-up / quad layout
 s           cycle sort  (name → new→old → old→new → size)
 Ctrl+D      move marked to trash
 ?           this help
@@ -559,6 +560,27 @@ class MainWindow(QMainWindow):
         else:
             self._handle_image_key(slot, key, shift)
 
+    def _shift_move_panel(self, key: int) -> None:
+        """Move active panel focus with Shift+hjkl."""
+        if self.mode == 1:
+            return
+        if self.mode == 2:
+            if key == Qt.Key.Key_H:
+                self._set_active(0)
+            elif key == Qt.Key.Key_L:
+                self._set_active(1)
+        else:  # 4-up: 2×2, panel index = row*2 + col
+            row, col = divmod(self.active_panel, 2)
+            if key == Qt.Key.Key_H:
+                col = max(0, col - 1)
+            elif key == Qt.Key.Key_L:
+                col = min(1, col + 1)
+            elif key == Qt.Key.Key_J:
+                row = min(1, row + 1)
+            elif key == Qt.Key.Key_K:
+                row = max(0, row - 1)
+            self._set_active(row * 2 + col)
+
     def _handle_grid_key(self, slot: int, key: int, shift: bool) -> None:
         gp = self._grid_panels[slot]
         n = len(self.state.images)
@@ -580,24 +602,49 @@ class MainWindow(QMainWindow):
         self._last_grid_key = (key, shift)  # non-g key resets gg chain
 
         if key == Qt.Key.Key_H:
-            gp.move(-1, 0)
+            if shift and not self._preview_mode:
+                self._shift_move_panel(key)
+            else:
+                gp.move(-1, 0)
         elif key == Qt.Key.Key_L:
-            gp.move(1, 0)
+            if shift and not self._preview_mode:
+                self._shift_move_panel(key)
+            else:
+                gp.move(1, 0)
         elif key == Qt.Key.Key_J:
-            gp.move(0, 1)
+            if shift and not self._preview_mode:
+                self._shift_move_panel(key)
+            else:
+                gp.move(0, 1)
         elif key == Qt.Key.Key_K:
-            gp.move(0, -1)
+            if shift and not self._preview_mode:
+                self._shift_move_panel(key)
+            else:
+                gp.move(0, -1)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._confirm_grid(slot)
         elif key == Qt.Key.Key_Escape:
             self._exit_grid(slot)
         elif key == Qt.Key.Key_D:
             self._grid_toggle_delete(slot)
-        elif key == Qt.Key.Key_Tab:
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             self._last_grid_key = None
-            self.active_panel = (self.active_panel + 1) % self.mode
+            delta = -1 if key == Qt.Key.Key_Backtab else 1
+            self.active_panel = (self.active_panel + delta) % self.mode
             self._update_highlights()
             self._update_status()
+        elif key == Qt.Key.Key_1:
+            if self._preview_mode:
+                self._exit_preview_mode()
+            self._set_mode(1)
+        elif key == Qt.Key.Key_2:
+            if self._preview_mode:
+                self._exit_preview_mode()
+            self._set_mode(2)
+        elif key == Qt.Key.Key_4:
+            if self._preview_mode:
+                self._exit_preview_mode()
+            self._set_mode(4)
         elif key == Qt.Key.Key_P:
             if self._preview_mode:
                 self._toggle_preview_mode()
@@ -611,12 +658,28 @@ class MainWindow(QMainWindow):
 
     def _handle_image_key(self, slot: int, key: int, shift: bool) -> None:
         if key == Qt.Key.Key_J:
-            self._move_panel(slot, -1)
+            if shift:
+                self._shift_move_panel(key)
+            else:
+                self._move_panel(slot, -1)
         elif key == Qt.Key.Key_K:
+            if shift:
+                self._shift_move_panel(key)
+            else:
+                self._move_panel(slot, 1)
+        elif key == Qt.Key.Key_L:
+            if shift:
+                self._shift_move_panel(key)
+            else:
+                self._move_panel(slot, 1)
+        elif key == Qt.Key.Key_Right:
             self._move_panel(slot, 1)
-        elif key in (Qt.Key.Key_L, Qt.Key.Key_Right):
-            self._move_panel(slot, 1)
-        elif key in (Qt.Key.Key_H, Qt.Key.Key_Left):
+        elif key == Qt.Key.Key_H:
+            if shift:
+                self._shift_move_panel(key)
+            else:
+                self._move_panel(slot, -1)
+        elif key == Qt.Key.Key_Left:
             self._move_panel(slot, -1)
         elif key == Qt.Key.Key_G and shift:
             self._jump_panel(slot, len(self.state.images) - 1)
@@ -628,8 +691,9 @@ class MainWindow(QMainWindow):
             self._unmark()
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._enter_grid(slot)
-        elif key == Qt.Key.Key_Tab:
-            self.active_panel = (self.active_panel + 1) % self.mode
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            delta = -1 if key == Qt.Key.Key_Backtab else 1
+            self.active_panel = (self.active_panel + delta) % self.mode
             self._update_highlights()
             self._update_status()
         elif key == Qt.Key.Key_P:
