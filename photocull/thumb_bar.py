@@ -127,7 +127,11 @@ class ThumbBar(QScrollArea):
             cell.clicked.connect(self.image_selected.emit)
             self._layout.addWidget(cell)
             self._cells.append(cell)
-            self.loader.request_thumbnail(path)
+            cached = self.loader.get_thumbnail(path)
+            if cached is not None:
+                cell.set_pixmap(cached)  # already in cache — apply immediately
+            else:
+                self.loader.request_thumbnail(path)  # will arrive via signal
 
         spacing = self._layout.spacing()
         margins = self._layout.contentsMargins()
