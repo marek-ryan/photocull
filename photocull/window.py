@@ -3,8 +3,10 @@ from pathlib import Path
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import (
+    QDialog,
     QGridLayout,
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QSizePolicy,
@@ -20,39 +22,192 @@ from .loader import ImageLoader
 from .state import AppState, SortKey
 from .thumb_bar import ThumbBar
 
-HELP_TEXT = """\
-── image mode ──────────────────────────
-k / l / →   next image (active panel)
-j / h / ←   prev image (active panel)
-g / G       first / last image
-d           toggle mark for deletion
-u           unmark (keep)
-Enter       open grid view for this panel
-p           preview mode (grid + live preview)
+class HelpDialog(QDialog):
+    _BG         = "#161616"
+    _HEADER_BG  = "#111111"
+    _SECTION_BG = "#1e1e1e"
+    _BORDER     = "#2c2c2c"
+    _ACCENT     = "#4191eb"
+    _KEY_BG     = "#121212"
+    _KEY_BORDER = "#363636"
+    _KEY_FG     = "#78bce0"
+    _DESC_FG    = "#6a6a7a"
+    _CLOSE_FG   = "#484858"
 
-── preview mode ────────────────────────
-h / j / k / l   navigate grid
-d               mark/unmark selected for deletion
-f               fullscreen preview (grid hidden, hjkl still active)
-Enter / p       exit preview mode
-gg / G          first / last image
+    _SECTIONS = [
+        ("IMAGE", [
+            ("j · h · ←",  "prev image"),
+            ("k · l · →",  "next image"),
+            ("g / G",       "first / last"),
+            ("d",           "toggle delete"),
+            ("u",           "unmark"),
+            ("Enter",       "open grid"),
+            ("p",           "preview mode"),
+        ]),
+        ("PREVIEW", [
+            ("h j k l",    "navigate grid"),
+            ("d",          "toggle delete"),
+            ("f",          "fullscreen"),
+            ("p / Enter",  "exit preview"),
+            ("gg / G",     "first / last"),
+        ]),
+        ("GRID", [
+            ("h j k l",    "navigate"),
+            ("gg / G",     "first / last"),
+            ("Enter",      "select & close"),
+            ("Esc",        "close"),
+            ("d",          "toggle delete"),
+            ("?",          "this help"),
+        ]),
+        ("PANELS", [
+            ("⇧ h / l",    "left / right panel"),
+            ("⇧ j / k",    "down / up panel"),
+            ("Tab",        "next panel"),
+            ("⇧ Tab",      "prev panel"),
+        ]),
+        ("LAYOUT", [
+            ("1",          "single"),
+            ("2",          "two-up"),
+            ("4",          "quad"),
+            ("s",          "cycle sort"),
+        ]),
+        ("GLOBAL", [
+            ("Ctrl+D",     "move to trash"),
+            ("?",          "help"),
+            ("q",          "quit"),
+        ]),
+    ]
 
-── grid mode (per panel) ───────────────
-h / j / k / l   navigate grid
-gg / G          first / last
-Enter           select image, close grid
-Esc             close grid (no change)
-d               toggle delete for selected
-?               show this help
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("photocull — keys")
+        self.setModal(True)
+        self.setStyleSheet(f"""
+            QDialog {{ background: {self._BG}; }}
+            QWidget {{ background: {self._BG}; color: #c0c0c0; border: none; }}
+        """)
+        self._build()
 
-── always ──────────────────────────────
-Tab / Shift+Tab      cycle active panel forward / back
-Shift+h/j/k/l       jump to panel left/down/up/right
-1 / 2 / 4           single / 2-up / quad layout
-s           cycle sort  (name → new→old → old→new → size)
-Ctrl+D      move marked to trash
-?           this help
-q           quit"""
+    def _build(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ── header ────────────────────────────────────────────────────────────
+        header = QWidget()
+        header.setFixedHeight(42)
+        header.setStyleSheet(f"background: {self._HEADER_BG};")
+        h_lay = QHBoxLayout(header)
+        h_lay.setContentsMargins(16, 0, 16, 0)
+
+        title_lbl = QLabel("KEYBOARD SHORTCUTS")
+        title_lbl.setStyleSheet(f"""
+            color: {self._ACCENT};
+            font-family: monospace;
+            font-size: 12px;
+            font-weight: 800;
+            letter-spacing: 2px;
+            background: transparent;
+        """)
+        close_lbl = QLabel("? · Space · Esc  to close")
+        close_lbl.setStyleSheet(f"""
+            color: {self._CLOSE_FG};
+            font-family: monospace;
+            font-size: 10px;
+            font-style: italic;
+            background: transparent;
+        """)
+        h_lay.addWidget(title_lbl)
+        h_lay.addStretch()
+        h_lay.addWidget(close_lbl)
+
+        sep = QWidget()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet(f"background: {self._BORDER};")
+
+        # ── section grid ──────────────────────────────────────────────────────
+        body = QWidget()
+        body.setStyleSheet(f"background: {self._BG};")
+        grid = QGridLayout(body)
+        grid.setContentsMargins(12, 12, 12, 12)
+        grid.setSpacing(8)
+        for i, (sec_title, items) in enumerate(self._SECTIONS):
+            grid.addWidget(self._make_section(sec_title, items), i // 3, i % 3)
+
+        root.addWidget(header)
+        root.addWidget(sep)
+        root.addWidget(body, stretch=1)
+
+        self.resize(760, 450)
+
+    def _make_section(self, title: str, items: list) -> QWidget:
+        outer = QWidget()
+        outer.setObjectName("sec")
+        outer.setStyleSheet(f"""
+            QWidget#sec {{
+                background: {self._SECTION_BG};
+                border: 1px solid {self._BORDER};
+                border-radius: 4px;
+            }}
+        """)
+        vbox = QVBoxLayout(outer)
+        vbox.setContentsMargins(8, 7, 8, 8)
+        vbox.setSpacing(2)
+
+        sec_title = QLabel(title)
+        sec_title.setStyleSheet(f"""
+            color: {self._ACCENT};
+            font-family: monospace;
+            font-size: 10px;
+            font-weight: 900;
+            letter-spacing: 1px;
+            padding-bottom: 4px;
+            border-bottom: 1px solid {self._BORDER};
+            background: transparent;
+        """)
+        vbox.addWidget(sec_title)
+
+        for key_text, desc_text in items:
+            row = QWidget()
+            row.setStyleSheet("background: transparent;")
+            r_lay = QHBoxLayout(row)
+            r_lay.setContentsMargins(0, 1, 0, 1)
+            r_lay.setSpacing(7)
+
+            key_lbl = QLabel(key_text)
+            key_lbl.setStyleSheet(f"""
+                color: {self._KEY_FG};
+                background: {self._KEY_BG};
+                border: 1px solid {self._KEY_BORDER};
+                border-radius: 3px;
+                font-family: monospace;
+                font-size: 10px;
+                font-weight: 700;
+                padding: 1px 5px;
+            """)
+
+            desc_lbl = QLabel(desc_text)
+            desc_lbl.setStyleSheet(f"""
+                color: {self._DESC_FG};
+                font-family: monospace;
+                font-size: 10px;
+                background: transparent;
+            """)
+
+            r_lay.addWidget(key_lbl)
+            r_lay.addWidget(desc_lbl)
+            r_lay.addStretch()
+            vbox.addWidget(row)
+
+        vbox.addStretch()
+        return outer
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Space,
+                           Qt.Key.Key_Question, Qt.Key.Key_Slash):
+            self.accept()
+        else:
+            super().keyPressEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -652,7 +807,7 @@ class MainWindow(QMainWindow):
             if self._preview_mode:
                 self._toggle_preview_fullscreen()
         elif key in (Qt.Key.Key_Question, Qt.Key.Key_Slash):
-            QMessageBox.information(self, "photocull — keys", HELP_TEXT)
+            HelpDialog(self).exec()
         elif key == Qt.Key.Key_Q:
             self.close()
 
@@ -707,7 +862,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_4:
             self._set_mode(4)
         elif key in (Qt.Key.Key_Question, Qt.Key.Key_Slash):
-            QMessageBox.information(self, "photocull — keys", HELP_TEXT)
+            HelpDialog(self).exec()
         elif key == Qt.Key.Key_Q:
             self.close()
 
