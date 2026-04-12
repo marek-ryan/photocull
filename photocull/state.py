@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
 
+from send2trash import send2trash
+
 SUPPORTED_EXTS = {
     ".jpg", ".jpeg", ".png", ".tiff", ".tif",
     ".webp", ".bmp", ".heic", ".heif",
@@ -88,9 +90,9 @@ class AppState:
         deleted = 0
         for path in to_delete:
             try:
-                path.unlink()
+                send2trash(str(path))
                 deleted += 1
-            except OSError:
+            except Exception:
                 pass
         self.images = [p for p in self.images if p not in to_delete]
         self.marks = {}

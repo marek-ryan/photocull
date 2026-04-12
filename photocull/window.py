@@ -405,7 +405,7 @@ class MainWindow(QMainWindow):
         reply = QMessageBox.question(
             self,
             "Confirm deletion",
-            f"Permanently delete {count} image(s)?\n\nThis cannot be undone.",
+            f"Move {count} image(s) to trash?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
@@ -530,7 +530,7 @@ class MainWindow(QMainWindow):
         reply = QMessageBox.question(
             self,
             "Quit",
-            f"{count} image(s) marked for deletion.\n\nDelete them now before quitting?",
+            f"{count} image(s) marked for deletion.\n\nMove them to trash before quitting?",
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.No
             | QMessageBox.StandardButton.Cancel,
