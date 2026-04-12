@@ -28,18 +28,28 @@ g / G       first / last image
 d           toggle mark for deletion
 u           unmark (keep)
 Enter       open grid view for this panel
+p           preview mode (grid + live preview)
+
+── preview mode ────────────────────────
+h / j / k / l   navigate grid
+d               mark/unmark selected for deletion
+f               fullscreen preview (grid hidden, hjkl still active)
+Enter / p       exit preview mode
+gg / G          first / last image
 
 ── grid mode (per panel) ───────────────
 h / j / k / l   navigate grid
+gg / G          first / last
 Enter           select image, close grid
 Esc             close grid (no change)
 d               toggle delete for selected
+?               show this help
 
 ── always ──────────────────────────────
 Tab         cycle active panel
 1 / 2 / 4   single / 2-up / quad layout
-s           cycle sort  (name → date ↓ → date ↑ → size)
-Ctrl+D      confirm and permanently delete marked
+s           cycle sort  (name → new→old → old→new → size)
+Ctrl+D      move marked to trash
 ?           this help
 q           quit"""
 
@@ -56,6 +66,8 @@ class MainWindow(QMainWindow):
         self.panel_imgs: list[int | None] = [i if i < n else None for i in range(4)]
         self._slot_mode: list[str] = ["image"] * 4  # "image" | "grid"
         self._last_grid_key: tuple[int, bool] | None = None  # for gg detection
+        self._preview_mode = False       # grid-left + live-preview-right
+        self._preview_fullscreen = False # preview mode with grid hidden
 
         self.setWindowTitle("photocull")
         self.resize(1400, 900)
@@ -115,6 +127,7 @@ class MainWindow(QMainWindow):
             self._img_panels[i].panel_clicked.connect(lambda _=None, s=i: self._set_active(s))
             self._grid_panels[i].panel_clicked.connect(lambda _=None, s=i: self._set_active(s))
             self._grid_panels[i].image_confirmed.connect(lambda idx, s=i: self._confirm_grid(s, idx))
+            self._grid_panels[i].selection_changed.connect(lambda idx, s=i: self._on_grid_selection_changed(s, idx))
 
         self.thumb_bar = ThumbBar(self.state, self.loader)
         self.thumb_bar.image_selected.connect(self._on_thumb_clicked)
@@ -220,6 +233,102 @@ class MainWindow(QMainWindow):
                         paths.append(self.state.images[t])
         self.loader.prefetch(paths)
 
+    # ── preview mode ──────────────────────────────────────────────────────────
+
+    def _toggle_preview_mode(self) -> None:
+        if self._preview_mode:
+            self._exit_preview_mode()
+        else:
+            self._enter_preview_mode()
+
+    def _enter_preview_mode(self) -> None:
+        self._preview_fullscreen = False
+        base = self.panel_imgs[self.active_panel] or 0
+        # Ensure we are in 2-up layout
+        if self.mode != 2:
+            self.panel_imgs[0] = base
+            self.panel_imgs[1] = base
+            self.panel_imgs[2] = None
+            self.panel_imgs[3] = None
+            self.mode = 2
+            self._apply_mode()
+        else:
+            self.panel_imgs[0] = base
+            self.panel_imgs[1] = base
+        self._preview_mode = True
+        # Left panel (slot 0) = grid navigator
+        self._slot_mode[0] = "grid"
+        self._grid_panels[0].set_selection(base)
+        self._stacks[0].setCurrentIndex(1)
+        # Right panel (slot 1) = image preview, follows grid
+        self._slot_mode[1] = "image"
+        self._stacks[1].setCurrentIndex(0)
+        self._refresh_panel(1)
+        self.active_panel = 0
+        self._update_highlights()
+        self._update_status()
+
+    def _exit_preview_mode(self) -> None:
+        self._preview_mode = False
+        self._preview_fullscreen = False
+        # Restore left panel to image view showing whatever was selected
+        confirmed_idx = self._grid_panels[0].selection
+        self.panel_imgs[0] = confirmed_idx
+        self._slot_mode[0] = "image"
+        self._stacks[0].setCurrentIndex(0)
+        # Rebuild layout so stack[0] is visible again (may have been hidden in fullscreen)
+        self._apply_mode()
+        self._refresh_panel(0)
+        self._sync_thumb_selection()
+        self._update_highlights()
+        self._update_status()
+
+    def _toggle_preview_fullscreen(self) -> None:
+        self._preview_fullscreen = not self._preview_fullscreen
+        self._rebuild_preview_layout()
+        self._update_status()
+
+    def _rebuild_preview_layout(self) -> None:
+        """Rebuild the preview 2-up layout, optionally hiding the grid panel."""
+        while self._comp_holder.count():
+            item = self._comp_holder.takeAt(0)
+            w = item.widget()
+            if w:
+                w.hide()
+                w.setParent(None)  # type: ignore[call-overload]
+        for stack in self._stacks:
+            stack.hide()
+            stack.setParent(None)  # type: ignore[call-overload]
+
+        inner = QWidget()
+        lay = QHBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        if not self._preview_fullscreen:
+            lay.addWidget(self._stacks[0])
+            self._stacks[0].show()
+        lay.addWidget(self._stacks[1])
+        self._stacks[1].show()
+        self._comp_holder.addWidget(inner)
+
+    def _on_grid_selection_changed(self, slot: int, idx: int) -> None:
+        """Live-update the preview panel when navigating the grid in preview mode."""
+        if not self._preview_mode or slot != 0:
+            return
+        preview_slot = 1
+        self.panel_imgs[preview_slot] = idx
+        # Show thumbnail immediately, full image loads in background
+        path = self.state.images[idx]
+        full = self.loader.get_full(path)
+        if full is not None:
+            self._img_panels[preview_slot].set_image(path, full)
+        else:
+            self._img_panels[preview_slot].set_image(path, self.loader.get_thumbnail(path))
+            self.loader.request_full(path)
+        self.thumb_bar.scroll_to(idx)
+        self._sync_thumb_selection()
+        self._update_status()
+
     # ── status ────────────────────────────────────────────────────────────────
 
     def _update_status(self) -> None:
@@ -229,7 +338,12 @@ class MainWindow(QMainWindow):
         d = self.state.delete_count()
         slot_mode = self._slot_mode[self.active_panel]
         parts = [str(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
-        if slot_mode == "grid":
+        if self._preview_mode:
+            if self._preview_fullscreen:
+                parts.append("PREVIEW FULLSCREEN  hjkl navigate · d delete · f split · p exit")
+            else:
+                parts.append("PREVIEW  hjkl navigate · d delete · f fullscreen · p exit")
+        elif slot_mode == "grid":
             parts.append("GRID")
         if d:
             parts.append(f"{d} to delete — Ctrl+D")
@@ -301,6 +415,9 @@ class MainWindow(QMainWindow):
         self._update_status()
 
     def _exit_grid(self, slot: int) -> None:
+        if self._preview_mode and slot == 0:
+            self._exit_preview_mode()
+            return
         self._slot_mode[slot] = "image"
         self._stacks[slot].setCurrentIndex(0)
         self._update_highlights()
@@ -481,6 +598,14 @@ class MainWindow(QMainWindow):
             self.active_panel = (self.active_panel + 1) % self.mode
             self._update_highlights()
             self._update_status()
+        elif key == Qt.Key.Key_P:
+            if self._preview_mode:
+                self._toggle_preview_mode()
+        elif key == Qt.Key.Key_F:
+            if self._preview_mode:
+                self._toggle_preview_fullscreen()
+        elif key in (Qt.Key.Key_Question, Qt.Key.Key_Slash):
+            QMessageBox.information(self, "photocull — keys", HELP_TEXT)
         elif key == Qt.Key.Key_Q:
             self.close()
 
@@ -507,6 +632,8 @@ class MainWindow(QMainWindow):
             self.active_panel = (self.active_panel + 1) % self.mode
             self._update_highlights()
             self._update_status()
+        elif key == Qt.Key.Key_P:
+            self._toggle_preview_mode()
         elif key == Qt.Key.Key_S:
             self._cycle_sort()
         elif key == Qt.Key.Key_1:

@@ -28,7 +28,8 @@ class GridPanel(QWidget):
     """Full-panel grid of thumbnails. hjkl to navigate, Enter/double-click to select."""
 
     panel_clicked = pyqtSignal()
-    image_confirmed = pyqtSignal(int)  # image index
+    image_confirmed = pyqtSignal(int)   # image index — confirmed selection
+    selection_changed = pyqtSignal(int) # image index — fires on every navigation step
 
     def __init__(self, state: AppState, loader: ImageLoader, parent=None):
         super().__init__(parent)
@@ -59,10 +60,15 @@ class GridPanel(QWidget):
         self._sel = max(0, min(n - 1, idx))
         self._ensure_visible()
         self.update()
+        self.selection_changed.emit(self._sel)
 
     def move(self, dcol: int, drow: int) -> None:
         n = len(self.state.images)
         if not n:
+            return
+        if dcol and not drow:
+            # h/l: linear move so reaching end of a row wraps to adjacent row
+            self.set_selection(max(0, min(n - 1, self._sel + dcol)))
             return
         cols = self._n_cols()
         row, col = divmod(self._sel, cols)
