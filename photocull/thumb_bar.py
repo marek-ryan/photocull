@@ -34,6 +34,7 @@ class _ThumbCell(QWidget):
         self._pixmap: QPixmap | None = None
         self._selected = False
         self.setFixedSize(CELL_W, CELL_H)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_pixmap(self, pixmap: QPixmap) -> None:
@@ -110,8 +111,12 @@ class ThumbBar(QScrollArea):
         self.setFixedHeight(STRIP_H)
         self.setWidgetResizable(False)
         self.setStyleSheet("background: #181818; border: none; border-top: 1px solid #2a2a2a;")
+        # Never take keyboard focus — arrow keys must reach the main window
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.viewport().setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self._container = QWidget()
+        self._container.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._layout = QHBoxLayout(self._container)
         self._layout.setContentsMargins(6, 4, 6, 4)
         self._layout.setSpacing(4)
