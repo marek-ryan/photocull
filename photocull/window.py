@@ -43,6 +43,11 @@ class HelpDialog(QDialog):
             ("u",           "unmark"),
             ("Enter",       "open grid"),
             ("p",           "preview mode"),
+            ("+ / =",       "zoom in"),
+            ("-",           "zoom out"),
+            ("0",           "reset zoom"),
+            ("scroll",      "zoom in / out"),
+            ("drag",        "pan when zoomed"),
         ]),
         ("PREVIEW", [
             ("h j k l",    "navigate grid"),
@@ -50,6 +55,8 @@ class HelpDialog(QDialog):
             ("f",          "fullscreen"),
             ("p / Enter",  "exit preview"),
             ("gg / G",     "first / last"),
+            ("+ / -",      "zoom preview"),
+            ("0",          "reset zoom"),
         ]),
         ("GRID", [
             ("h j k l",    "navigate"),
@@ -806,6 +813,15 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_F:
             if self._preview_mode:
                 self._toggle_preview_fullscreen()
+        elif key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            if self._preview_mode:
+                self._img_panels[1].zoom_in()
+        elif key == Qt.Key.Key_Minus:
+            if self._preview_mode:
+                self._img_panels[1].zoom_out()
+        elif key == Qt.Key.Key_0:
+            if self._preview_mode:
+                self._img_panels[1].reset_zoom()
         elif key in (Qt.Key.Key_Question, Qt.Key.Key_Slash):
             HelpDialog(self).exec()
         elif key == Qt.Key.Key_Q:
@@ -853,6 +869,12 @@ class MainWindow(QMainWindow):
             self._update_status()
         elif key == Qt.Key.Key_P:
             self._toggle_preview_mode()
+        elif key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self._img_panels[slot].zoom_in()
+        elif key == Qt.Key.Key_Minus:
+            self._img_panels[slot].zoom_out()
+        elif key == Qt.Key.Key_0:
+            self._img_panels[slot].reset_zoom()
         elif key == Qt.Key.Key_S:
             self._cycle_sort()
         elif key == Qt.Key.Key_1:
