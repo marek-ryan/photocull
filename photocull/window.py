@@ -47,6 +47,7 @@ class HelpDialog(QDialog):
             ("-",           "zoom out"),
             ("0",           "reset zoom"),
             ("scroll",      "zoom in / out"),
+            ("↑ ↓ ← →",    "pan when zoomed"),
             ("drag",        "pan when zoomed"),
         ]),
         ("PREVIEW", [
@@ -844,14 +845,18 @@ class MainWindow(QMainWindow):
             else:
                 self._move_panel(slot, 1)
         elif key == Qt.Key.Key_Right:
-            self._move_panel(slot, 1)
+            self._img_panels[slot].pan(40, 0)
         elif key == Qt.Key.Key_H:
             if shift:
                 self._shift_move_panel(key)
             else:
                 self._move_panel(slot, -1)
         elif key == Qt.Key.Key_Left:
-            self._move_panel(slot, -1)
+            self._img_panels[slot].pan(-40, 0)
+        elif key == Qt.Key.Key_Up:
+            self._img_panels[slot].pan(0, -40)
+        elif key == Qt.Key.Key_Down:
+            self._img_panels[slot].pan(0, 40)
         elif key == Qt.Key.Key_G and shift:
             self._jump_panel(slot, len(self.state.images) - 1)
         elif key == Qt.Key.Key_G:

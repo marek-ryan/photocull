@@ -76,6 +76,11 @@ class ImagePanel(QWidget):
         self._update_cursor()
         self.update()
 
+    def pan(self, dx: int, dy: int) -> None:
+        self._pan_x += dx
+        self._pan_y += dy
+        self.update()  # clamped in _clamped_geometry on next paint
+
     # ── internal ──────────────────────────────────────────────────────────────
 
     def _update_cursor(self) -> None:
