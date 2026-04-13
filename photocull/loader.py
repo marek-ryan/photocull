@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -10,16 +11,26 @@ try:
 except ImportError:
     pass
 
-THUMB_SIZE = (220, 165)
+THUMB_SIZE     = (220, 165)
+FULL_MAX_SIZE  = (2560, 2560)   # sufficient for culling + zoom; avoids 12MP in RAM
 FULL_CACHE_MAX = 12
-PREFETCH_AHEAD = 3
+
+# Persistent thumbnail cache — keyed by path+mtime, auto-invalidates on edit
+_DISK_CACHE = Path.home() / ".cache" / "photocull" / "thumbs"
+_DISK_CACHE.mkdir(parents=True, exist_ok=True)
+
+
+def _disk_key(path: Path) -> Path:
+    mtime = int(path.stat().st_mtime * 1000)
+    digest = hashlib.md5(f"{path}|{mtime}".encode()).hexdigest()
+    return _DISK_CACHE / f"{digest}.jpg"
 
 
 def _pil_to_qimage(img: Image.Image) -> QImage:
     img = img.convert("RGBA")
     raw = bytes(img.tobytes("raw", "RGBA"))
     qimg = QImage(raw, img.width, img.height, img.width * 4, QImage.Format.Format_RGBA8888)
-    return qimg.copy()  # owns its own data, safe across threads
+    return qimg.copy()
 
 
 class _Signals(QObject):
@@ -34,9 +45,15 @@ class _ThumbWorker(QRunnable):
 
     def run(self):
         try:
-            img = Image.open(self.path)
-            img = ImageOps.exif_transpose(img)
-            img.thumbnail(THUMB_SIZE, Image.LANCZOS)
+            cached = _disk_key(self.path)
+            if cached.exists():
+                img = Image.open(cached)
+            else:
+                img = Image.open(self.path)
+                img.draft("RGB", THUMB_SIZE)   # decode JPEG at reduced res (4–8× faster)
+                img = ImageOps.exif_transpose(img)
+                img.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
+                img.convert("RGB").save(cached, "JPEG", quality=82, optimize=True)
             self.signals.done.emit(self.path, _pil_to_qimage(img))
         except Exception:
             pass
@@ -51,7 +68,10 @@ class _FullWorker(QRunnable):
     def run(self):
         try:
             img = Image.open(self.path)
+            img.draft("RGB", FULL_MAX_SIZE)    # decode JPEG at reduced res
             img = ImageOps.exif_transpose(img)
+            if img.width > FULL_MAX_SIZE[0] or img.height > FULL_MAX_SIZE[1]:
+                img.thumbnail(FULL_MAX_SIZE, Image.Resampling.LANCZOS)
             self.signals.done.emit(self.path, _pil_to_qimage(img))
         except Exception:
             pass
@@ -59,21 +79,28 @@ class _FullWorker(QRunnable):
 
 class ImageLoader(QObject):
     thumbnail_ready = pyqtSignal(object, object)  # Path, QPixmap
-    full_ready = pyqtSignal(object, object)        # Path, QPixmap
+    full_ready      = pyqtSignal(object, object)  # Path, QPixmap
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._thumb_cache: dict[Path, QPixmap] = {}
-        self._full_cache: dict[Path, QPixmap] = {}
-        self._full_lru: list[Path] = []
+        self._full_cache:  dict[Path, QPixmap] = {}
+        self._full_lru:    list[Path]           = []
         self._pending_thumbs: set[Path] = set()
-        self._pending_full: set[Path] = set()
+        self._pending_full:   set[Path] = set()
 
         self._thumb_signals = _Signals()
         self._thumb_signals.done.connect(self._on_thumb)
 
         self._full_signals = _Signals()
         self._full_signals.done.connect(self._on_full)
+
+        # Separate pools so full-image loads never block thumbnail workers
+        self._thumb_pool = QThreadPool()
+        self._thumb_pool.setMaxThreadCount(4)
+
+        self._full_pool = QThreadPool()
+        self._full_pool.setMaxThreadCount(3)
 
     # ── thumbnails ────────────────────────────────────────────────────────────
 
@@ -84,7 +111,7 @@ class ImageLoader(QObject):
         if path in self._thumb_cache or path in self._pending_thumbs:
             return
         self._pending_thumbs.add(path)
-        QThreadPool.globalInstance().start(_ThumbWorker(path, self._thumb_signals))
+        self._thumb_pool.start(_ThumbWorker(path, self._thumb_signals))
 
     def _on_thumb(self, path: Path, qimage: QImage) -> None:
         self._pending_thumbs.discard(path)
@@ -101,7 +128,7 @@ class ImageLoader(QObject):
         if path in self._full_cache or path in self._pending_full:
             return
         self._pending_full.add(path)
-        QThreadPool.globalInstance().start(_FullWorker(path, self._full_signals))
+        self._full_pool.start(_FullWorker(path, self._full_signals))
 
     def _on_full(self, path: Path, qimage: QImage) -> None:
         self._pending_full.discard(path)
