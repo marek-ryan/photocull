@@ -219,7 +219,7 @@ class HelpDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, state: AppState, loader: ImageLoader):
+    def __init__(self, state: AppState, loader: ImageLoader, initial_idx: int = 0):
         super().__init__()
         self.state = state
         self.loader = loader
@@ -227,9 +227,15 @@ class MainWindow(QMainWindow):
         self.mode = 1
         self.active_panel = 0
         n = len(state.images)
-        self.panel_imgs: list[int | None] = [i if i < n else None for i in range(4)]
+        self.panel_imgs: list[int | None] = [
+            initial_idx if n else None,
+            1 if n > 1 else None,
+            2 if n > 2 else None,
+            3 if n > 3 else None,
+        ]
         self._slot_mode: list[str] = ["image"] * 4  # "image" | "grid"
-        self._last_grid_key: tuple[int, bool] | None = None  # for gg detection
+        self._last_grid_key: tuple[int, bool] | None = None   # for gg detection
+        self._last_image_key: tuple[int, bool] | None = None  # for gg detection
         self._preview_mode = False       # grid-left + live-preview-right
         self._preview_fullscreen = False # preview mode with grid hidden
 
@@ -396,6 +402,80 @@ class MainWindow(QMainWindow):
                     if 0 <= t < n:
                         paths.append(self.state.images[t])
         self.loader.prefetch(paths)
+
+    # ── IPC / directory switching ─────────────────────────────────────────────
+
+    def load_path_str(self, path_str: str) -> None:
+        """Slot for IPC signal (receives str, not Path)."""
+        self.load_path(Path(path_str))
+
+    def load_path(self, path: Path) -> None:
+        """Open a file or directory, switching context in the running instance."""
+        if path.is_file():
+            directory = path.parent
+            focus_file = path
+        else:
+            directory = path
+            focus_file = None
+
+        # Same directory — just jump to the file, no full rebuild
+        if directory == self.state.directory and focus_file:
+            if focus_file in self.state.images:
+                idx = self.state.images.index(focus_file)
+                self._exit_all_modes()
+                self.mode = 1
+                self.active_panel = 0
+                self.panel_imgs[0] = idx
+                self._apply_mode()
+                self._refresh_panel(0)
+                self.thumb_bar.scroll_to(idx)
+                self._sync_thumb_selection()
+                self._update_status()
+                self._raise()
+                return
+
+        # Different directory — full reload
+        self._exit_all_modes()
+        self.state = AppState.from_directory(directory)
+        for panel in self._img_panels:
+            panel.state = self.state
+        for panel in self._grid_panels:
+            panel.state = self.state
+        self.thumb_bar.state = self.state
+
+        n = len(self.state.images)
+        initial_idx = 0
+        if focus_file and focus_file in self.state.images:
+            initial_idx = self.state.images.index(focus_file)
+
+        self.mode = 1
+        self.active_panel = 0
+        self.panel_imgs = [
+            initial_idx if n else None,
+            1 if n > 1 else None,
+            2 if n > 2 else None,
+            3 if n > 3 else None,
+        ]
+        self._apply_mode()
+        self.thumb_bar.rebuild()
+        self._refresh_all()
+        self._update_status()
+        self._prefetch_visible()
+        self._raise()
+
+    def _exit_all_modes(self) -> None:
+        self._preview_mode = False
+        self._preview_fullscreen = False
+        self._last_grid_key = None
+        self._last_image_key = None
+        for slot in range(4):
+            self._slot_mode[slot] = "image"
+            self._stacks[slot].setCurrentIndex(0)
+
+    def _raise(self) -> None:
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
 
     # ── preview mode ──────────────────────────────────────────────────────────
 
@@ -829,6 +909,22 @@ class MainWindow(QMainWindow):
             self.close()
 
     def _handle_image_key(self, slot: int, key: int, shift: bool) -> None:
+        # gg / G — same pattern as grid mode
+        prev_img = self._last_image_key
+        self._last_image_key = (key, shift)
+
+        if key == Qt.Key.Key_G:
+            if shift:  # G → last
+                self._jump_panel(slot, len(self.state.images) - 1)
+                self._last_image_key = None
+            elif prev_img == (Qt.Key.Key_G, False):  # gg → first
+                self._jump_panel(slot, 0)
+                self._last_image_key = None
+            # else: first g, wait for second
+            return
+
+        self._last_image_key = (key, shift)
+
         if key == Qt.Key.Key_J:
             if shift:
                 self._shift_move_panel(key)
@@ -857,10 +953,6 @@ class MainWindow(QMainWindow):
             self._img_panels[slot].pan(0, 80)
         elif key == Qt.Key.Key_Down:
             self._img_panels[slot].pan(0, -80)
-        elif key == Qt.Key.Key_G and shift:
-            self._jump_panel(slot, len(self.state.images) - 1)
-        elif key == Qt.Key.Key_G:
-            self._jump_panel(slot, 0)
         elif key == Qt.Key.Key_D:
             self._toggle_delete()
         elif key == Qt.Key.Key_U:
