@@ -707,15 +707,11 @@ class MainWindow(QMainWindow):
                 deleted += 1
             except Exception:
                 failed.append(path)
+        saved = self._save_panel_paths()
         trashed = self._selected - set(failed)
         self.state.images = [p for p in self.state.images if p not in trashed]
         self.state.marks = {p: m for p, m in self.state.marks.items() if p not in trashed}
-        imgs_n = len(self.state.images)
-        for slot in range(4):
-            if self.panel_imgs[slot] is not None:
-                self.panel_imgs[slot] = (
-                    min(self.panel_imgs[slot], max(imgs_n - 1, 0)) if imgs_n else None
-                )
+        self._restore_panel_positions(saved)
         self._selected.clear()
         self.thumb_bar.rebuild()
         self._refresh_all()
@@ -726,15 +722,11 @@ class MainWindow(QMainWindow):
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str) -> None:
         if op == "move":
+            saved = self._save_panel_paths()
             moved = {p for p in self._selected if p not in failed}
             self.state.images = [p for p in self.state.images if p not in moved]
             self.state.marks = {p: m for p, m in self.state.marks.items() if p not in moved}
-            n = len(self.state.images)
-            for slot in range(4):
-                if self.panel_imgs[slot] is not None:
-                    self.panel_imgs[slot] = (
-                        min(self.panel_imgs[slot], max(n - 1, 0)) if n else None
-                    )
+            self._restore_panel_positions(saved)
             self.thumb_bar.rebuild()
             self._refresh_all()
         self._selected.clear()
@@ -1044,15 +1036,38 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
+            saved = self._save_panel_paths()
             deleted = self.state.execute_delete()
-            self._rebuild_after_delete()
+            self._rebuild_after_delete(saved)
             self._status.showMessage(f"Deleted {deleted} image(s).", 5000)
 
-    def _rebuild_after_delete(self) -> None:
+    def _save_panel_paths(self) -> list:
+        return [
+            self.state.images[self.panel_imgs[s]]
+            if (self.panel_imgs[s] is not None and self.panel_imgs[s] < len(self.state.images))
+            else None
+            for s in range(4)
+        ]
+
+    def _restore_panel_positions(self, saved: list) -> None:
+        """Re-resolve panel indices by saved path after state.images changes."""
+        path_to_idx = {p: i for i, p in enumerate(self.state.images)}
         n = len(self.state.images)
         for slot in range(4):
-            if self.panel_imgs[slot] is not None:
-                self.panel_imgs[slot] = min(self.panel_imgs[slot], max(n - 1, 0)) if n else None
+            sp = saved[slot]
+            if sp is None:
+                pass  # slot was empty; leave unchanged
+            elif sp in path_to_idx:
+                self.panel_imgs[slot] = path_to_idx[sp]
+            elif n > 0:
+                old = self.panel_imgs[slot]
+                self.panel_imgs[slot] = min(old if old is not None else 0, n - 1)
+            else:
+                self.panel_imgs[slot] = None
+
+    def _rebuild_after_delete(self, saved: list) -> None:
+        self._restore_panel_positions(saved)
+        for slot in range(4):
             if self._slot_mode[slot] == "grid":
                 self._exit_grid(slot)
         self.thumb_bar.rebuild()
