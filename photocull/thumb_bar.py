@@ -18,6 +18,7 @@ STRIP_H = CELL_H + 34   # 149
 _BG = QColor(24, 24, 24)
 _CELL_BG = QColor(42, 42, 42)
 _SEL_BORDER = QColor(65, 145, 235)
+_FILE_SEL_BORDER = QColor(232, 131, 78)
 _DEL_OVERLAY = QColor(0, 0, 0, 165)
 _NAME_FG = QColor(148, 148, 148)
 _DEL_LABEL = QColor(220, 55, 55)
@@ -33,6 +34,7 @@ class _ThumbCell(QWidget):
         self.state = state
         self._pixmap: QPixmap | None = None
         self._selected = False
+        self._file_sel = False
         self.setFixedSize(CELL_W, CELL_H)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -44,6 +46,11 @@ class _ThumbCell(QWidget):
     def set_selected(self, selected: bool) -> None:
         if self._selected != selected:
             self._selected = selected
+            self.update()
+
+    def set_file_selected(self, selected: bool) -> None:
+        if self._file_sel != selected:
+            self._file_sel = selected
             self.update()
 
     def paintEvent(self, _event):
@@ -73,6 +80,11 @@ class _ThumbCell(QWidget):
                 p.drawText(dx + 3, dy + 11, "DEL")
         else:
             p.fillRect(img_x, img_y, THUMB_W, THUMB_H, _CELL_BG)
+
+        if self._file_sel:
+            pen = QPen(_FILE_SEL_BORDER, 2)
+            p.setPen(pen)
+            p.drawRect(img_x - 3, img_y - 3, THUMB_W + 6, THUMB_H + 6)
 
         if self._selected:
             pen = QPen(_SEL_BORDER, 2)
@@ -164,6 +176,10 @@ class ThumbBar(QScrollArea):
     def set_selected(self, indices: set[int]) -> None:
         for cell in self._cells:
             cell.set_selected(cell.idx in indices)
+
+    def set_file_selection(self, paths: set[Path]) -> None:
+        for cell in self._cells:
+            cell.set_file_selected(cell.path in paths)
 
     def refresh_marks(self) -> None:
         for cell in self._cells:

@@ -22,6 +22,8 @@ _DEL_FG = QColor(220, 55, 55)
 _NAME_FG = QColor(140, 140, 140)
 _NAME_DEL_FG = QColor(110, 55, 55)
 _HINT_FG = QColor(65, 65, 65)
+_FILE_SEL_BG = QColor(232, 131, 78, 210)
+_FILE_SEL_FG = QColor(255, 255, 255, 225)
 
 
 class GridPanel(QWidget):
@@ -38,6 +40,7 @@ class GridPanel(QWidget):
         self._sel = 0
         self._scroll_row = 0
         self._active = False
+        self._file_sel: set[Path] = set()
         self.setMinimumSize(100, 100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         loader.thumbnail_ready.connect(self._on_thumb_ready)
@@ -52,6 +55,10 @@ class GridPanel(QWidget):
         if self._active != active:
             self._active = active
             self.update()
+
+    def set_file_selection(self, paths: set[Path]) -> None:
+        self._file_sel = paths
+        self.update()
 
     def set_selection(self, idx: int) -> None:
         n = len(self.state.images)
@@ -164,6 +171,16 @@ class GridPanel(QWidget):
                 p.setFont(font)
                 p.setPen(_DEL_FG)
                 p.drawText(img_rect.adjusted(4, 4, 0, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "DEL")
+
+            if path in self._file_sel:
+                bsz = 18
+                p.fillRect(cx + CELL_W - bsz, cy, bsz, bsz, _FILE_SEL_BG)
+                font = QFont()
+                font.setPointSize(8)
+                font.setBold(True)
+                p.setFont(font)
+                p.setPen(_FILE_SEL_FG)
+                p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, "✓")
 
             if idx == self._sel:
                 pen = QPen(_SEL_BORDER, 3)

@@ -6,13 +6,15 @@ from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from .state import AppState
 
-_DELETE_TINT  = QColor(180, 30, 30, 110)
+_DELETE_TINT   = QColor(180, 30, 30, 110)
 _ACTIVE_BORDER = QColor(65, 145, 235)
 _BG            = QColor(18, 18, 18)
 _LABEL_FG      = QColor(200, 200, 200)
 _PLACEHOLDER_FG = QColor(75, 75, 75)
 _ZOOM_FG       = QColor(220, 220, 220, 200)
 _ZOOM_BG       = QColor(0, 0, 0, 120)
+_SEL_BADGE_BG  = QColor(232, 131, 78, 210)
+_SEL_BADGE_FG  = QColor(255, 255, 255, 230)
 
 _ZOOM_MIN  = 1.0
 _ZOOM_MAX  = 12.0
@@ -28,6 +30,7 @@ class ImagePanel(QWidget):
         self._pixmap: QPixmap | None = None
         self._path: Path | None = None
         self._active = False
+        self._file_sel = False
         self._zoom: float = 1.0
         self._pan_x: float = 0.0
         self._pan_y: float = 0.0
@@ -50,6 +53,11 @@ class ImagePanel(QWidget):
     def set_active(self, active: bool) -> None:
         if self._active != active:
             self._active = active
+            self.update()
+
+    def set_file_selected(self, selected: bool) -> None:
+        if self._file_sel != selected:
+            self._file_sel = selected
             self.update()
 
     @property
@@ -164,6 +172,16 @@ class ImagePanel(QWidget):
             pen = QPen(_ACTIVE_BORDER, 3)
             p.setPen(pen)
             p.drawRect(rect.adjusted(1, 1, -2, -2))
+
+        if self._file_sel:
+            badge_sz = 22
+            p.fillRect(w - badge_sz, 0, badge_sz, badge_sz, _SEL_BADGE_BG)
+            font = QFont()
+            font.setPointSize(10)
+            font.setBold(True)
+            p.setFont(font)
+            p.setPen(_SEL_BADGE_FG)
+            p.drawText(w - badge_sz, 0, badge_sz, badge_sz, Qt.AlignmentFlag.AlignCenter, "✓")
 
         if self._path:
             font = QFont()

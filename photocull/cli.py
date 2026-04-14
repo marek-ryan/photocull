@@ -29,26 +29,26 @@ def _resolve(args: list[str]) -> tuple[Path, Path | None]:
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("usage: photocull <dir> | <image> [image ...]")
-        sys.exit(1)
+    if len(sys.argv) >= 2:
+        directory, focus_file = _resolve(sys.argv[1:])
 
-    directory, focus_file = _resolve(sys.argv[1:])
+        # ── try to hand off to a running instance ────────────────────────────
+        target = focus_file or directory
+        if try_send(target):
+            sys.exit(0)
 
-    # ── try to hand off to a running instance ────────────────────────────────
-    target = focus_file or directory
-    if try_send(target):
-        sys.exit(0)
+        state = AppState.from_directory(directory)
+        if not state.images:
+            print("No supported images found.")
+            sys.exit(1)
 
-    # ── no running instance — become the primary ──────────────────────────────
-    state = AppState.from_directory(directory)
-    if not state.images:
-        print("No supported images found.")
-        sys.exit(1)
-
-    initial_idx = 0
-    if focus_file and focus_file in state.images:
-        initial_idx = state.images.index(focus_file)
+        initial_idx = 0
+        if focus_file and focus_file in state.images:
+            initial_idx = state.images.index(focus_file)
+    else:
+        # No args — open with browser overlay
+        state = AppState(directory=Path.home(), images=[], marks={})
+        initial_idx = 0
 
     app = QApplication(sys.argv)
     app.setApplicationName("photocull")
