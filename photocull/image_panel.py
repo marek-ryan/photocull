@@ -4,17 +4,22 @@ from PyQt6.QtCore import QPoint, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
-from .state import AppState
+from .state import AppState, Mark
 
-_DELETE_TINT   = QColor(180, 30, 30, 110)
-_ACTIVE_BORDER = QColor(65, 145, 235)
-_BG            = QColor(18, 18, 18)
-_LABEL_FG      = QColor(200, 200, 200)
+_DELETE_TINT    = QColor(180, 30, 30, 110)
+_ACTIVE_BORDER  = QColor(65, 145, 235)
+_BG             = QColor(18, 18, 18)
+_LABEL_FG       = QColor(200, 200, 200)
 _PLACEHOLDER_FG = QColor(75, 75, 75)
-_ZOOM_FG       = QColor(220, 220, 220, 200)
-_ZOOM_BG       = QColor(0, 0, 0, 120)
-_SEL_BADGE_BG  = QColor(232, 131, 78, 210)
-_SEL_BADGE_FG  = QColor(255, 255, 255, 230)
+_ZOOM_FG        = QColor(220, 220, 220, 200)
+_ZOOM_BG        = QColor(0, 0, 0, 120)
+
+# (badge_bg, badge_fg, letter)
+_SEL_BADGE = {
+    Mark.SELECT_A: (QColor(65, 145, 235, 210),  QColor(255, 255, 255, 230), "A"),
+    Mark.SELECT_B: (QColor(90, 181, 106, 210),   QColor(255, 255, 255, 230), "B"),
+    Mark.SELECT_C: (QColor(224, 176, 74, 210),   QColor(30,  30,  30,  230), "C"),
+}
 
 _ZOOM_MIN  = 1.0
 _ZOOM_MAX  = 12.0
@@ -30,7 +35,7 @@ class ImagePanel(QWidget):
         self._pixmap: QPixmap | None = None
         self._path: Path | None = None
         self._active = False
-        self._file_sel = False
+        self._sel_mark: Mark | None = None
         self._zoom: float = 1.0
         self._pan_x: float = 0.0
         self._pan_y: float = 0.0
@@ -55,9 +60,9 @@ class ImagePanel(QWidget):
             self._active = active
             self.update()
 
-    def set_file_selected(self, selected: bool) -> None:
-        if self._file_sel != selected:
-            self._file_sel = selected
+    def set_sel_mark(self, mark: Mark | None) -> None:
+        if self._sel_mark != mark:
+            self._sel_mark = mark
             self.update()
 
     @property
@@ -173,15 +178,16 @@ class ImagePanel(QWidget):
             p.setPen(pen)
             p.drawRect(rect.adjusted(1, 1, -2, -2))
 
-        if self._file_sel:
+        if self._sel_mark and self._sel_mark in _SEL_BADGE:
+            badge_bg, badge_fg, letter = _SEL_BADGE[self._sel_mark]
             badge_sz = 22
-            p.fillRect(w - badge_sz, 0, badge_sz, badge_sz, _SEL_BADGE_BG)
+            p.fillRect(w - badge_sz, 0, badge_sz, badge_sz, badge_bg)
             font = QFont()
             font.setPointSize(10)
             font.setBold(True)
             p.setFont(font)
-            p.setPen(_SEL_BADGE_FG)
-            p.drawText(w - badge_sz, 0, badge_sz, badge_sz, Qt.AlignmentFlag.AlignCenter, "✓")
+            p.setPen(badge_fg)
+            p.drawText(w - badge_sz, 0, badge_sz, badge_sz, Qt.AlignmentFlag.AlignCenter, letter)
 
         if self._path:
             font = QFont()

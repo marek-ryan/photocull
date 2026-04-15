@@ -11,7 +11,13 @@ SUPPORTED_EXTS = {
 
 
 class Mark(Enum):
-    DELETE = auto()
+    DELETE   = auto()
+    SELECT_A = auto()
+    SELECT_B = auto()
+    SELECT_C = auto()
+
+
+_SELECT_MARKS = frozenset({Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C})
 
 
 class SortKey(Enum):
@@ -37,7 +43,8 @@ class SortKey(Enum):
 class AppState:
     directory: Path
     images: list[Path]
-    marks: dict[Path, Mark] = field(default_factory=dict)
+    marks: dict[Path, Mark] = field(default_factory=dict)       # DELETE only
+    selections: dict[Path, Mark] = field(default_factory=dict)  # SELECT_A/B/C only
     sort_key: SortKey = field(default_factory=lambda: SortKey.DATE_OLDEST)
 
     @classmethod
@@ -84,6 +91,29 @@ class AppState:
 
     def delete_count(self) -> int:
         return sum(1 for m in self.marks.values() if m == Mark.DELETE)
+
+    def toggle_select(self, path: Path, mark: Mark) -> None:
+        """Toggle a selection mark. One image can only be in one selection."""
+        if self.selections.get(path) == mark:
+            self.selections.pop(path)
+        else:
+            self.selections[path] = mark
+
+    def get_selection(self, mark: Mark) -> list[Path]:
+        return [p for p, m in self.selections.items() if m == mark]
+
+    def active_selections(self) -> list[Mark]:
+        seen = set(self.selections.values())
+        return [m for m in (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C) if m in seen]
+
+    def selection_count(self, mark: Mark) -> int:
+        return sum(1 for m in self.selections.values() if m == mark)
+
+    def clear_selection(self, mark: Mark) -> None:
+        self.selections = {p: m for p, m in self.selections.items() if m != mark}
+
+    def clear_all_selections(self) -> None:
+        self.selections.clear()
 
     def execute_delete(self) -> int:
         to_delete = {p for p, m in self.marks.items() if m == Mark.DELETE}

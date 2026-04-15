@@ -5,7 +5,7 @@ from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from .loader import ImageLoader
-from .state import AppState
+from .state import AppState, Mark
 
 CELL_W = 180
 CELL_H = 140      # image portion
@@ -22,8 +22,13 @@ _DEL_FG = QColor(220, 55, 55)
 _NAME_FG = QColor(140, 140, 140)
 _NAME_DEL_FG = QColor(110, 55, 55)
 _HINT_FG = QColor(65, 65, 65)
-_FILE_SEL_BG = QColor(232, 131, 78, 210)
-_FILE_SEL_FG = QColor(255, 255, 255, 225)
+
+# (badge_bg, badge_fg, letter)
+_FILE_SEL_BADGE = {
+    Mark.SELECT_A: (QColor(65, 145, 235, 210),  QColor(255, 255, 255, 225), "A"),
+    Mark.SELECT_B: (QColor(90, 181, 106, 210),   QColor(255, 255, 255, 225), "B"),
+    Mark.SELECT_C: (QColor(224, 176, 74, 210),   QColor(30,  30,  30,  225), "C"),
+}
 
 
 class GridPanel(QWidget):
@@ -40,7 +45,7 @@ class GridPanel(QWidget):
         self._sel = 0
         self._scroll_row = 0
         self._active = False
-        self._file_sel: set[Path] = set()
+        self._file_marks: dict[Path, Mark] = {}
         self.setMinimumSize(100, 100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         loader.thumbnail_ready.connect(self._on_thumb_ready)
@@ -56,8 +61,8 @@ class GridPanel(QWidget):
             self._active = active
             self.update()
 
-    def set_file_selection(self, paths: set[Path]) -> None:
-        self._file_sel = paths
+    def set_file_selection(self, marks: dict[Path, Mark]) -> None:
+        self._file_marks = marks
         self.update()
 
     def set_selection(self, idx: int) -> None:
@@ -172,15 +177,17 @@ class GridPanel(QWidget):
                 p.setPen(_DEL_FG)
                 p.drawText(img_rect.adjusted(4, 4, 0, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "DEL")
 
-            if path in self._file_sel:
+            sel_mark = self._file_marks.get(path)
+            if sel_mark and sel_mark in _FILE_SEL_BADGE:
+                badge_bg, badge_fg, letter = _FILE_SEL_BADGE[sel_mark]
                 bsz = 18
-                p.fillRect(cx + CELL_W - bsz, cy, bsz, bsz, _FILE_SEL_BG)
+                p.fillRect(cx + CELL_W - bsz, cy, bsz, bsz, badge_bg)
                 font = QFont()
                 font.setPointSize(8)
                 font.setBold(True)
                 p.setFont(font)
-                p.setPen(_FILE_SEL_FG)
-                p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, "✓")
+                p.setPen(badge_fg)
+                p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, letter)
 
             if idx == self._sel:
                 pen = QPen(_SEL_BORDER, 3)

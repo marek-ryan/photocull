@@ -5,7 +5,7 @@ from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QScrollArea, QWidget
 
 from .loader import ImageLoader
-from .state import AppState
+from .state import AppState, Mark
 
 THUMB_W = 130
 THUMB_H = 95
@@ -18,10 +18,15 @@ STRIP_H = CELL_H + 34   # 149
 _BG = QColor(24, 24, 24)
 _CELL_BG = QColor(42, 42, 42)
 _SEL_BORDER = QColor(65, 145, 235)
-_FILE_SEL_BORDER = QColor(232, 131, 78)
 _DEL_OVERLAY = QColor(0, 0, 0, 165)
 _NAME_FG = QColor(148, 148, 148)
 _DEL_LABEL = QColor(220, 55, 55)
+
+_FILE_SEL_BORDER = {
+    Mark.SELECT_A: QColor(65, 145, 235),
+    Mark.SELECT_B: QColor(90, 181, 106),
+    Mark.SELECT_C: QColor(224, 176, 74),
+}
 
 
 class _ThumbCell(QWidget):
@@ -34,7 +39,7 @@ class _ThumbCell(QWidget):
         self.state = state
         self._pixmap: QPixmap | None = None
         self._selected = False
-        self._file_sel = False
+        self._sel_mark: Mark | None = None
         self.setFixedSize(CELL_W, CELL_H)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -48,9 +53,9 @@ class _ThumbCell(QWidget):
             self._selected = selected
             self.update()
 
-    def set_file_selected(self, selected: bool) -> None:
-        if self._file_sel != selected:
-            self._file_sel = selected
+    def set_sel_mark(self, mark: Mark | None) -> None:
+        if self._sel_mark != mark:
+            self._sel_mark = mark
             self.update()
 
     def paintEvent(self, _event):
@@ -81,8 +86,8 @@ class _ThumbCell(QWidget):
         else:
             p.fillRect(img_x, img_y, THUMB_W, THUMB_H, _CELL_BG)
 
-        if self._file_sel:
-            pen = QPen(_FILE_SEL_BORDER, 2)
+        if self._sel_mark and self._sel_mark in _FILE_SEL_BORDER:
+            pen = QPen(_FILE_SEL_BORDER[self._sel_mark], 2)
             p.setPen(pen)
             p.drawRect(img_x - 3, img_y - 3, THUMB_W + 6, THUMB_H + 6)
 
@@ -177,9 +182,9 @@ class ThumbBar(QScrollArea):
         for cell in self._cells:
             cell.set_selected(cell.idx in indices)
 
-    def set_file_selection(self, paths: set[Path]) -> None:
+    def set_file_selection(self, marks: dict[Path, Mark]) -> None:
         for cell in self._cells:
-            cell.set_file_selected(cell.path in paths)
+            cell.set_sel_mark(marks.get(cell.path))
 
     def refresh_marks(self) -> None:
         for cell in self._cells:

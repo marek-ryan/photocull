@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTimer
+from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
@@ -20,7 +20,7 @@ from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
-from .state import AppState, SortKey
+from .state import AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
 
 
@@ -273,15 +273,17 @@ class HelpOverlay(_BaseOverlay):
         ]),
         ("MARK & DELETE", [
             ("x",            "toggle delete mark"),
-            ("u",            "unmark"),
             ("Ctrl+D",       "confirm & trash marked"),
         ]),
         ("SELECT & FILE OPS", [
-            ("Space",        "toggle selection"),
-            ("m",            "move selected"),
-            ("c",            "copy selected"),
-            ("d",            "delete selected"),
-            ("Esc",          "clear selection"),
+            ("Space",        "toggle selection A"),
+            ("e",            "toggle selection B"),
+            ("r",            "toggle selection C"),
+            ("m",            "move selection"),
+            ("c",            "copy selection"),
+            ("d",            "trash selection"),
+            ("u",            "clear selection"),
+            ("Esc",          "clear all selections"),
         ]),
         ("ZOOM & PAN", [
             ("+ / =",        "zoom in"),
@@ -291,7 +293,6 @@ class HelpOverlay(_BaseOverlay):
         ]),
         ("BROWSE", [
             ("o",            "toggle overlay browser"),
-            ("e",            "open current dir in browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
             ("j / k",        "move cursor"),
@@ -418,6 +419,150 @@ class HelpOverlay(_BaseOverlay):
         p.end()
 
 
+# ── selection picker overlay ──────────────────────────────────────────────────
+
+class SelectionPickerOverlay(_BaseOverlay):
+    picked = pyqtSignal(object)  # emits Mark
+
+    _DISMISS = (Qt.Key.Key_Escape,)  # Space/e/r are selection keys here, not dismiss
+
+    _COLORS = {
+        Mark.SELECT_A: "#4191eb",
+        Mark.SELECT_B: "#5ab56a",
+        Mark.SELECT_C: "#e0b04a",
+    }
+    _KEY_LABELS = {
+        Mark.SELECT_A: "Space",
+        Mark.SELECT_B: "e",
+        Mark.SELECT_C: "r",
+    }
+    _NAMES = {
+        Mark.SELECT_A: "A",
+        Mark.SELECT_B: "B",
+        Mark.SELECT_C: "C",
+    }
+    _OP_NAMES = {
+        "move":   "MOVE",
+        "copy":   "COPY",
+        "delete": "TRASH",
+        "clear":  "CLEAR",
+    }
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self._active: list[Mark] = []
+        self.setMinimumWidth(340)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(28, 22, 28, 24)
+        outer.setSpacing(0)
+        self._vbox = outer
+
+    def show_for(self, op: str, active: list[Mark], state: AppState) -> None:
+        self._active = list(active)
+        while self._vbox.count():
+            item = self._vbox.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+
+        op_name = self._OP_NAMES[op]
+        title = QLabel(f"PICK SELECTION  →  {op_name}")
+        title.setStyleSheet(
+            "color:#4191eb;font:900 14px monospace;letter-spacing:2px;"
+            "background:transparent;padding-bottom:12px;"
+        )
+        self._vbox.addWidget(title)
+
+        sep = QWidget()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet("background:#3a3a4a;")
+        self._vbox.addWidget(sep)
+
+        spacer = QWidget()
+        spacer.setFixedHeight(12)
+        spacer.setStyleSheet("background:transparent;")
+        self._vbox.addWidget(spacer)
+
+        for mark in active:
+            cnt = state.selection_count(mark)
+            color = self._COLORS[mark]
+            key_text = self._KEY_LABELS[mark]
+            name = self._NAMES[mark]
+
+            row = QWidget()
+            row.setStyleSheet("background:transparent;")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 5, 0, 5)
+            rl.setSpacing(16)
+
+            key_lbl = QLabel(key_text)
+            key_lbl.setStyleSheet(
+                f"color:{color};background:#1a1a2a;border:2px solid {color};"
+                "border-radius:4px;font:700 13px monospace;padding:4px 10px;"
+            )
+            key_lbl.setMinimumWidth(70)
+            key_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            desc_lbl = QLabel(f"Selection {name}   {cnt} image{'s' if cnt != 1 else ''}")
+            desc_lbl.setStyleSheet(
+                f"color:#e0e0e0;font:13px monospace;background:transparent;"
+            )
+
+            rl.addWidget(key_lbl)
+            rl.addWidget(desc_lbl)
+            rl.addStretch()
+            self._vbox.addWidget(row)
+
+        spacer2 = QWidget()
+        spacer2.setFixedHeight(10)
+        spacer2.setStyleSheet("background:transparent;")
+        self._vbox.addWidget(spacer2)
+
+        sep2 = QWidget()
+        sep2.setFixedHeight(1)
+        sep2.setStyleSheet("background:#2a2a3a;")
+        self._vbox.addWidget(sep2)
+
+        spacer3 = QWidget()
+        spacer3.setFixedHeight(8)
+        spacer3.setStyleSheet("background:transparent;")
+        self._vbox.addWidget(spacer3)
+
+        hint = QLabel("Esc  cancel")
+        hint.setStyleSheet("color:#555565;font:10px monospace;background:transparent;")
+        self._vbox.addWidget(hint)
+
+        self.adjustSize()
+        win = self.parentWidget()
+        x = max(0, (win.width()  - self.width())  // 2)
+        y = max(0, (win.height() - self.height()) // 2)
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.setFocus()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#0d0d16"))
+        p.setPen(QPen(QColor("#4191eb"), 2))
+        p.drawRect(self.rect().adjusted(1, 1, -2, -2))
+        p.end()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        if key == Qt.Key.Key_Space and Mark.SELECT_A in self._active:
+            self.picked.emit(Mark.SELECT_A)
+            self._dismiss()
+        elif key == Qt.Key.Key_E and Mark.SELECT_B in self._active:
+            self.picked.emit(Mark.SELECT_B)
+            self._dismiss()
+        elif key == Qt.Key.Key_R and Mark.SELECT_C in self._active:
+            self.picked.emit(Mark.SELECT_C)
+            self._dismiss()
+        else:
+            super().keyPressEvent(event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, state: AppState, loader: ImageLoader, initial_idx: int = 0):
         super().__init__()
@@ -438,8 +583,8 @@ class MainWindow(QMainWindow):
         self._last_image_key: tuple[int, bool] | None = None  # for gg detection
         self._preview_mode = False       # grid-left + live-preview-right
         self._preview_fullscreen = False # preview mode with grid hidden
-        self._selected: set[Path] = set()    # paths marked for move/copy
-        self._pending_op: str | None = None  # "move" | "copy" while picking dest
+        self._pending_op: str | None = None   # "move" | "copy" | "delete"
+        self._pending_sel: Mark | None = None # selection chosen for pending op
         self._sidebar_pick_mode = False
         self._browser_active = False
 
@@ -448,6 +593,8 @@ class MainWindow(QMainWindow):
         self._dark_style()
         self._setup_ui()
         self._help_overlay = HelpOverlay(self)
+        self._sel_picker = SelectionPickerOverlay(self)
+        self._sel_picker.picked.connect(self._on_sel_picked)
         self._info_overlays: list[InfoOverlay] = [
             InfoOverlay(self._stacks[i]) for i in range(4)
         ]
@@ -677,8 +824,8 @@ class MainWindow(QMainWindow):
 
         # Different directory — full reload
         self._exit_all_modes()
-        self._selected.clear()
         self._pending_op = None
+        self._pending_sel = None
         self._sidebar_pick_mode = False
         self.state = AppState.from_directory(directory)
         for panel in self._img_panels:
@@ -758,9 +905,10 @@ class MainWindow(QMainWindow):
 
     def _on_sidebar_dest(self, path: Path) -> None:
         op = self._pending_op
+        sel = self._pending_sel
         self._cancel_pick_mode()
-        if op:
-            self._execute_file_op(path, op)
+        if op and sel:
+            self._execute_file_op(path, op, sel)
 
     # ── overlay browser ───────────────────────────────────────────────────────
 
@@ -795,13 +943,14 @@ class MainWindow(QMainWindow):
 
     def _on_embedded_dest(self, path: Path) -> None:
         op = self._pending_op
+        sel = self._pending_sel
         self._close_browser()
-        if op:
-            self._execute_file_op(path, op)
+        if op and sel:
+            self._execute_file_op(path, op, sel)
 
-    # ── selection / move / copy ───────────────────────────────────────────────
+    # ── selection / move / copy / delete ─────────────────────────────────────
 
-    def _toggle_selection(self) -> None:
+    def _toggle_selection(self, mark: Mark) -> None:
         slot = self.active_panel
         if self._slot_mode[slot] == "grid":
             gp = self._grid_panels[slot]
@@ -813,57 +962,84 @@ class MainWindow(QMainWindow):
             if idx is None or idx >= len(self.state.images):
                 return
             path = self.state.images[idx]
-        if path in self._selected:
-            self._selected.discard(path)
-        else:
-            self._selected.add(path)
+        self.state.toggle_select(path, mark)
         self._refresh_file_selection()
 
     def _refresh_file_selection(self) -> None:
         for slot in range(4):
             idx = self.panel_imgs[slot]
-            if idx is not None and idx < len(self.state.images):
-                self._img_panels[slot].set_file_selected(
-                    self.state.images[idx] in self._selected
-                )
-            else:
-                self._img_panels[slot].set_file_selected(False)
-            self._grid_panels[slot].set_file_selection(self._selected)
-        self.thumb_bar.set_file_selection(self._selected)
+            mark = (
+                self.state.selections.get(self.state.images[idx])
+                if idx is not None and idx < len(self.state.images)
+                else None
+            )
+            self._img_panels[slot].set_sel_mark(mark)
+            self._grid_panels[slot].set_file_selection(self.state.selections)
+        self.thumb_bar.set_file_selection(self.state.selections)
         self._update_status()
 
     def _confirm_clear_selection(self) -> None:
-        n = len(self._selected)
+        total = sum(self.state.selection_count(m)
+                    for m in (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C))
+        if not total:
+            return
         reply = QMessageBox.question(
             self,
             "Clear selection",
-            f"Clear selection of {n} image{'s' if n != 1 else ''}?",
+            f"Clear all selections ({total} image{'s' if total != 1 else ''})?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
-            self._selected.clear()
+            self.state.clear_all_selections()
             self._refresh_file_selection()
 
-    def _open_pick_mode(self, op: str) -> None:
-        if not self._selected:
+    def _start_op(self, op: str) -> None:
+        active = self.state.active_selections()
+        if not active:
             return
         self._pending_op = op
-        if self._sidebar.isVisible():
-            self._sidebar_pick_mode = True
-            self._sidebar.set_mode("pick")
-            self._sidebar.setFocus()
+        if len(active) == 1:
+            self._pending_sel = active[0]
+            self._open_pick_mode_for_sel()
         else:
-            self._open_overlay(mode="pick")
+            self._sel_picker.show_for(op, active, self.state)
+
+    def _on_sel_picked(self, mark: Mark) -> None:
+        self._pending_sel = mark
+        self._open_pick_mode_for_sel()
+
+    def _open_pick_mode_for_sel(self) -> None:
+        op = self._pending_op
+        sel = self._pending_sel
+        if op in ("move", "copy"):
+            if self._sidebar.isVisible():
+                self._sidebar_pick_mode = True
+                self._sidebar.set_mode("pick")
+                self._sidebar.setFocus()
+            else:
+                self._open_overlay(mode="pick")
+        elif op == "delete" and sel is not None:
+            self._confirm_delete_selected(sel)
+            self._pending_op = None
+            self._pending_sel = None
+        elif op == "clear" and sel is not None:
+            _names = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
+            self.state.clear_selection(sel)
+            self._refresh_file_selection()
+            self._status.showMessage(f"Selection {_names[sel]} cleared.", 3000)
+            self._pending_op = None
+            self._pending_sel = None
 
     def _cancel_pick_mode(self) -> None:
         self._pending_op = None
+        self._pending_sel = None
         self._sidebar_pick_mode = False
         self._sidebar.set_mode("open")
         self.setFocus()
 
-    def _execute_file_op(self, dest: Path, op: str) -> None:
-        paths = sorted(self._selected, key=lambda p: p.name)
+    def _execute_file_op(self, dest: Path, op: str, mark: Mark) -> None:
+        paths = sorted(self.state.get_selection(mark), key=lambda p: p.name)
         n = len(paths)
         op_name = "Move" if op == "move" else "Copy"
         reply = QMessageBox.question(
@@ -877,15 +1053,16 @@ class MainWindow(QMainWindow):
             return
         worker = FileOpWorker(paths, dest, op)
         worker.signals.done.connect(
-            lambda n_done, failed: self._on_file_op_done(n_done, failed, op)
+            lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark)
         )
         QThreadPool.globalInstance().start(worker)
 
-    def _confirm_delete_selected(self) -> None:
-        n = len(self._selected)
+    def _confirm_delete_selected(self, mark: Mark) -> None:
+        paths = self.state.get_selection(mark)
+        n = len(paths)
         reply = QMessageBox.question(
             self,
-            "Delete selected",
+            "Trash selected",
             f"Move {n} selected image{'s' if n != 1 else ''} to trash?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -894,18 +1071,18 @@ class MainWindow(QMainWindow):
             return
         from send2trash import send2trash
         deleted, failed = 0, []
-        for path in list(self._selected):
+        for path in list(paths):
             try:
                 send2trash(str(path))
                 deleted += 1
             except Exception:
                 failed.append(path)
         saved = self._save_panel_paths()
-        trashed = self._selected - set(failed)
+        trashed = set(paths) - set(failed)
         self.state.images = [p for p in self.state.images if p not in trashed]
         self.state.marks = {p: m for p, m in self.state.marks.items() if p not in trashed}
+        self.state.clear_selection(mark)
         self._restore_panel_positions(saved)
-        self._selected.clear()
         self.thumb_bar.rebuild()
         self._refresh_all()
         msg = f"Deleted {deleted} image{'s' if deleted != 1 else ''}."
@@ -913,16 +1090,17 @@ class MainWindow(QMainWindow):
             msg += f" {len(failed)} failed."
         self._status.showMessage(msg, 5000)
 
-    def _on_file_op_done(self, n_done: int, failed: list, op: str) -> None:
+    def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark) -> None:
         if op == "move":
             saved = self._save_panel_paths()
-            moved = {p for p in self._selected if p not in failed}
+            selection = self.state.get_selection(mark)
+            moved = {p for p in selection if p not in failed}
             self.state.images = [p for p in self.state.images if p not in moved]
             self.state.marks = {p: m for p, m in self.state.marks.items() if p not in moved}
             self._restore_panel_positions(saved)
             self.thumb_bar.rebuild()
             self._refresh_all()
-        self._selected.clear()
+        self.state.clear_selection(mark)
         self._refresh_file_selection()
         verb = "Moved" if op == "move" else "Copied"
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
@@ -1070,12 +1248,13 @@ class MainWindow(QMainWindow):
                 parts.append("PREVIEW  hjkl navigate · d delete · f fullscreen · p exit")
         elif slot_mode == "grid":
             parts.append("GRID")
-        if self._selected:
-            op = self._pending_op
-            if op:
-                parts.append(f"{len(self._selected)} selected — picking {op} dest")
-            else:
-                parts.append(f"{len(self._selected)} selected — m move · c copy · Esc clear")
+        active_sels = self.state.active_selections()
+        _sel_labels = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
+        if self._pending_op and self._pending_sel:
+            parts.append(f"picking {self._pending_op} dest for {_sel_labels[self._pending_sel]}")
+        elif active_sels:
+            sel_strs = [f"{_sel_labels[m]}:{self.state.selection_count(m)}" for m in active_sels]
+            parts.append(f"sel {' '.join(sel_strs)}  m move · c copy · d trash · Esc clear")
         if d:
             parts.append(f"{d} marked x — Ctrl+D confirms")
         parts.append("? help")
@@ -1311,6 +1490,10 @@ class MainWindow(QMainWindow):
             self._help_overlay.keyPressEvent(event)
             return
 
+        if self._sel_picker.isVisible():
+            self._sel_picker.keyPressEvent(event)
+            return
+
         if self._browser_active:
             self._embedded_browser.keyPressEvent(event)
             return
@@ -1393,8 +1576,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_X:
             self._grid_toggle_delete(slot)
         elif key == Qt.Key.Key_D:
-            if self._selected:
-                self._confirm_delete_selected()
+            self._start_op("delete")
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             self._last_grid_key = None
             delta = -1 if key == Qt.Key.Key_Backtab else 1
@@ -1429,11 +1611,15 @@ class MainWindow(QMainWindow):
             if self._preview_mode:
                 self._img_panels[1].reset_zoom()
         elif key == Qt.Key.Key_Space:
-            self._toggle_selection()
+            self._toggle_selection(Mark.SELECT_A)
+        elif key == Qt.Key.Key_E:
+            self._toggle_selection(Mark.SELECT_B)
+        elif key == Qt.Key.Key_R:
+            self._toggle_selection(Mark.SELECT_C)
         elif key == Qt.Key.Key_M:
-            self._open_pick_mode("move")
+            self._start_op("move")
         elif key == Qt.Key.Key_C:
-            self._open_pick_mode("copy")
+            self._start_op("copy")
         elif key == Qt.Key.Key_O:
             self._open_overlay("open")
         elif key == Qt.Key.Key_B:
@@ -1493,10 +1679,9 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_X:
             self._toggle_delete()
         elif key == Qt.Key.Key_D:
-            if self._selected:
-                self._confirm_delete_selected()
+            self._start_op("delete")
         elif key == Qt.Key.Key_U:
-            self._unmark()
+            self._start_op("clear")
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._enter_grid(slot)
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
@@ -1521,11 +1706,15 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_4:
             self._set_mode(4)
         elif key == Qt.Key.Key_Space:
-            self._toggle_selection()
+            self._toggle_selection(Mark.SELECT_A)
+        elif key == Qt.Key.Key_E:
+            self._toggle_selection(Mark.SELECT_B)
+        elif key == Qt.Key.Key_R:
+            self._toggle_selection(Mark.SELECT_C)
         elif key == Qt.Key.Key_M:
-            self._open_pick_mode("move")
+            self._start_op("move")
         elif key == Qt.Key.Key_C:
-            self._open_pick_mode("copy")
+            self._start_op("copy")
         elif key == Qt.Key.Key_O:
             self._open_overlay("open")
         elif key == Qt.Key.Key_B:
@@ -1533,7 +1722,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_I:
             self._show_image_info()
         elif key == Qt.Key.Key_Escape:
-            if self._selected:
+            if self.state.active_selections():
                 self._confirm_clear_selection()
         elif key in (Qt.Key.Key_Question, Qt.Key.Key_Slash):
             self._help_overlay.show_centered()
