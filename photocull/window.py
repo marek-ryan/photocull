@@ -290,11 +290,16 @@ class HelpOverlay(_BaseOverlay):
             ("↑ ↓ ← →",     "pan when zoomed"),
         ]),
         ("BROWSE", [
-            ("o",            "overlay browser"),
-            ("b",            "toggle sidebar"),
+            ("o",            "toggle overlay browser"),
+            ("e",            "open current dir in browser"),
+            ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
             ("j / k",        "move cursor"),
-            ("↵",            "load directory"),
+            ("↵",            "open current dir"),
+            ("e (in browser)", "enter child dir"),
+            ("m{c} / '{c}",  "set / jump to mark"),
+            ("''",           "jump to prev location"),
+            ("gh",           "go to home dir"),
             ("/",            "filter entries"),
         ]),
         ("GLOBAL", [
@@ -719,10 +724,16 @@ class MainWindow(QMainWindow):
     # ── sidebar ───────────────────────────────────────────────────────────────
 
     def _toggle_sidebar(self) -> None:
-        if self._sidebar.isVisible():
+        if not self._sidebar.isVisible():
+            self._open_sidebar()
+        elif self._sidebar_has_focus():
             self._on_sidebar_dismissed()
         else:
-            self._open_sidebar()
+            self._sidebar.setFocus()
+
+    def _sidebar_has_focus(self) -> bool:
+        fw = QApplication.focusWidget()
+        return fw is not None and (fw is self._sidebar or self._sidebar.isAncestorOf(fw))
 
     def _open_sidebar(self) -> None:
         self._sidebar.set_mode("open")

@@ -1,6 +1,8 @@
 """
 File browser for directory navigation and move/copy destination picking.
 """
+import json
+import os
 import shutil
 from pathlib import Path
 
@@ -12,6 +14,41 @@ from PyQt6.QtWidgets import (
 )
 
 from .state import SUPPORTED_EXTS
+
+
+# ── Shared browser state ──────────────────────────────────────────────────────
+
+_MARKS: dict[str, Path] = {}   # char → absolute directory path
+_PREV_DIR: Path | None = None  # last directory before most recent navigation
+
+_MARKS_FILE = (
+    Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    / "photocull" / "marks.json"
+)
+
+
+def _load_marks() -> None:
+    global _MARKS
+    try:
+        if _MARKS_FILE.exists():
+            data = json.loads(_MARKS_FILE.read_text())
+            _MARKS = {k: Path(v) for k, v in data.items()
+                      if isinstance(k, str) and len(k) == 1 and Path(v).is_dir()}
+    except Exception:
+        pass
+
+
+def _save_marks() -> None:
+    try:
+        _MARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _MARKS_FILE.write_text(
+            json.dumps({k: str(v) for k, v in _MARKS.items()}, indent=2)
+        )
+    except Exception:
+        pass
+
+
+_load_marks()
 
 
 # ── File operation worker ─────────────────────────────────────────────────────
@@ -86,6 +123,7 @@ class FileBrowserWidget(QWidget):
         self._filter_text = ""
         self._filtering = False
         self._rows: list[QWidget] = []
+        self._pending_key: str | None = None
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
         self._build_ui()
@@ -116,7 +154,7 @@ class FileBrowserWidget(QWidget):
         hl.setSpacing(8)
         self._mode_lbl = QLabel()
         self._path_lbl = QLabel()
-        self._path_lbl.setStyleSheet(f"color:{self._DIM};font:12px monospace;")
+        self._path_lbl.setStyleSheet(f"color:{self._DIM};font:13px 'JetBrains Mono';")
         self._path_lbl.setMinimumWidth(0)
         hl.addWidget(self._mode_lbl)
         hl.addWidget(self._path_lbl, 1)
@@ -131,12 +169,22 @@ class FileBrowserWidget(QWidget):
         fl.setContentsMargins(10, 0, 10, 0)
         fl.setSpacing(4)
         sl = QLabel("/")
-        sl.setStyleSheet(f"color:{self._ACC};font:bold 13px monospace;")
+        sl.setStyleSheet(f"color:{self._ACC};font:bold 14px 'JetBrains Mono';")
         self._ftxt = QLabel("")
-        self._ftxt.setStyleSheet("color:#e0e0e0;font:13px monospace;")
+        self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
         self._ftxt.setMinimumWidth(0)
         fl.addWidget(sl)
         fl.addWidget(self._ftxt, 1)
+
+        self._pbar = QWidget()
+        self._pbar.setFixedHeight(24)
+        self._pbar.setStyleSheet(f"background:#0e0e18;border-bottom:1px solid {self._BORD};")
+        self._pbar.hide()
+        pl = QHBoxLayout(self._pbar)
+        pl.setContentsMargins(10, 0, 10, 0)
+        self._plbl = QLabel("")
+        self._plbl.setStyleSheet(f"color:{self._ACC};font:bold 11px 'JetBrains Mono';")
+        pl.addWidget(self._plbl)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -154,16 +202,47 @@ class FileBrowserWidget(QWidget):
         self._vbox.setSpacing(0)
         self._scroll.setWidget(self._list)
 
-        hints = QLabel("h parent  j/k move  l enter dir  ↵ select  / filter  Esc close")
+        # Marks panel (shown when m/' pressed)
+        self._marks_panel = QWidget()
+        self._marks_panel.setStyleSheet(
+            f"background:#08080f;border-top:1px solid {self._BORD};"
+        )
+        self._marks_panel.hide()
+        mp_lay = QVBoxLayout(self._marks_panel)
+        mp_lay.setContentsMargins(0, 0, 0, 0)
+        mp_lay.setSpacing(0)
+        self._marks_hdr = QLabel()
+        self._marks_hdr.setFixedHeight(22)
+        self._marks_hdr.setStyleSheet(
+            f"color:{self._ACC};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
+            f"padding:0 10px;background:#050508;border-bottom:1px solid {self._BORD};"
+        )
+        self._marks_body = QWidget()
+        self._marks_body.setStyleSheet("background:#08080f;")
+        self._marks_vbox = QVBoxLayout(self._marks_body)
+        self._marks_vbox.setContentsMargins(0, 2, 0, 2)
+        self._marks_vbox.setSpacing(0)
+        marks_scroll = QScrollArea()
+        marks_scroll.setFixedHeight(120)
+        marks_scroll.setWidgetResizable(True)
+        marks_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        marks_scroll.setStyleSheet("QScrollArea{border:none;background:#08080f;}")
+        marks_scroll.setWidget(self._marks_body)
+        mp_lay.addWidget(self._marks_hdr)
+        mp_lay.addWidget(marks_scroll)
+
+        hints = QLabel("h/l parent/child  j/k move  ↵ open here  e child  m{c} mark  '{c} jump  '' back  gh home  / filter  Esc close")
         hints.setFixedHeight(20)
         hints.setStyleSheet(
-            f"color:#303040;font:10px monospace;padding:0 10px;"
+            f"color:#303040;font:10px 'JetBrains Mono';padding:0 10px;"
             f"background:{self._HDR};border-top:1px solid {self._BORD};"
         )
 
         root.addWidget(hdr)
         root.addWidget(self._fbar)
+        root.addWidget(self._pbar)
         root.addWidget(self._scroll, 1)
+        root.addWidget(self._marks_panel)
         root.addWidget(hints)
         self._update_header()
 
@@ -172,18 +251,24 @@ class FileBrowserWidget(QWidget):
         text = "PICK DESTINATION" if self._mode == "pick" else "BROWSE"
         self._mode_lbl.setText(text)
         self._mode_lbl.setStyleSheet(
-            f"color:{accent};font:900 11px monospace;letter-spacing:2px;"
+            f"color:{accent};font:900 11px 'JetBrains Mono';letter-spacing:2px;"
         )
         self._path_lbl.setText(str(self._current))
 
     # ── directory scanning ────────────────────────────────────────────────────
 
     def _navigate(self, path: Path) -> None:
+        global _PREV_DIR
+        if path != self._current:
+            _PREV_DIR = self._current
         came_from = self._current
         self._current = path
         self._filter_text = ""
         self._filtering = False
+        self._pending_key = None
         self._fbar.hide()
+        self._pbar.hide()
+        self._marks_panel.hide()
         self._ftxt.setText("")
         self._cursor = 0
         self._path_lbl.setText(str(path))
@@ -257,11 +342,11 @@ class FileBrowserWidget(QWidget):
             if is_parent:
                 il = QLabel("↑")
                 il.setStyleSheet(
-                    f"color:{self._DIM};font:10px monospace;background:transparent;"
+                    f"color:{self._DIM};font:10px 'JetBrains Mono';background:transparent;"
                 )
                 nl = QLabel("../")
                 nl.setStyleSheet(
-                    f"color:{self._DIM};font:13px monospace;background:transparent;"
+                    f"color:{self._DIM};font:14px 'JetBrains Mono';background:transparent;"
                 )
                 nl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 rl.addWidget(il)
@@ -272,11 +357,11 @@ class FileBrowserWidget(QWidget):
                 fg = self._DIR if has_imgs else self._DIM
                 il = QLabel("▶")
                 il.setStyleSheet(
-                    f"color:{acc};font:10px monospace;background:transparent;"
+                    f"color:{acc};font:10px 'JetBrains Mono';background:transparent;"
                 )
                 nl = QLabel(path.name + "/")
                 nl.setStyleSheet(
-                    f"color:{fg};font:13px monospace;background:transparent;"
+                    f"color:{fg};font:14px 'JetBrains Mono';background:transparent;"
                 )
                 nl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 rl.addWidget(il)
@@ -286,7 +371,7 @@ class FileBrowserWidget(QWidget):
                     bl.setStyleSheet(
                         f"color:{self._CNT};background:{self._CNTG};"
                         f"border:1px solid {self._CNTB};border-radius:3px;"
-                        "font:10px monospace;padding:1px 4px;"
+                        "font:10px 'JetBrains Mono';padding:1px 4px;"
                     )
                     rl.addWidget(bl)
 
@@ -311,6 +396,11 @@ class FileBrowserWidget(QWidget):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
+
+        # Resolve two-key sequences before anything else
+        if self._pending_key is not None:
+            self._resolve_pending(key, event.text())
+            return
 
         if self._filtering:
             if key == Qt.Key.Key_Escape:
@@ -352,10 +442,20 @@ class FileBrowserWidget(QWidget):
         elif key == Qt.Key.Key_L:
             self._enter_dir()
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._select_current()
+        elif key == Qt.Key.Key_E:
             self._select()
+        elif key == Qt.Key.Key_O:
+            self.dismissed.emit()
         elif key == Qt.Key.Key_H:
             if self._current.parent != self._current:
                 self._navigate(self._current.parent)
+        elif key == Qt.Key.Key_G:
+            self._set_pending('g')
+        elif key == Qt.Key.Key_M:
+            self._set_pending('m')
+        elif key == Qt.Key.Key_Apostrophe:
+            self._set_pending("'")
         elif key == Qt.Key.Key_Slash:
             self._filtering = True
             self._filter_text = ""
@@ -365,6 +465,84 @@ class FileBrowserWidget(QWidget):
             self.dismissed.emit()
         else:
             super().keyPressEvent(event)
+
+    def _set_pending(self, pk: str) -> None:
+        self._pending_key = pk
+        if pk == 'g':
+            self._plbl.setText("g →  h = home")
+            self._marks_panel.hide()
+            self._pbar.show()
+        else:
+            self._pbar.hide()
+            self._rebuild_marks_panel(pk)
+            self._marks_panel.show()
+
+    def _rebuild_marks_panel(self, action: str) -> None:
+        self._marks_hdr.setText(
+            "SET MARK  —  press any letter or digit" if action == 'm'
+            else "JUMP TO MARK  —  press key, ' ' = prev"
+        )
+        while self._marks_vbox.count():
+            item = self._marks_vbox.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        if _MARKS:
+            for ch in sorted(_MARKS.keys()):
+                path = _MARKS[ch]
+                is_cur = path == self._current
+                row = QWidget()
+                row.setFixedHeight(22)
+                row.setStyleSheet(
+                    "background:#12122a;" if is_cur else "background:transparent;"
+                )
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(10, 0, 8, 0)
+                rl.setSpacing(10)
+                kl = QLabel(ch)
+                kl.setFixedWidth(14)
+                kl.setStyleSheet(
+                    f"color:#e8834e;font:bold 11px 'JetBrains Mono';background:transparent;"
+                    if is_cur else
+                    f"color:{self._ACC};font:bold 11px 'JetBrains Mono';background:transparent;"
+                )
+                pl = QLabel(str(path))
+                pl.setStyleSheet(
+                    f"color:#ffffff;font:11px 'JetBrains Mono';background:transparent;"
+                    if is_cur else
+                    f"color:{self._DIR};font:11px 'JetBrains Mono';background:transparent;"
+                )
+                pl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                rl.addWidget(kl)
+                rl.addWidget(pl, 1)
+                self._marks_vbox.addWidget(row)
+        else:
+            el = QLabel("  (no marks set — press a key to create one)")
+            el.setStyleSheet(f"color:{self._DIM};font:11px 'JetBrains Mono';padding:4px 0;")
+            self._marks_vbox.addWidget(el)
+        self._marks_vbox.addStretch()
+
+    def _resolve_pending(self, key: int, text: str) -> None:
+        pk, self._pending_key = self._pending_key, None
+        self._pbar.hide()
+        self._marks_panel.hide()
+        if key == Qt.Key.Key_Escape:
+            return
+        if pk == 'g':
+            if key == Qt.Key.Key_H:
+                self._navigate(Path.home())
+        elif pk == 'm':
+            if text and (text.isalpha() or text.isdigit()):
+                _MARKS[text] = self._current
+                _save_marks()
+        elif pk == "'":
+            if key == Qt.Key.Key_Apostrophe:
+                if _PREV_DIR and _PREV_DIR.is_dir():
+                    self._navigate(_PREV_DIR)
+            elif text and (text.isalpha() or text.isdigit()):
+                target = _MARKS.get(text)
+                if target and target.is_dir():
+                    self._navigate(target)
 
     def _enter_dir(self) -> None:
         if not self._filtered:
@@ -383,6 +561,12 @@ class FileBrowserWidget(QWidget):
             self.directory_selected.emit(path)
         else:
             self.destination_picked.emit(path)
+
+    def _select_current(self) -> None:
+        if self._mode == "open":
+            self.directory_selected.emit(self._current)
+        else:
+            self.destination_picked.emit(self._current)
 
 
 # ── 3-pane file browser (overlay) ────────────────────────────────────────────
@@ -434,6 +618,7 @@ class ThreePaneBrowser(QWidget):
         self._filter_text = ""
         self._filtering = False
         self._center_rows: list[QWidget] = []
+        self._pending_key: str | None = None
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
         self._build_ui()
@@ -465,7 +650,7 @@ class ThreePaneBrowser(QWidget):
         hl.setSpacing(10)
         self._mode_lbl = QLabel()
         self._path_lbl = QLabel()
-        self._path_lbl.setStyleSheet(f"color:{self._DIM};font:12px monospace;")
+        self._path_lbl.setStyleSheet(f"color:{self._DIM};font:13px 'JetBrains Mono';")
         self._path_lbl.setMinimumWidth(0)
         hl.addWidget(self._mode_lbl)
         hl.addWidget(self._path_lbl, 1)
@@ -481,12 +666,23 @@ class ThreePaneBrowser(QWidget):
         fl.setContentsMargins(12, 0, 12, 0)
         fl.setSpacing(4)
         sl = QLabel("/")
-        sl.setStyleSheet(f"color:{self._ACC};font:bold 13px monospace;")
+        sl.setStyleSheet(f"color:{self._ACC};font:bold 14px 'JetBrains Mono';")
         self._ftxt = QLabel("")
-        self._ftxt.setStyleSheet("color:#e0e0e0;font:13px monospace;")
+        self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
         self._ftxt.setMinimumWidth(0)
         fl.addWidget(sl)
         fl.addWidget(self._ftxt, 1)
+
+        # Pending-key prompt bar (used only for 'g' sequence)
+        self._pbar = QWidget()
+        self._pbar.setFixedHeight(24)
+        self._pbar.setStyleSheet(f"background:#0e0e18;border-bottom:1px solid {self._BORD};")
+        self._pbar.hide()
+        pl = QHBoxLayout(self._pbar)
+        pl.setContentsMargins(12, 0, 12, 0)
+        self._plbl = QLabel("")
+        self._plbl.setStyleSheet(f"color:{self._ACC};font:bold 11px 'JetBrains Mono';")
+        pl.addWidget(self._plbl)
 
         # 3-column area
         cols = QWidget()
@@ -505,19 +701,50 @@ class ThreePaneBrowser(QWidget):
         cols_lay.addWidget(self._make_sep())
         cols_lay.addWidget(self._right_scroll,  1)
 
+        # Marks panel (shown when m/' pressed)
+        self._marks_panel = QWidget()
+        self._marks_panel.setStyleSheet(
+            f"background:#08080f;border-top:1px solid {self._BORD};"
+        )
+        self._marks_panel.hide()
+        mp_lay = QVBoxLayout(self._marks_panel)
+        mp_lay.setContentsMargins(0, 0, 0, 0)
+        mp_lay.setSpacing(0)
+        self._marks_hdr = QLabel()
+        self._marks_hdr.setFixedHeight(22)
+        self._marks_hdr.setStyleSheet(
+            f"color:{self._ACC};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
+            f"padding:0 12px;background:#050508;border-bottom:1px solid {self._BORD};"
+        )
+        self._marks_body = QWidget()
+        self._marks_body.setStyleSheet("background:#08080f;")
+        self._marks_vbox = QVBoxLayout(self._marks_body)
+        self._marks_vbox.setContentsMargins(0, 2, 0, 2)
+        self._marks_vbox.setSpacing(0)
+        marks_scroll = QScrollArea()
+        marks_scroll.setFixedHeight(120)
+        marks_scroll.setWidgetResizable(True)
+        marks_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        marks_scroll.setStyleSheet("QScrollArea{border:none;background:#08080f;}")
+        marks_scroll.setWidget(self._marks_body)
+        mp_lay.addWidget(self._marks_hdr)
+        mp_lay.addWidget(marks_scroll)
+
         # Hints
         hints = QLabel(
-            "h parent  j/k cursor  l enter  ↵ select  / filter  Esc close"
+            "h/l parent/child  j/k cursor  ↵ open here  e child  m{c} mark  '{c} jump  '' back  gh home  / filter  Esc close"
         )
         hints.setFixedHeight(20)
         hints.setStyleSheet(
-            f"color:#303040;font:10px monospace;padding:0 12px;"
+            f"color:#303040;font:10px 'JetBrains Mono';padding:0 12px;"
             f"background:{self._HDR};border-top:1px solid {self._BORD};"
         )
 
         root.addWidget(hdr)
         root.addWidget(self._fbar)
+        root.addWidget(self._pbar)
         root.addWidget(cols, 1)
+        root.addWidget(self._marks_panel)
         root.addWidget(hints)
         self._update_header()
 
@@ -551,18 +778,24 @@ class ThreePaneBrowser(QWidget):
         text = "PICK DESTINATION" if self._mode == "pick" else "BROWSE"
         self._mode_lbl.setText(text)
         self._mode_lbl.setStyleSheet(
-            f"color:{accent};font:900 11px monospace;letter-spacing:2px;"
+            f"color:{accent};font:900 11px 'JetBrains Mono';letter-spacing:2px;"
         )
         self._path_lbl.setText(str(self._current))
 
     # ── directory scanning ────────────────────────────────────────────────────
 
     def _navigate(self, path: Path) -> None:
+        global _PREV_DIR
+        if path != self._current:
+            _PREV_DIR = self._current
         came_from = self._current
         self._current = path
         self._filter_text = ""
         self._filtering = False
+        self._pending_key = None
         self._fbar.hide()
+        self._pbar.hide()
+        self._marks_panel.hide()
         self._ftxt.setText("")
         self._cursor = 0
         self._path_lbl.setText(str(path))
@@ -635,11 +868,11 @@ class ThreePaneBrowser(QWidget):
 
         il = QLabel("▶")
         il.setStyleSheet(
-            f"color:{icon_c};font:10px monospace;background:transparent;"
+            f"color:{icon_c};font:10px 'JetBrains Mono';background:transparent;"
         )
         nl = QLabel(name + "/")
         nl.setStyleSheet(
-            f"color:{name_c};font:13px monospace;background:transparent;"
+            f"color:{name_c};font:14px 'JetBrains Mono';background:transparent;"
         )
         nl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         rl.addWidget(il)
@@ -650,7 +883,7 @@ class ThreePaneBrowser(QWidget):
             bl.setStyleSheet(
                 f"color:{self._CNT};background:{self._CNTG};"
                 f"border:1px solid {self._CNTB};border-radius:3px;"
-                "font:10px monospace;padding:1px 4px;"
+                "font:10px 'JetBrains Mono';padding:1px 4px;"
             )
             rl.addWidget(bl)
 
@@ -694,7 +927,7 @@ class ThreePaneBrowser(QWidget):
         if parent == self._current:
             lbl = QLabel("  /")
             lbl.setStyleSheet(
-                f"color:{self._DIM};font:12px monospace;padding:6px 0;"
+                f"color:{self._DIM};font:13px 'JetBrains Mono';padding:6px 0;"
             )
             self._left_vbox.addWidget(lbl)
             self._left_vbox.addStretch()
@@ -729,7 +962,7 @@ class ThreePaneBrowser(QWidget):
         if not self._filtered:
             lbl = QLabel("  empty")
             lbl.setStyleSheet(
-                f"color:{self._DIM};font:13px monospace;padding:8px 0;"
+                f"color:{self._DIM};font:14px 'JetBrains Mono';padding:8px 0;"
             )
             self._right_vbox.addWidget(lbl)
             self._right_vbox.addStretch()
@@ -742,7 +975,7 @@ class ThreePaneBrowser(QWidget):
             lbl = QLabel(f"  {img_cnt} image{'s' if img_cnt != 1 else ''}")
             lbl.setFixedHeight(self._ROW_H)
             lbl.setStyleSheet(
-                f"color:{self._CNT};font:12px monospace;"
+                f"color:{self._CNT};font:13px 'JetBrains Mono';"
                 f"background:{self._BG};border-bottom:1px solid #1a1a1a;"
             )
             self._right_vbox.addWidget(lbl)
@@ -771,7 +1004,7 @@ class ThreePaneBrowser(QWidget):
         if not subdirs and img_cnt == 0:
             lbl = QLabel("  empty")
             lbl.setStyleSheet(
-                f"color:{self._DIM};font:13px monospace;padding:8px 0;"
+                f"color:{self._DIM};font:14px 'JetBrains Mono';padding:8px 0;"
             )
             self._right_vbox.addWidget(lbl)
 
@@ -781,6 +1014,11 @@ class ThreePaneBrowser(QWidget):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
+
+        # Resolve two-key sequences before anything else
+        if self._pending_key is not None:
+            self._resolve_pending(key, event.text())
+            return
 
         if self._filtering:
             if key == Qt.Key.Key_Escape:
@@ -835,10 +1073,20 @@ class ThreePaneBrowser(QWidget):
                 path, _ = self._entries[self._filtered[self._cursor]]
                 self._navigate(path)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._select_current()
+        elif key == Qt.Key.Key_E:
             self._select()
+        elif key == Qt.Key.Key_O:
+            self.dismissed.emit()
         elif key == Qt.Key.Key_H:
             if self._current.parent != self._current:
                 self._navigate(self._current.parent)
+        elif key == Qt.Key.Key_G:
+            self._set_pending('g')
+        elif key == Qt.Key.Key_M:
+            self._set_pending('m')
+        elif key == Qt.Key.Key_Apostrophe:
+            self._set_pending("'")
         elif key == Qt.Key.Key_Slash:
             self._filtering = True
             self._filter_text = ""
@@ -849,11 +1097,96 @@ class ThreePaneBrowser(QWidget):
         else:
             super().keyPressEvent(event)
 
+    def _set_pending(self, pk: str) -> None:
+        self._pending_key = pk
+        if pk == 'g':
+            self._plbl.setText("g →  h = home")
+            self._marks_panel.hide()
+            self._pbar.show()
+        else:
+            self._pbar.hide()
+            self._rebuild_marks_panel(pk)
+            self._marks_panel.show()
+
+    def _rebuild_marks_panel(self, action: str) -> None:
+        self._marks_hdr.setText(
+            "SET MARK  —  press any letter or digit" if action == 'm'
+            else "JUMP TO MARK  —  press key, ' ' = prev"
+        )
+        while self._marks_vbox.count():
+            item = self._marks_vbox.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        if _MARKS:
+            for ch in sorted(_MARKS.keys()):
+                path = _MARKS[ch]
+                is_cur = path == self._current
+                row = QWidget()
+                row.setFixedHeight(22)
+                row.setStyleSheet(
+                    "background:#12122a;" if is_cur else "background:transparent;"
+                )
+                rl = QHBoxLayout(row)
+                rl.setContentsMargins(12, 0, 8, 0)
+                rl.setSpacing(10)
+                kl = QLabel(ch)
+                kl.setFixedWidth(14)
+                kl.setStyleSheet(
+                    f"color:#e8834e;font:bold 11px 'JetBrains Mono';background:transparent;"
+                    if is_cur else
+                    f"color:{self._ACC};font:bold 11px 'JetBrains Mono';background:transparent;"
+                )
+                pl = QLabel(str(path))
+                pl.setStyleSheet(
+                    "color:#ffffff;font:11px 'JetBrains Mono';background:transparent;"
+                    if is_cur else
+                    f"color:{self._DIR};font:11px 'JetBrains Mono';background:transparent;"
+                )
+                pl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                rl.addWidget(kl)
+                rl.addWidget(pl, 1)
+                self._marks_vbox.addWidget(row)
+        else:
+            el = QLabel("  (no marks set — press a key to create one)")
+            el.setStyleSheet(f"color:{self._DIM};font:11px 'JetBrains Mono';padding:4px 0;")
+            self._marks_vbox.addWidget(el)
+        self._marks_vbox.addStretch()
+
+    def _resolve_pending(self, key: int, text: str) -> None:
+        pk, self._pending_key = self._pending_key, None
+        self._pbar.hide()
+        self._marks_panel.hide()
+        if key == Qt.Key.Key_Escape:
+            return
+        if pk == 'g':
+            if key == Qt.Key.Key_H:
+                self._navigate(Path.home())
+        elif pk == 'm':
+            if text and (text.isalpha() or text.isdigit()):
+                _MARKS[text] = self._current
+                _save_marks()
+        elif pk == "'":
+            if key == Qt.Key.Key_Apostrophe:
+                if _PREV_DIR and _PREV_DIR.is_dir():
+                    self._navigate(_PREV_DIR)
+            elif text and (text.isalpha() or text.isdigit()):
+                target = _MARKS.get(text)
+                if target and target.is_dir():
+                    self._navigate(target)
+
     def _select(self) -> None:
         if not self._filtered:
+            self._select_current()
             return
         path, _ = self._entries[self._filtered[self._cursor]]
         if self._mode == "open":
             self.directory_selected.emit(path)
         else:
             self.destination_picked.emit(path)
+
+    def _select_current(self) -> None:
+        if self._mode == "open":
+            self.directory_selected.emit(self._current)
+        else:
+            self.destination_picked.emit(self._current)
