@@ -1,9 +1,9 @@
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThreadPool, QTimer
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTimer
+from PyQt6.QtGui import QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
-    QDialog,
+    QApplication,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -23,7 +23,223 @@ from .loader import ImageLoader
 from .state import AppState, SortKey
 from .thumb_bar import ThumbBar
 
-class HelpDialog(QDialog):
+
+# ── metadata helper ───────────────────────────────────────────────────────────
+
+def _to_float(val):
+    try:
+        return float(val)
+    except (TypeError, ZeroDivisionError, ValueError):
+        try:
+            return val[0] / val[1]
+        except Exception:
+            return None
+
+
+def _read_metadata(path: Path) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+
+    rows.append(("File", path.name))
+    try:
+        st = path.stat()
+        kb = st.st_size / 1024
+        rows.append(("Size", f"{kb/1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"))
+    except OSError:
+        pass
+
+    try:
+        try:
+            from pillow_heif import register_heif_opener
+            register_heif_opener()
+        except ImportError:
+            pass
+        from PIL import Image
+        from PIL.ExifTags import TAGS
+
+        tag_ids = {name: tid for tid, name in TAGS.items()}
+
+        def get(name):
+            tid = tag_ids.get(name)
+            return exif.get(tid) if tid and exif else None
+
+        with Image.open(path) as img:
+            rows.append(("Dimensions", f"{img.width} × {img.height}"))
+            exif = img._getexif() if hasattr(img, "_getexif") else None
+
+            dt = get("DateTimeOriginal") or get("DateTime")
+            if dt:
+                s = str(dt)
+                rows.append(("Date", s[:10].replace(":", "-") + " " + s[11:16]))
+
+            make  = str(get("Make")  or "").strip()
+            model = str(get("Model") or "").strip()
+            if model:
+                cam = model if model.startswith(make) else f"{make} {model}".strip()
+                rows.append(("Camera", cam))
+
+            lens = get("LensModel")
+            if lens:
+                rows.append(("Lens", str(lens).strip()))
+
+            iso = get("ISOSpeedRatings")
+            if iso is not None:
+                rows.append(("ISO", str(iso)))
+
+            fn = _to_float(get("FNumber"))
+            if fn is not None:
+                rows.append(("Aperture", f"f/{fn:.1f}"))
+
+            et = _to_float(get("ExposureTime"))
+            if et is not None:
+                if et < 1:
+                    rows.append(("Shutter", f"1/{round(1/et)}s"))
+                else:
+                    rows.append(("Shutter", f"{et:.1f}s"))
+
+            fl = _to_float(get("FocalLength"))
+            if fl is not None:
+                rows.append(("Focal length", f"{fl:.0f} mm"))
+
+            fl35 = get("FocalLengthIn35mmFilm")
+            if fl35:
+                rows.append(("35 mm equiv", f"{fl35} mm"))
+
+            ev = _to_float(get("ExposureBiasValue"))
+            if ev is not None and ev != 0:
+                rows.append(("Exposure comp", f"{ev:+.1f} EV"))
+
+    except Exception:
+        pass
+
+    return rows
+
+
+# ── base overlay (child widget — no separate Wayland surface) ─────────────────
+
+class _BaseOverlay(QWidget):
+    """Renders inside the parent window. No separate compositor surface,
+    so alt-tab, workspace switching, and focus all work normally."""
+
+    _DISMISS: tuple = (Qt.Key.Key_Escape, Qt.Key.Key_Space)
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.hide()
+
+    def _center_on(self, anchor: QWidget) -> None:
+        """Position self centered over anchor, clamped to parent bounds."""
+        win = self.parentWidget()
+        self.adjustSize()
+        origin = anchor.mapTo(win, QPoint(0, 0))
+        cx = origin.x() + anchor.width()  // 2
+        cy = origin.y() + anchor.height() // 2
+        x = max(0, min(cx - self.width()  // 2, win.width()  - self.width()))
+        y = max(0, min(cy - self.height() // 2, win.height() - self.height()))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.setFocus()
+
+    def _dismiss(self) -> None:
+        self.hide()
+        p = self.parentWidget()
+        if p:
+            p.setFocus()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in self._DISMISS:
+            self._dismiss()
+        else:
+            super().keyPressEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#0e0e0e"))
+        p.setPen(QPen(QColor("#2c2c2c"), 1))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        p.end()
+
+
+# ── image info overlay ────────────────────────────────────────────────────────
+
+class InfoOverlay(QWidget):
+    """Passive info panel pinned to the top-left of its parent stack widget.
+    No focus — keyboard events fall through; press i again to dismiss."""
+    _KEY = "#505060"
+    _VAL = "#d0d0e0"
+    _ACC = "#4191eb"
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        hdr = QWidget()
+        hdr.setFixedHeight(30)
+        hdr.setStyleSheet("background:#090909;border-bottom:1px solid #2c2c2c;")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(12, 0, 12, 0)
+        title = QLabel("IMAGE INFO")
+        title.setStyleSheet(
+            f"color:{self._ACC};font:900 10px monospace;"
+            "letter-spacing:2px;background:transparent;"
+        )
+        hint = QLabel("i  close")
+        hint.setStyleSheet("color:#2e2e3e;font:9px monospace;background:transparent;")
+        hl.addWidget(title)
+        hl.addStretch()
+        hl.addWidget(hint)
+        root.addWidget(hdr)
+
+        body = QWidget()
+        body.setStyleSheet("background:#0e0e0e;")
+        self._grid = QGridLayout(body)
+        self._grid.setContentsMargins(12, 8, 18, 12)
+        self._grid.setHorizontalSpacing(16)
+        self._grid.setVerticalSpacing(4)
+        self._grid.setColumnMinimumWidth(0, 86)
+        root.addWidget(body)
+
+    def show_for(self, path: Path) -> None:
+        self._populate(_read_metadata(path))
+        self.adjustSize()
+        if not self.isVisible():
+            self.move(8, 8)
+            self.show()
+            self.raise_()
+
+    def _populate(self, rows: list[tuple[str, str]]) -> None:
+        gl = self._grid
+        while gl.count():
+            item = gl.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        for i, (key, val) in enumerate(rows):
+            kl = QLabel(key)
+            kl.setStyleSheet(f"color:{self._KEY};font:10px monospace;background:transparent;")
+            vl = QLabel(val)
+            vl.setStyleSheet(f"color:{self._VAL};font:10px monospace;background:transparent;")
+            gl.addWidget(kl, i, 0)
+            gl.addWidget(vl, i, 1)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#0e0e0e"))
+        p.setPen(QPen(QColor("#2c2c2c"), 1))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        p.end()
+
+
+# ── help overlay ──────────────────────────────────────────────────────────────
+
+class HelpOverlay(_BaseOverlay):
+    _DISMISS    = (Qt.Key.Key_Escape, Qt.Key.Key_Space,
+                   Qt.Key.Key_Question, Qt.Key.Key_Slash)
     _BG         = "#161616"
     _HEADER_BG  = "#111111"
     _SECTION_BG = "#1e1e1e"
@@ -36,111 +252,93 @@ class HelpDialog(QDialog):
     _CLOSE_FG   = "#484858"
 
     _SECTIONS = [
-        ("IMAGE", [
-            ("j · h · ←",  "prev image"),
-            ("k · l · →",  "next image"),
-            ("gg / G",      "first / last"),
-            ("x",           "toggle delete"),
-            ("u",           "unmark"),
-            ("Space",       "toggle selection"),
-            ("Enter",       "open grid"),
-            ("p",           "preview mode"),
-            ("+ / =",       "zoom in"),
-            ("-",           "zoom out"),
-            ("0",           "reset zoom"),
-            ("↑ ↓ ← →",    "pan when zoomed"),
+        ("NAVIGATE", [
+            ("j · h · ←",   "prev image"),
+            ("k · l · →",   "next image"),
+            ("gg",           "first image"),
+            ("G",            "last image"),
         ]),
-        ("PREVIEW", [
-            ("h j k l",    "navigate grid"),
-            ("x",          "toggle delete"),
-            ("Space",      "toggle selection"),
-            ("f",          "fullscreen"),
-            ("p / Enter",  "exit preview"),
-            ("gg / G",     "first / last"),
-            ("+ / -",      "zoom preview"),
-            ("0",          "reset zoom"),
+        ("PANELS & LAYOUT", [
+            ("⇧ h / l",      "left / right panel"),
+            ("⇧ j / k",      "down / up panel"),
+            ("Tab / ⇧ Tab",  "next / prev panel"),
+            ("1 · 2 · 4",    "single / two / quad"),
         ]),
-        ("GRID", [
-            ("h j k l",    "navigate"),
-            ("gg / G",     "first / last"),
-            ("Enter",      "select & close"),
-            ("Esc",        "close"),
-            ("x",          "toggle delete"),
-            ("Space",      "toggle selection"),
-            ("?",          "this help"),
+        ("VIEW & SORT", [
+            ("p",            "preview mode"),
+            ("f",            "fullscreen preview"),
+            ("Enter",        "open grid"),
+            ("Esc",          "exit grid"),
+            ("s",            "cycle sort"),
         ]),
-        ("PANELS", [
-            ("⇧ h / l",    "left / right panel"),
-            ("⇧ j / k",    "down / up panel"),
-            ("Tab",        "next panel"),
-            ("⇧ Tab",      "prev panel"),
+        ("MARK & DELETE", [
+            ("x",            "toggle delete mark"),
+            ("u",            "unmark"),
+            ("Ctrl+D",       "confirm & trash marked"),
         ]),
-        ("LAYOUT", [
-            ("1",          "single"),
-            ("2",          "two-up"),
-            ("4",          "quad"),
-            ("s",          "cycle sort"),
+        ("SELECT & FILE OPS", [
+            ("Space",        "toggle selection"),
+            ("m",            "move selected"),
+            ("c",            "copy selected"),
+            ("d",            "delete selected"),
+            ("Esc",          "clear selection"),
+        ]),
+        ("ZOOM & PAN", [
+            ("+ / =",        "zoom in"),
+            ("-",            "zoom out"),
+            ("0",            "reset zoom"),
+            ("↑ ↓ ← →",     "pan when zoomed"),
         ]),
         ("BROWSE", [
-            ("o",          "open overlay browser"),
-            ("b",          "toggle sidebar"),
-            ("h / l",      "parent / enter dir"),
-            ("j / k",      "move cursor"),
-            ("↵",          "load directory"),
-            ("/",          "filter entries"),
-        ]),
-        ("SELECT", [
-            ("Space",      "toggle selection"),
-            ("m",          "move selected"),
-            ("c",          "copy selected"),
-            ("d",          "delete selected (trash)"),
-            ("Esc",        "clear selection (confirm)"),
+            ("o",            "overlay browser"),
+            ("b",            "toggle sidebar"),
+            ("h / l",        "parent / enter dir"),
+            ("j / k",        "move cursor"),
+            ("↵",            "load directory"),
+            ("/",            "filter entries"),
         ]),
         ("GLOBAL", [
-            ("Ctrl+D",     "move to trash"),
-            ("?",          "help"),
-            ("q",          "quit"),
+            ("i",            "image info (per panel)"),
+            ("?",            "this help"),
+            ("q",            "quit"),
         ]),
     ]
 
-    def __init__(self, parent=None):
+    def __init__(self, parent: QWidget):
         super().__init__(parent)
-        self.setWindowTitle("photocull — keys")
-        self.setModal(True)
-        self.setStyleSheet(f"""
-            QDialog {{ background: {self._BG}; }}
-            QWidget {{ background: {self._BG}; color: #c0c0c0; border: none; }}
-        """)
         self._build()
+
+    def show_centered(self) -> None:
+        win = self.parentWidget()
+        w = max(700, int(win.width()  * 0.92))
+        h = max(500, int(win.height() * 0.92))
+        self.resize(w, h)
+        x = max(0, (win.width()  - w) // 2)
+        y = max(0, (win.height() - h) // 2)
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.setFocus()
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── header ────────────────────────────────────────────────────────────
         header = QWidget()
-        header.setFixedHeight(42)
-        header.setStyleSheet(f"background: {self._HEADER_BG};")
+        header.setFixedHeight(48)
+        header.setStyleSheet(f"background:{self._HEADER_BG};")
         h_lay = QHBoxLayout(header)
-        h_lay.setContentsMargins(16, 0, 16, 0)
-
+        h_lay.setContentsMargins(20, 0, 20, 0)
         title_lbl = QLabel("KEYBOARD SHORTCUTS")
         title_lbl.setStyleSheet(f"""
-            color: {self._ACCENT};
-            font-family: monospace;
-            font-size: 12px;
-            font-weight: 800;
-            letter-spacing: 2px;
-            background: transparent;
+            color:{self._ACCENT};font-family:monospace;font-size:15px;
+            font-weight:800;letter-spacing:2px;background:transparent;
         """)
-        close_lbl = QLabel("? · Space · Esc  to close")
+        close_lbl = QLabel("?  Space  Esc  — close")
         close_lbl.setStyleSheet(f"""
-            color: {self._CLOSE_FG};
-            font-family: monospace;
-            font-size: 10px;
-            font-style: italic;
-            background: transparent;
+            color:{self._CLOSE_FG};font-family:monospace;font-size:12px;
+            font-style:italic;background:transparent;
         """)
         h_lay.addWidget(title_lbl)
         h_lay.addStretch()
@@ -148,91 +346,71 @@ class HelpDialog(QDialog):
 
         sep = QWidget()
         sep.setFixedHeight(1)
-        sep.setStyleSheet(f"background: {self._BORDER};")
+        sep.setStyleSheet(f"background:{self._BORDER};")
 
-        # ── section grid ──────────────────────────────────────────────────────
         body = QWidget()
-        body.setStyleSheet(f"background: {self._BG};")
+        body.setStyleSheet(f"background:{self._BG};")
         grid = QGridLayout(body)
-        grid.setContentsMargins(12, 12, 12, 12)
-        grid.setSpacing(8)
+        grid.setContentsMargins(14, 14, 14, 14)
+        grid.setSpacing(10)
         for i, (sec_title, items) in enumerate(self._SECTIONS):
-            grid.addWidget(self._make_section(sec_title, items), i // 3, i % 3)
+            grid.addWidget(self._make_section(sec_title, items), i // 4, i % 4)
 
         root.addWidget(header)
         root.addWidget(sep)
         root.addWidget(body, stretch=1)
-
-        self.resize(800, 560)
 
     def _make_section(self, title: str, items: list) -> QWidget:
         outer = QWidget()
         outer.setObjectName("sec")
         outer.setStyleSheet(f"""
             QWidget#sec {{
-                background: {self._SECTION_BG};
-                border: 1px solid {self._BORDER};
-                border-radius: 4px;
+                background:{self._SECTION_BG};
+                border:1px solid {self._BORDER};
+                border-radius:4px;
             }}
         """)
         vbox = QVBoxLayout(outer)
-        vbox.setContentsMargins(8, 7, 8, 8)
-        vbox.setSpacing(2)
-
+        vbox.setContentsMargins(10, 8, 10, 10)
+        vbox.setSpacing(3)
         sec_title = QLabel(title)
         sec_title.setStyleSheet(f"""
-            color: {self._ACCENT};
-            font-family: monospace;
-            font-size: 10px;
-            font-weight: 900;
-            letter-spacing: 1px;
-            padding-bottom: 4px;
-            border-bottom: 1px solid {self._BORDER};
-            background: transparent;
+            color:{self._ACCENT};font-family:monospace;font-size:12px;
+            font-weight:900;letter-spacing:1px;padding-bottom:5px;
+            border-bottom:1px solid {self._BORDER};background:transparent;
         """)
         vbox.addWidget(sec_title)
-
         for key_text, desc_text in items:
             row = QWidget()
-            row.setStyleSheet("background: transparent;")
+            row.setStyleSheet("background:transparent;")
             r_lay = QHBoxLayout(row)
-            r_lay.setContentsMargins(0, 1, 0, 1)
-            r_lay.setSpacing(7)
-
+            r_lay.setContentsMargins(0, 2, 0, 2)
+            r_lay.setSpacing(8)
             key_lbl = QLabel(key_text)
             key_lbl.setStyleSheet(f"""
-                color: {self._KEY_FG};
-                background: {self._KEY_BG};
-                border: 1px solid {self._KEY_BORDER};
-                border-radius: 3px;
-                font-family: monospace;
-                font-size: 10px;
-                font-weight: 700;
-                padding: 1px 5px;
+                color:{self._KEY_FG};background:{self._KEY_BG};
+                border:1px solid {self._KEY_BORDER};border-radius:3px;
+                font-family:monospace;font-size:11px;font-weight:700;
+                padding:2px 6px;
             """)
-
             desc_lbl = QLabel(desc_text)
             desc_lbl.setStyleSheet(f"""
-                color: {self._DESC_FG};
-                font-family: monospace;
-                font-size: 10px;
-                background: transparent;
+                color:{self._DESC_FG};font-family:monospace;
+                font-size:11px;background:transparent;
             """)
-
             r_lay.addWidget(key_lbl)
             r_lay.addWidget(desc_lbl)
             r_lay.addStretch()
             vbox.addWidget(row)
-
         vbox.addStretch()
         return outer
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Space,
-                           Qt.Key.Key_Question, Qt.Key.Key_Slash):
-            self.accept()
-        else:
-            super().keyPressEvent(event)
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(self._BG))
+        p.setPen(QPen(QColor(self._BORDER), 1))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        p.end()
 
 
 class MainWindow(QMainWindow):
@@ -264,6 +442,10 @@ class MainWindow(QMainWindow):
         self.resize(1400, 900)
         self._dark_style()
         self._setup_ui()
+        self._help_overlay = HelpOverlay(self)
+        self._info_overlays: list[InfoOverlay] = [
+            InfoOverlay(self._stacks[i]) for i in range(4)
+        ]
         self._apply_mode()
         self._refresh_all()
         self._update_status()
@@ -832,8 +1014,36 @@ class MainWindow(QMainWindow):
         self.thumb_bar.scroll_to(idx)
         self._sync_thumb_selection()
         self._update_status()
+        self._update_info_overlay(preview_slot)
 
     # ── status ────────────────────────────────────────────────────────────────
+
+    def _update_info_overlay(self, slot: int) -> None:
+        overlay = self._info_overlays[slot]
+        if not overlay.isVisible():
+            return
+        idx = self.panel_imgs[slot]
+        if idx is None or idx >= len(self.state.images):
+            return
+        overlay.show_for(self.state.images[idx])
+
+    def _show_image_info(self) -> None:
+        slot = self.active_panel
+        overlay = self._info_overlays[slot]
+        if overlay.isVisible():
+            overlay.hide()
+            return
+        if self._slot_mode[slot] == "grid":
+            gp = self._grid_panels[slot]
+            if gp.selection >= len(self.state.images):
+                return
+            path = self.state.images[gp.selection]
+        else:
+            idx = self.panel_imgs[slot]
+            if idx is None or idx >= len(self.state.images):
+                return
+            path = self.state.images[idx]
+        overlay.show_for(path)
 
     def _update_status(self) -> None:
         n = len(self.state.images)
@@ -876,6 +1086,7 @@ class MainWindow(QMainWindow):
         self.thumb_bar.scroll_to(new_idx)
         self._prefetch_visible()
         self._update_status()
+        self._update_info_overlay(slot)
 
     def _jump_panel(self, slot: int, idx: int) -> None:
         n = len(self.state.images)
@@ -887,6 +1098,7 @@ class MainWindow(QMainWindow):
         self._sync_thumb_selection()
         self.thumb_bar.scroll_to(idx)
         self._update_status()
+        self._update_info_overlay(slot)
 
     def _set_active(self, slot: int) -> None:
         if slot < self.mode:
@@ -900,6 +1112,7 @@ class MainWindow(QMainWindow):
         self._refresh_panel(slot)
         self._sync_thumb_selection()
         self._update_status()
+        self._update_info_overlay(slot)
 
     # ── grid mode ─────────────────────────────────────────────────────────────
 
@@ -923,6 +1136,7 @@ class MainWindow(QMainWindow):
         self.thumb_bar.scroll_to(idx)
         self._update_highlights()
         self._update_status()
+        self._update_info_overlay(slot)
 
     def _exit_grid(self, slot: int) -> None:
         if self._preview_mode and slot == 0:
@@ -1082,6 +1296,10 @@ class MainWindow(QMainWindow):
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         slot = self.active_panel
 
+        if self._help_overlay.isVisible():
+            self._help_overlay.keyPressEvent(event)
+            return
+
         if self._browser_active:
             self._embedded_browser.keyPressEvent(event)
             return
@@ -1209,8 +1427,10 @@ class MainWindow(QMainWindow):
             self._open_overlay("open")
         elif key == Qt.Key.Key_B:
             self._toggle_sidebar()
+        elif key == Qt.Key.Key_I:
+            self._show_image_info()
         elif key in (Qt.Key.Key_Question, Qt.Key.Key_Slash):
-            HelpDialog(self).exec()
+            self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Q:
             self.close()
 
@@ -1299,11 +1519,13 @@ class MainWindow(QMainWindow):
             self._open_overlay("open")
         elif key == Qt.Key.Key_B:
             self._toggle_sidebar()
+        elif key == Qt.Key.Key_I:
+            self._show_image_info()
         elif key == Qt.Key.Key_Escape:
             if self._selected:
                 self._confirm_clear_selection()
         elif key in (Qt.Key.Key_Question, Qt.Key.Key_Slash):
-            HelpDialog(self).exec()
+            self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Q:
             self.close()
 
