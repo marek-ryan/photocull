@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Photocull
+Comment=Keyboard-centric photo culling
+Exec=photocull %F
+Icon=darktable
+Terminal=false
+Type=Application
+Categories=Graphics;Photography;Viewer;
+MimeType=image/jpeg;image/png;image/heic;image/heif;image/webp;image/tiff;image/bmp;image/gif;
+StartupWMClass=photocull
