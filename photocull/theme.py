@@ -1,7 +1,7 @@
 import colorsys
-import sys
 from dataclasses import dataclass
 
+from PyQt6.QtCore import QSettings
 from PyQt6.QtGui import QColor
 
 
@@ -90,6 +90,18 @@ PRESETS: dict[str, Theme] = {
 _active: Theme = PRESETS["blue"]
 
 
+def load_persisted() -> None:
+    """Load the saved theme from QSettings. Call once after QApplication exists."""
+    global _active
+    try:
+        s = QSettings("photocull", "photocull")
+        name = s.value("theme", "blue")
+        if isinstance(name, str) and name in PRESETS:
+            _active = PRESETS[name]
+    except Exception:
+        pass
+
+
 def current() -> Theme:
     return _active
 
@@ -99,6 +111,10 @@ def set_current(name: str) -> None:
     if name not in PRESETS:
         raise ValueError(f"Unknown theme preset: {name!r}")
     _active = PRESETS[name]
+    try:
+        QSettings("photocull", "photocull").setValue("theme", name)
+    except Exception:
+        pass
 
 
 # ── Module-level proxy ────────────────────────────────────────────────────────

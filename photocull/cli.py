@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
+from photocull import theme as _theme
 from photocull.ipc import IPCServer, try_send
 from photocull.loader import ImageLoader
 from photocull.state import AppState, SUPPORTED_EXTS
@@ -51,7 +52,9 @@ def main():
         initial_idx = 0
 
     app = QApplication(sys.argv)
+    app.setOrganizationName("photocull")
     app.setApplicationName("photocull")
+    _theme.load_persisted()
 
     loader = ImageLoader()
     window = MainWindow(state, loader, initial_idx=initial_idx)
