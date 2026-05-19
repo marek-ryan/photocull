@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser
-from . import theme
+from . import settings, theme
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
@@ -311,6 +311,7 @@ class HelpOverlay(_BaseOverlay):
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
+            ("ctrl+h",       "toggle hidden files"),
             ("?",            "this help"),
             ("q",            "quit"),
         ]),
@@ -633,6 +634,46 @@ class MainWindow(QMainWindow):
         theme.set_current(next_name)
         self._apply_theme()
         self._status.showMessage(f"Theme: {next_name}", 2000)
+
+    def _toggle_hidden(self) -> None:
+        new_val = settings.toggle_show_hidden()
+        label = "shown" if new_val else "hidden"
+
+        # Re-scan preserving marks and selections for files that still exist.
+        old_marks = dict(self.state.marks)
+        old_selections = dict(self.state.selections)
+        old_sort = self.state.sort_key
+
+        self.state = AppState.from_directory(self.state.directory)
+        self.state.sort_key = old_sort
+        self.state.marks = {p: m for p, m in old_marks.items() if p in self.state.images}
+        self.state.selections = {p: m for p, m in old_selections.items() if p in self.state.images}
+
+        for panel in self._img_panels:
+            panel.state = self.state
+        for panel in self._grid_panels:
+            panel.state = self.state
+        self.thumb_bar.state = self.state
+
+        # Clamp any panel index that fell off the end of the new image list.
+        n = len(self.state.images)
+        for i in range(4):
+            idx = self.panel_imgs[i]
+            if idx is not None:
+                if n == 0:
+                    self.panel_imgs[i] = None
+                elif idx >= n:
+                    self.panel_imgs[i] = n - 1
+
+        self.thumb_bar.rebuild()
+        self._refresh_all()
+        self._update_status()
+
+        # Refresh browser overlay if open.
+        if self._browser_active:
+            self._embedded_browser.set_directory(self._embedded_browser._current)
+
+        self._status.showMessage(f"Hidden files: {label}", 2000)
 
     def _apply_theme(self) -> None:
         self._dark_style()
@@ -1538,6 +1579,10 @@ class MainWindow(QMainWindow):
 
         if key == Qt.Key.Key_T and not ctrl and not shift:
             self._cycle_theme()
+            return
+
+        if key == Qt.Key.Key_H and ctrl and not shift:
+            self._toggle_hidden()
             return
 
         if self._slot_mode[slot] == "grid":

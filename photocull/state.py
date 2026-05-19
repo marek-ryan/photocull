@@ -4,6 +4,8 @@ from pathlib import Path
 
 from send2trash import send2trash
 
+from . import settings
+
 SUPPORTED_EXTS = {
     ".jpg", ".jpeg", ".png", ".tiff", ".tif",
     ".webp", ".bmp", ".heic", ".heif",
@@ -50,7 +52,12 @@ class AppState:
     @classmethod
     def from_directory(cls, path: Path) -> "AppState":
         images = sorted(
-            (p for p in path.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS),
+            (
+                p for p in path.iterdir()
+                if p.is_file()
+                and p.suffix.lower() in SUPPORTED_EXTS
+                and (settings.show_hidden or not settings.is_hidden(p))
+            ),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
@@ -59,7 +66,11 @@ class AppState:
     @classmethod
     def from_files(cls, files: list[Path]) -> "AppState":
         valid = sorted(
-            (f for f in files if f.suffix.lower() in SUPPORTED_EXTS),
+            (
+                f for f in files
+                if f.suffix.lower() in SUPPORTED_EXTS
+                and (settings.show_hidden or not settings.is_hidden(f))
+            ),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )

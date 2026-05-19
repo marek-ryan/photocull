@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
+from photocull import settings as _settings
 from photocull import theme as _theme
 from photocull.ipc import IPCServer, try_send
 from photocull.loader import ImageLoader
@@ -37,7 +38,16 @@ def main():
         target = focus_file or directory
         if try_send(target):
             sys.exit(0)
+    else:
+        directory, focus_file = None, None
 
+    app = QApplication(sys.argv)
+    app.setOrganizationName("photocull")
+    app.setApplicationName("photocull")
+    _theme.load_persisted()
+    _settings.load_persisted()
+
+    if directory is not None:
         state = AppState.from_directory(directory)
         if not state.images:
             print("No supported images found.")
@@ -50,11 +60,6 @@ def main():
         # No args — open with browser overlay
         state = AppState(directory=Path.home(), images=[], marks={})
         initial_idx = 0
-
-    app = QApplication(sys.argv)
-    app.setOrganizationName("photocull")
-    app.setApplicationName("photocull")
-    _theme.load_persisted()
 
     loader = ImageLoader()
     window = MainWindow(state, loader, initial_idx=initial_idx)

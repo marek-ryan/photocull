@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .state import SUPPORTED_EXTS
-from . import theme
+from . import settings, theme
 
 
 # ── Shared browser state ──────────────────────────────────────────────────────
@@ -287,14 +287,16 @@ class FileBrowserWidget(QWidget):
         try:
             dirs = sorted(
                 (p for p in self._current.iterdir()
-                 if p.is_dir() and not p.name.startswith(".")),
+                 if p.is_dir() and (settings.show_hidden or not settings.is_hidden(p))),
                 key=lambda p: p.name.lower(),
             )
             for d in dirs:
                 try:
                     cnt = sum(
                         1 for f in d.iterdir()
-                        if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS
+                        if f.is_file()
+                        and f.suffix.lower() in SUPPORTED_EXTS
+                        and (settings.show_hidden or not settings.is_hidden(f))
                     )
                 except PermissionError:
                     cnt = 0
@@ -814,14 +816,16 @@ class ThreePaneBrowser(QWidget):
         try:
             dirs = sorted(
                 (p for p in self._current.iterdir()
-                 if p.is_dir() and not p.name.startswith(".")),
+                 if p.is_dir() and (settings.show_hidden or not settings.is_hidden(p))),
                 key=lambda p: p.name.lower(),
             )
             for d in dirs:
                 try:
                     cnt = sum(
                         1 for f in d.iterdir()
-                        if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS
+                        if f.is_file()
+                        and f.suffix.lower() in SUPPORTED_EXTS
+                        and (settings.show_hidden or not settings.is_hidden(f))
                     )
                 except PermissionError:
                     cnt = 0
@@ -936,7 +940,7 @@ class ThreePaneBrowser(QWidget):
         try:
             dirs = sorted(
                 (p for p in parent.iterdir()
-                 if p.is_dir() and not p.name.startswith(".")),
+                 if p.is_dir() and (settings.show_hidden or not settings.is_hidden(p))),
                 key=lambda p: p.name.lower(),
             )
         except PermissionError:
@@ -984,7 +988,7 @@ class ThreePaneBrowser(QWidget):
         try:
             subdirs = sorted(
                 (p for p in path.iterdir()
-                 if p.is_dir() and not p.name.startswith(".")),
+                 if p.is_dir() and (settings.show_hidden or not settings.is_hidden(p))),
                 key=lambda p: p.name.lower(),
             )
         except PermissionError:
@@ -994,7 +998,9 @@ class ThreePaneBrowser(QWidget):
             try:
                 sub_cnt = sum(
                     1 for f in d.iterdir()
-                    if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS
+                    if f.is_file()
+                    and f.suffix.lower() in SUPPORTED_EXTS
+                    and (settings.show_hidden or not settings.is_hidden(f))
                 )
             except PermissionError:
                 sub_cnt = 0
