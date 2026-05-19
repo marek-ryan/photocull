@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from .loader import ImageLoader
 from .state import AppState, Mark
+from . import theme
 
 CELL_W = 180
 CELL_H = 140      # image portion
@@ -13,21 +14,21 @@ TEXT_H = 18       # filename row below image
 FULL_H = CELL_H + TEXT_H  # total cell height including label
 PAD = 6
 
-_BG = QColor(18, 18, 18)
-_CELL_BG = QColor(36, 36, 36)
-_SEL_BORDER = QColor(65, 145, 235)
-_ACTIVE_BORDER = QColor(65, 145, 235)
-_DEL_OVERLAY = QColor(0, 0, 0, 145)
-_DEL_FG = QColor(220, 55, 55)
-_NAME_FG = QColor(140, 140, 140)
-_NAME_DEL_FG = QColor(110, 55, 55)
-_HINT_FG = QColor(65, 65, 65)
+_BG            = theme.bg
+_CELL_BG       = theme.bg_cell
+_SEL_BORDER    = theme.accent
+_ACTIVE_BORDER = theme.accent
+_DEL_OVERLAY   = QColor(0, 0, 0, 145)
+_DEL_FG        = theme.delete_label
+_NAME_FG       = theme.fg_label
+_NAME_DEL_FG   = QColor(110, 55, 55)
+_HINT_FG       = QColor(65, 65, 65)
 
 # (badge_bg, badge_fg, letter)
 _FILE_SEL_BADGE = {
-    Mark.SELECT_A: (QColor(65, 145, 235, 210),  QColor(255, 255, 255, 225), "A"),
-    Mark.SELECT_B: (QColor(90, 181, 106, 210),   QColor(255, 255, 255, 225), "B"),
-    Mark.SELECT_C: (QColor(224, 176, 74, 210),   QColor(30,  30,  30,  225), "C"),
+    Mark.SELECT_A: (theme.mark_a,  theme.mark_a_fg, "A"),
+    Mark.SELECT_B: (theme.mark_b,  theme.mark_b_fg, "B"),
+    Mark.SELECT_C: (theme.mark_c,  theme.mark_c_fg, "C"),
 }
 
 

@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .state import SUPPORTED_EXTS
+from . import theme
 
 
 # ── Shared browser state ──────────────────────────────────────────────────────
@@ -101,17 +102,17 @@ class FileBrowserWidget(QWidget):
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
 
-    _BG   = "#161616"
-    _HDR  = "#111111"
-    _SEL  = "#192a3e"
-    _BORD = "#2c2c2c"
-    _ACC  = "#4191eb"
-    _PICK = "#e8834e"
-    _DIR  = "#c8c8e0"
-    _DIM  = "#505060"
-    _CNT  = "#4191eb"
-    _CNTB = "#1a3555"
-    _CNTG = "#0d1f30"
+    _BG   = theme.bg_browser
+    _HDR  = theme.bg_header
+    _SEL  = theme.bg_cursor
+    _BORD = theme.border_hex
+    _ACC  = theme.accent_hex
+    _PICK = theme.pick_color_hex
+    _DIR  = theme.fg_dir_hex
+    _DIM  = theme.fg_dim_hex
+    _CNT  = theme.accent_hex
+    _CNTB = theme.cnt_border
+    _CNTG = theme.cnt_bg
 
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
@@ -162,7 +163,7 @@ class FileBrowserWidget(QWidget):
         self._fbar = QWidget()
         self._fbar.setFixedHeight(26)
         self._fbar.setStyleSheet(
-            f"background:#0e0e0e;border-bottom:1px solid {self._BORD};"
+            f"background:{theme.bg_overlay};border-bottom:1px solid {self._BORD};"
         )
         self._fbar.hide()
         fl = QHBoxLayout(self._fbar)
@@ -205,7 +206,7 @@ class FileBrowserWidget(QWidget):
         # Marks panel (shown when m/' pressed)
         self._marks_panel = QWidget()
         self._marks_panel.setStyleSheet(
-            f"background:#08080f;border-top:1px solid {self._BORD};"
+            f"background:{theme.bg_marks};border-top:1px solid {self._BORD};"
         )
         self._marks_panel.hide()
         mp_lay = QVBoxLayout(self._marks_panel)
@@ -215,10 +216,10 @@ class FileBrowserWidget(QWidget):
         self._marks_hdr.setFixedHeight(22)
         self._marks_hdr.setStyleSheet(
             f"color:{self._ACC};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
-            f"padding:0 10px;background:#050508;border-bottom:1px solid {self._BORD};"
+            f"padding:0 10px;background:{theme.bg_marks_header};border-bottom:1px solid {self._BORD};"
         )
         self._marks_body = QWidget()
-        self._marks_body.setStyleSheet("background:#08080f;")
+        self._marks_body.setStyleSheet(f"background:{theme.bg_marks};")
         self._marks_vbox = QVBoxLayout(self._marks_body)
         self._marks_vbox.setContentsMargins(0, 2, 0, 2)
         self._marks_vbox.setSpacing(0)
@@ -226,7 +227,7 @@ class FileBrowserWidget(QWidget):
         marks_scroll.setFixedHeight(120)
         marks_scroll.setWidgetResizable(True)
         marks_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        marks_scroll.setStyleSheet("QScrollArea{border:none;background:#08080f;}")
+        marks_scroll.setStyleSheet(f"QScrollArea{{border:none;background:{theme.bg_marks};}}")
         marks_scroll.setWidget(self._marks_body)
         mp_lay.addWidget(self._marks_hdr)
         mp_lay.addWidget(marks_scroll)
@@ -502,7 +503,7 @@ class FileBrowserWidget(QWidget):
                 kl = QLabel(ch)
                 kl.setFixedWidth(14)
                 kl.setStyleSheet(
-                    f"color:#e8834e;font:bold 11px 'JetBrains Mono';background:transparent;"
+                    f"color:{theme.pick_color_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
                     if is_cur else
                     f"color:{self._ACC};font:bold 11px 'JetBrains Mono';background:transparent;"
                 )
@@ -592,19 +593,19 @@ class ThreePaneBrowser(QWidget):
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
 
-    _BG   = "#161616"
-    _HDR  = "#111111"
-    _SEL  = "#1d3250"    # center pane cursor row
-    _PSEL = "#1a2535"    # left pane current-dir row
-    _BORD = "#2c2c2c"
-    _SEP  = "#252535"
-    _ACC  = "#4191eb"
-    _PICK = "#e8834e"
-    _DIR  = "#c8c8e0"
-    _DIM  = "#505060"
-    _CNT  = "#4191eb"
-    _CNTB = "#1a3555"
-    _CNTG = "#0d1f30"
+    _BG   = theme.bg_browser
+    _HDR  = theme.bg_header
+    _SEL  = theme.bg_cursor_3p
+    _PSEL = theme.bg_parent_sel
+    _BORD = theme.border_hex
+    _SEP  = theme.sep_hex
+    _ACC  = theme.accent_hex
+    _PICK = theme.pick_color_hex
+    _DIR  = theme.fg_dir_hex
+    _DIM  = theme.fg_dim_hex
+    _CNT  = theme.accent_hex
+    _CNTB = theme.cnt_border
+    _CNTG = theme.cnt_bg
 
     _ROW_H = 28
 
@@ -659,7 +660,7 @@ class ThreePaneBrowser(QWidget):
         self._fbar = QWidget()
         self._fbar.setFixedHeight(26)
         self._fbar.setStyleSheet(
-            f"background:#0e0e0e;border-bottom:1px solid {self._BORD};"
+            f"background:{theme.bg_overlay};border-bottom:1px solid {self._BORD};"
         )
         self._fbar.hide()
         fl = QHBoxLayout(self._fbar)
@@ -704,7 +705,7 @@ class ThreePaneBrowser(QWidget):
         # Marks panel (shown when m/' pressed)
         self._marks_panel = QWidget()
         self._marks_panel.setStyleSheet(
-            f"background:#08080f;border-top:1px solid {self._BORD};"
+            f"background:{theme.bg_marks};border-top:1px solid {self._BORD};"
         )
         self._marks_panel.hide()
         mp_lay = QVBoxLayout(self._marks_panel)
@@ -714,10 +715,10 @@ class ThreePaneBrowser(QWidget):
         self._marks_hdr.setFixedHeight(22)
         self._marks_hdr.setStyleSheet(
             f"color:{self._ACC};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
-            f"padding:0 12px;background:#050508;border-bottom:1px solid {self._BORD};"
+            f"padding:0 12px;background:{theme.bg_marks_header};border-bottom:1px solid {self._BORD};"
         )
         self._marks_body = QWidget()
-        self._marks_body.setStyleSheet("background:#08080f;")
+        self._marks_body.setStyleSheet(f"background:{theme.bg_marks};")
         self._marks_vbox = QVBoxLayout(self._marks_body)
         self._marks_vbox.setContentsMargins(0, 2, 0, 2)
         self._marks_vbox.setSpacing(0)
@@ -725,7 +726,7 @@ class ThreePaneBrowser(QWidget):
         marks_scroll.setFixedHeight(120)
         marks_scroll.setWidgetResizable(True)
         marks_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        marks_scroll.setStyleSheet("QScrollArea{border:none;background:#08080f;}")
+        marks_scroll.setStyleSheet(f"QScrollArea{{border:none;background:{theme.bg_marks};}}")
         marks_scroll.setWidget(self._marks_body)
         mp_lay.addWidget(self._marks_hdr)
         mp_lay.addWidget(marks_scroll)
@@ -1133,7 +1134,7 @@ class ThreePaneBrowser(QWidget):
                 kl = QLabel(ch)
                 kl.setFixedWidth(14)
                 kl.setStyleSheet(
-                    f"color:#e8834e;font:bold 11px 'JetBrains Mono';background:transparent;"
+                    f"color:{theme.pick_color_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
                     if is_cur else
                     f"color:{self._ACC};font:bold 11px 'JetBrains Mono';background:transparent;"
                 )

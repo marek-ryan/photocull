@@ -5,20 +5,21 @@ from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from .state import AppState, Mark
+from . import theme
 
-_DELETE_TINT    = QColor(180, 30, 30, 110)
-_ACTIVE_BORDER  = QColor(65, 145, 235)
-_BG             = QColor(18, 18, 18)
-_LABEL_FG       = QColor(200, 200, 200)
-_PLACEHOLDER_FG = QColor(75, 75, 75)
+_DELETE_TINT    = theme.delete_tint
+_ACTIVE_BORDER  = theme.accent
+_BG             = theme.bg
+_LABEL_FG       = theme.fg
+_PLACEHOLDER_FG = theme.fg_dim
 _ZOOM_FG        = QColor(220, 220, 220, 200)
 _ZOOM_BG        = QColor(0, 0, 0, 120)
 
 # (badge_bg, badge_fg, letter)
 _SEL_BADGE = {
-    Mark.SELECT_A: (QColor(65, 145, 235, 210),  QColor(255, 255, 255, 230), "A"),
-    Mark.SELECT_B: (QColor(90, 181, 106, 210),   QColor(255, 255, 255, 230), "B"),
-    Mark.SELECT_C: (QColor(224, 176, 74, 210),   QColor(30,  30,  30,  230), "C"),
+    Mark.SELECT_A: (theme.mark_a,  theme.mark_a_fg, "A"),
+    Mark.SELECT_B: (theme.mark_b,  theme.mark_b_fg, "B"),
+    Mark.SELECT_C: (theme.mark_c,  theme.mark_c_fg, "C"),
 }
 
 _ZOOM_MIN  = 1.0

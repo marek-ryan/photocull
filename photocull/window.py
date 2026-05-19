@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser
+from . import theme
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
@@ -155,8 +156,8 @@ class _BaseOverlay(QWidget):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0e0e0e"))
-        p.setPen(QPen(QColor("#2c2c2c"), 1))
+        p.fillRect(self.rect(), QColor(theme.bg_overlay))
+        p.setPen(QPen(theme.border, 1))
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
         p.end()
 
@@ -166,9 +167,9 @@ class _BaseOverlay(QWidget):
 class InfoOverlay(QWidget):
     """Passive info panel pinned to the top-left of its parent stack widget.
     No focus — keyboard events fall through; press i again to dismiss."""
-    _KEY = "#505060"
+    _KEY = theme.fg_dim_hex
     _VAL = "#d0d0e0"
-    _ACC = "#4191eb"
+    _ACC = theme.accent_hex
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -229,8 +230,8 @@ class InfoOverlay(QWidget):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0e0e0e"))
-        p.setPen(QPen(QColor("#2c2c2c"), 1))
+        p.fillRect(self.rect(), QColor(theme.bg_overlay))
+        p.setPen(QPen(theme.border, 1))
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
         p.end()
 
@@ -240,11 +241,11 @@ class InfoOverlay(QWidget):
 class HelpOverlay(_BaseOverlay):
     _DISMISS    = (Qt.Key.Key_Escape, Qt.Key.Key_Space,
                    Qt.Key.Key_Question, Qt.Key.Key_Slash)
-    _BG         = "#161616"
-    _HEADER_BG  = "#111111"
+    _BG         = theme.bg_browser
+    _HEADER_BG  = theme.bg_header
     _SECTION_BG = "#1e1e1e"
-    _BORDER     = "#2c2c2c"
-    _ACCENT     = "#4191eb"
+    _BORDER     = theme.border_hex
+    _ACCENT     = theme.accent_hex
     _KEY_BG     = "#121212"
     _KEY_BORDER = "#363636"
     _KEY_FG     = "#78bce0"
@@ -427,9 +428,9 @@ class SelectionPickerOverlay(_BaseOverlay):
     _DISMISS = (Qt.Key.Key_Escape,)  # Space/e/r are selection keys here, not dismiss
 
     _COLORS = {
-        Mark.SELECT_A: "#4191eb",
-        Mark.SELECT_B: "#5ab56a",
-        Mark.SELECT_C: "#e0b04a",
+        Mark.SELECT_A: theme.mark_a_hex,
+        Mark.SELECT_B: theme.mark_b_hex,
+        Mark.SELECT_C: theme.mark_c_hex,
     }
     _KEY_LABELS = {
         Mark.SELECT_A: "Space",
@@ -468,7 +469,7 @@ class SelectionPickerOverlay(_BaseOverlay):
         op_name = self._OP_NAMES[op]
         title = QLabel(f"PICK SELECTION  →  {op_name}")
         title.setStyleSheet(
-            "color:#4191eb;font:900 14px monospace;letter-spacing:2px;"
+            f"color:{theme.accent_hex};font:900 14px monospace;letter-spacing:2px;"
             "background:transparent;padding-bottom:12px;"
         )
         self._vbox.addWidget(title)
@@ -544,7 +545,7 @@ class SelectionPickerOverlay(_BaseOverlay):
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#0d0d16"))
-        p.setPen(QPen(QColor("#4191eb"), 2))
+        p.setPen(QPen(theme.accent, 2))
         p.drawRect(self.rect().adjusted(1, 1, -2, -2))
         p.end()
 
@@ -610,15 +611,15 @@ class MainWindow(QMainWindow):
     # ── style ─────────────────────────────────────────────────────────────────
 
     def _dark_style(self):
-        self.setStyleSheet("""
-            QMainWindow, QWidget { background: #121212; color: #e0e0e0; }
-            QStatusBar { background: #181818; color: #909090; font-size: 11px; padding: 2px 8px; }
-            QMessageBox { background: #1e1e1e; color: #e0e0e0; }
-            QPushButton { background: #2a2a2a; color: #e0e0e0; border: 1px solid #444; padding: 4px 12px; }
-            QPushButton:hover { background: #3a3a3a; }
-            QScrollBar:horizontal { background: #181818; height: 14px; }
-            QScrollBar::handle:horizontal { background: #3a3a3a; min-width: 30px; border-radius: 3px; }
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+        self.setStyleSheet(f"""
+            QMainWindow, QWidget {{ background: {theme.bg_hex}; color: #e0e0e0; }}
+            QStatusBar {{ background: {theme.bg_thumb_hex}; color: #909090; font-size: 11px; padding: 2px 8px; }}
+            QMessageBox {{ background: #1e1e1e; color: #e0e0e0; }}
+            QPushButton {{ background: #2a2a2a; color: #e0e0e0; border: 1px solid #444; padding: 4px 12px; }}
+            QPushButton:hover {{ background: #3a3a3a; }}
+            QScrollBar:horizontal {{ background: {theme.bg_thumb_hex}; height: 14px; }}
+            QScrollBar::handle:horizontal {{ background: #3a3a3a; min-width: 30px; border-radius: 3px; }}
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
         """)
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -652,7 +653,7 @@ class MainWindow(QMainWindow):
 
         self._sidebar_sep = QWidget()
         self._sidebar_sep.setFixedWidth(1)
-        self._sidebar_sep.setStyleSheet("background:#2c2c2c;")
+        self._sidebar_sep.setStyleSheet(f"background:{theme.border_hex};")
         self._sidebar_sep.hide()
 
         self._comp_wrapper = QWidget()

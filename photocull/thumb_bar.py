@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QScrollArea, QWidget
 
 from .loader import ImageLoader
 from .state import AppState, Mark
+from . import theme
 
 THUMB_W = 130
 THUMB_H = 95
@@ -15,17 +16,17 @@ CELL_H = THUMB_H + 20   # 115  (image + text row)
 # Strip height must fit: layout margins (top 4 + bot 4 = 8) + cell (115) + scrollbar (~18) + 4 buffer
 STRIP_H = CELL_H + 34   # 149
 
-_BG = QColor(24, 24, 24)
-_CELL_BG = QColor(42, 42, 42)
-_SEL_BORDER = QColor(65, 145, 235)
+_BG          = theme.bg_thumb
+_CELL_BG     = QColor(42, 42, 42)
+_SEL_BORDER  = theme.accent
 _DEL_OVERLAY = QColor(0, 0, 0, 165)
-_NAME_FG = QColor(148, 148, 148)
-_DEL_LABEL = QColor(220, 55, 55)
+_NAME_FG     = QColor(148, 148, 148)
+_DEL_LABEL   = theme.delete_label
 
 _FILE_SEL_BORDER = {
-    Mark.SELECT_A: QColor(65, 145, 235),
-    Mark.SELECT_B: QColor(90, 181, 106),
-    Mark.SELECT_C: QColor(224, 176, 74),
+    Mark.SELECT_A: QColor(theme.mark_a_hex),
+    Mark.SELECT_B: QColor(theme.mark_b_hex),
+    Mark.SELECT_C: QColor(theme.mark_c_hex),
 }
 
 
@@ -127,7 +128,9 @@ class ThumbBar(QScrollArea):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFixedHeight(STRIP_H)
         self.setWidgetResizable(False)
-        self.setStyleSheet("background: #181818; border: none; border-top: 1px solid #2a2a2a;")
+        self.setStyleSheet(
+            f"background:{theme.bg_thumb_hex};border:none;border-top:1px solid #2a2a2a;"
+        )
         # Never take keyboard focus — arrow keys must reach the main window
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.viewport().setFocusPolicy(Qt.FocusPolicy.NoFocus)
