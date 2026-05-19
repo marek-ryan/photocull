@@ -311,7 +311,7 @@ class HelpOverlay(_BaseOverlay):
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
-            ("ctrl+h",       "toggle hidden files"),
+            ("ctrl+h / zh",  "toggle hidden files"),
             ("?",            "this help"),
             ("q",            "quit"),
         ]),
@@ -593,6 +593,11 @@ class MainWindow(QMainWindow):
         self._pending_sel: Mark | None = None # selection chosen for pending op
         self._sidebar_pick_mode = False
         self._browser_active = False
+        self._chord_prefix: str | None = None
+        self._chord_timer = QTimer(self)
+        self._chord_timer.setSingleShot(True)
+        self._chord_timer.setInterval(1000)
+        self._chord_timer.timeout.connect(self._chord_timeout)
 
         self.setWindowTitle("photocull")
         self.resize(1400, 900)
@@ -634,6 +639,9 @@ class MainWindow(QMainWindow):
         theme.set_current(next_name)
         self._apply_theme()
         self._status.showMessage(f"Theme: {next_name}", 2000)
+
+    def _chord_timeout(self) -> None:
+        self._chord_prefix = None
 
     def _toggle_hidden(self) -> None:
         new_val = settings.toggle_show_hidden()
@@ -1572,6 +1580,17 @@ class MainWindow(QMainWindow):
             self._embedded_browser.keyPressEvent(event)
             return
 
+        # zh chord
+        if self._chord_prefix == "z":
+            self._chord_timer.stop()
+            self._chord_prefix = None
+            if key == Qt.Key.Key_H and not ctrl and not shift:
+                self._toggle_hidden()
+            else:
+                self._status.showMessage("chord cancelled", 1500)
+                self.keyPressEvent(event)
+            return
+
         # Ctrl+D works everywhere
         if ctrl and key == Qt.Key.Key_D:
             self._confirm_delete()
@@ -1583,6 +1602,12 @@ class MainWindow(QMainWindow):
 
         if key == Qt.Key.Key_H and ctrl and not shift:
             self._toggle_hidden()
+            return
+
+        if key == Qt.Key.Key_Z and not ctrl and not shift:
+            self._chord_prefix = "z"
+            self._chord_timer.start()
+            self._status.showMessage("z-", 1000)
             return
 
         if self._slot_mode[slot] == "grid":
