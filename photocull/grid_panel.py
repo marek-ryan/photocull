@@ -14,19 +14,17 @@ TEXT_H = 18       # filename row below image
 FULL_H = CELL_H + TEXT_H  # total cell height including label
 PAD = 6
 
-_BG            = theme.bg
-_CELL_BG       = theme.bg_cell
-_SEL_BORDER    = theme.accent
-_ACTIVE_BORDER = theme.accent
-_DEL_OVERLAY   = QColor(0, 0, 0, 145)
-_DEL_FG        = theme.delete_label
-_NAME_FG       = theme.fg_label
-_NAME_DEL_FG   = QColor(110, 55, 55)
-_HINT_FG       = QColor(65, 65, 65)
+_BG          = theme.bg
+_CELL_BG     = theme.bg_cell
+_DEL_OVERLAY = QColor(0, 0, 0, 145)
+_DEL_FG      = theme.delete_label
+_NAME_FG     = theme.fg_label
+_NAME_DEL_FG = QColor(110, 55, 55)
+_HINT_FG     = QColor(65, 65, 65)
 
-# (badge_bg, badge_fg, letter)
-_FILE_SEL_BADGE = {
-    Mark.SELECT_A: (theme.mark_a,  theme.mark_a_fg, "A"),
+# Fixed badge colors — mark_b and mark_c are invariant across themes.
+# mark_a tracks the accent; read from theme at paint time.
+_FILE_SEL_BADGE_FIXED = {
     Mark.SELECT_B: (theme.mark_b,  theme.mark_b_fg, "B"),
     Mark.SELECT_C: (theme.mark_c,  theme.mark_c_fg, "C"),
 }
@@ -179,19 +177,25 @@ class GridPanel(QWidget):
                 p.drawText(img_rect.adjusted(4, 4, 0, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "DEL")
 
             sel_mark = self._file_marks.get(path)
-            if sel_mark and sel_mark in _FILE_SEL_BADGE:
-                badge_bg, badge_fg, letter = _FILE_SEL_BADGE[sel_mark]
-                bsz = 18
-                p.fillRect(cx + CELL_W - bsz, cy, bsz, bsz, badge_bg)
-                font = QFont()
-                font.setPointSize(8)
-                font.setBold(True)
-                p.setFont(font)
-                p.setPen(badge_fg)
-                p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, letter)
+            if sel_mark:
+                if sel_mark == Mark.SELECT_A:
+                    badge_bg, badge_fg, letter = theme.mark_a, theme.mark_a_fg, "A"
+                elif sel_mark in _FILE_SEL_BADGE_FIXED:
+                    badge_bg, badge_fg, letter = _FILE_SEL_BADGE_FIXED[sel_mark]
+                else:
+                    badge_bg = None
+                if badge_bg is not None:
+                    bsz = 18
+                    p.fillRect(cx + CELL_W - bsz, cy, bsz, bsz, badge_bg)
+                    font = QFont()
+                    font.setPointSize(8)
+                    font.setBold(True)
+                    p.setFont(font)
+                    p.setPen(badge_fg)
+                    p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, letter)
 
             if idx == self._sel:
-                pen = QPen(_SEL_BORDER, 3)
+                pen = QPen(theme.accent, 3)
                 p.setPen(pen)
                 p.drawRect(cell_rect.adjusted(1, 1, -2, -2))
 
@@ -209,7 +213,7 @@ class GridPanel(QWidget):
 
         # Active panel border (outermost frame)
         if self._active:
-            pen = QPen(_ACTIVE_BORDER, 3)
+            pen = QPen(theme.accent, 3)
             p.setPen(pen)
             p.drawRect(self.rect().adjusted(1, 1, -2, -2))
 

@@ -8,16 +8,15 @@ from .state import AppState, Mark
 from . import theme
 
 _DELETE_TINT    = theme.delete_tint
-_ACTIVE_BORDER  = theme.accent
 _BG             = theme.bg
 _LABEL_FG       = theme.fg
 _PLACEHOLDER_FG = theme.fg_dim
 _ZOOM_FG        = QColor(220, 220, 220, 200)
 _ZOOM_BG        = QColor(0, 0, 0, 120)
 
-# (badge_bg, badge_fg, letter)
-_SEL_BADGE = {
-    Mark.SELECT_A: (theme.mark_a,  theme.mark_a_fg, "A"),
+# Fixed selection badge colors — mark_b and mark_c are invariant across themes.
+# mark_a tracks the accent; read from theme at paint time.
+_SEL_BADGE_FIXED = {
     Mark.SELECT_B: (theme.mark_b,  theme.mark_b_fg, "B"),
     Mark.SELECT_C: (theme.mark_c,  theme.mark_c_fg, "C"),
 }
@@ -175,20 +174,26 @@ class ImagePanel(QWidget):
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "—")
 
         if self._active:
-            pen = QPen(_ACTIVE_BORDER, 3)
+            pen = QPen(theme.accent, 3)
             p.setPen(pen)
             p.drawRect(rect.adjusted(1, 1, -2, -2))
 
-        if self._sel_mark and self._sel_mark in _SEL_BADGE:
-            badge_bg, badge_fg, letter = _SEL_BADGE[self._sel_mark]
-            badge_sz = 22
-            p.fillRect(w - badge_sz, 0, badge_sz, badge_sz, badge_bg)
-            font = QFont()
-            font.setPointSize(10)
-            font.setBold(True)
-            p.setFont(font)
-            p.setPen(badge_fg)
-            p.drawText(w - badge_sz, 0, badge_sz, badge_sz, Qt.AlignmentFlag.AlignCenter, letter)
+        if self._sel_mark:
+            if self._sel_mark == Mark.SELECT_A:
+                badge_bg, badge_fg, letter = theme.mark_a, theme.mark_a_fg, "A"
+            elif self._sel_mark in _SEL_BADGE_FIXED:
+                badge_bg, badge_fg, letter = _SEL_BADGE_FIXED[self._sel_mark]
+            else:
+                badge_bg = badge_fg = letter = None
+            if badge_bg is not None:
+                badge_sz = 22
+                p.fillRect(w - badge_sz, 0, badge_sz, badge_sz, badge_bg)
+                font = QFont()
+                font.setPointSize(10)
+                font.setBold(True)
+                p.setFont(font)
+                p.setPen(badge_fg)
+                p.drawText(w - badge_sz, 0, badge_sz, badge_sz, Qt.AlignmentFlag.AlignCenter, letter)
 
         if self._path:
             font = QFont()

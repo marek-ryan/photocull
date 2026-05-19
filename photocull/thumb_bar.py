@@ -18,13 +18,13 @@ STRIP_H = CELL_H + 34   # 149
 
 _BG          = theme.bg_thumb
 _CELL_BG     = QColor(42, 42, 42)
-_SEL_BORDER  = theme.accent
 _DEL_OVERLAY = QColor(0, 0, 0, 165)
 _NAME_FG     = QColor(148, 148, 148)
 _DEL_LABEL   = theme.delete_label
 
-_FILE_SEL_BORDER = {
-    Mark.SELECT_A: QColor(theme.mark_a_hex),
+# Fixed selection border colors — mark_b and mark_c are invariant.
+# mark_a (SELECT_A) tracks the accent; read from theme at paint time.
+_FILE_SEL_BORDER_FIXED = {
     Mark.SELECT_B: QColor(theme.mark_b_hex),
     Mark.SELECT_C: QColor(theme.mark_c_hex),
 }
@@ -87,13 +87,20 @@ class _ThumbCell(QWidget):
         else:
             p.fillRect(img_x, img_y, THUMB_W, THUMB_H, _CELL_BG)
 
-        if self._sel_mark and self._sel_mark in _FILE_SEL_BORDER:
-            pen = QPen(_FILE_SEL_BORDER[self._sel_mark], 2)
-            p.setPen(pen)
-            p.drawRect(img_x - 3, img_y - 3, THUMB_W + 6, THUMB_H + 6)
+        if self._sel_mark:
+            if self._sel_mark == Mark.SELECT_A:
+                border_color = QColor(theme.mark_a_hex)
+            elif self._sel_mark in _FILE_SEL_BORDER_FIXED:
+                border_color = _FILE_SEL_BORDER_FIXED[self._sel_mark]
+            else:
+                border_color = None
+            if border_color is not None:
+                pen = QPen(border_color, 2)
+                p.setPen(pen)
+                p.drawRect(img_x - 3, img_y - 3, THUMB_W + 6, THUMB_H + 6)
 
         if self._selected:
-            pen = QPen(_SEL_BORDER, 2)
+            pen = QPen(theme.accent, 2)
             p.setPen(pen)
             p.drawRect(img_x, img_y, THUMB_W, THUMB_H)
 

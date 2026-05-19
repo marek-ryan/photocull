@@ -169,7 +169,6 @@ class InfoOverlay(QWidget):
     No focus — keyboard events fall through; press i again to dismiss."""
     _KEY = theme.fg_dim_hex
     _VAL = "#d0d0e0"
-    _ACC = theme.accent_hex
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -184,14 +183,14 @@ class InfoOverlay(QWidget):
         hdr.setStyleSheet("background:#090909;border-bottom:1px solid #2c2c2c;")
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(12, 0, 12, 0)
-        title = QLabel("IMAGE INFO")
-        title.setStyleSheet(
-            f"color:{self._ACC};font:900 10px monospace;"
+        self._title_lbl = QLabel("IMAGE INFO")
+        self._title_lbl.setStyleSheet(
+            f"color:{theme.accent_hex};font:900 10px monospace;"
             "letter-spacing:2px;background:transparent;"
         )
         hint = QLabel("i  close")
         hint.setStyleSheet("color:#2e2e3e;font:9px monospace;background:transparent;")
-        hl.addWidget(title)
+        hl.addWidget(self._title_lbl)
         hl.addStretch()
         hl.addWidget(hint)
         root.addWidget(hdr)
@@ -204,6 +203,12 @@ class InfoOverlay(QWidget):
         self._grid.setVerticalSpacing(4)
         self._grid.setColumnMinimumWidth(0, 86)
         root.addWidget(body)
+
+    def restyle(self) -> None:
+        self._title_lbl.setStyleSheet(
+            f"color:{theme.accent_hex};font:900 10px monospace;"
+            "letter-spacing:2px;background:transparent;"
+        )
 
     def show_for(self, path: Path) -> None:
         self._populate(_read_metadata(path))
@@ -245,7 +250,6 @@ class HelpOverlay(_BaseOverlay):
     _HEADER_BG  = theme.bg_header
     _SECTION_BG = "#1e1e1e"
     _BORDER     = theme.border_hex
-    _ACCENT     = theme.accent_hex
     _KEY_BG     = "#121212"
     _KEY_BORDER = "#363636"
     _KEY_FG     = "#78bce0"
@@ -306,6 +310,7 @@ class HelpOverlay(_BaseOverlay):
         ]),
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
+            ("t",            "cycle theme"),
             ("?",            "this help"),
             ("q",            "quit"),
         ]),
@@ -339,7 +344,7 @@ class HelpOverlay(_BaseOverlay):
         h_lay.setContentsMargins(20, 0, 20, 0)
         title_lbl = QLabel("KEYBOARD SHORTCUTS")
         title_lbl.setStyleSheet(f"""
-            color:{self._ACCENT};font-family:monospace;font-size:15px;
+            color:{theme.accent_hex};font-family:monospace;font-size:15px;
             font-weight:800;letter-spacing:2px;background:transparent;
         """)
         close_lbl = QLabel("?  Space  Esc  — close")
@@ -382,7 +387,7 @@ class HelpOverlay(_BaseOverlay):
         vbox.setSpacing(3)
         sec_title = QLabel(title)
         sec_title.setStyleSheet(f"""
-            color:{self._ACCENT};font-family:monospace;font-size:12px;
+            color:{theme.accent_hex};font-family:monospace;font-size:12px;
             font-weight:900;letter-spacing:1px;padding-bottom:5px;
             border-bottom:1px solid {self._BORDER};background:transparent;
         """)
@@ -428,7 +433,6 @@ class SelectionPickerOverlay(_BaseOverlay):
     _DISMISS = (Qt.Key.Key_Escape,)  # Space/e/r are selection keys here, not dismiss
 
     _COLORS = {
-        Mark.SELECT_A: theme.mark_a_hex,
         Mark.SELECT_B: theme.mark_b_hex,
         Mark.SELECT_C: theme.mark_c_hex,
     }
@@ -486,7 +490,7 @@ class SelectionPickerOverlay(_BaseOverlay):
 
         for mark in active:
             cnt = state.selection_count(mark)
-            color = self._COLORS[mark]
+            color = theme.mark_a_hex if mark == Mark.SELECT_A else self._COLORS[mark]
             key_text = self._KEY_LABELS[mark]
             name = self._NAMES[mark]
 
@@ -621,6 +625,34 @@ class MainWindow(QMainWindow):
             QScrollBar::handle:horizontal {{ background: #3a3a3a; min-width: 30px; border-radius: 3px; }}
             QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
         """)
+
+    def _cycle_theme(self) -> None:
+        names = list(theme.PRESETS.keys())
+        current_name = theme.current().name
+        next_name = names[(names.index(current_name) + 1) % len(names)]
+        theme.set_current(next_name)
+        self._apply_theme()
+        self._status.showMessage(f"Theme: {next_name}", 2000)
+
+    def _apply_theme(self) -> None:
+        self._dark_style()
+        for panel in self._img_panels:
+            panel.update()
+        for panel in self._grid_panels:
+            panel.update()
+        self.thumb_bar.update()
+        self._sidebar.restyle()
+        self._embedded_browser.restyle()
+        # Recreate help overlay so its accent colors pick up the new theme.
+        was_visible = self._help_overlay.isVisible()
+        self._help_overlay.hide()
+        self._help_overlay.deleteLater()
+        self._help_overlay = HelpOverlay(self)
+        if was_visible:
+            self._help_overlay.show_centered()
+        for overlay in self._info_overlays:
+            overlay.restyle()
+        self._sel_picker.update()
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -1502,6 +1534,10 @@ class MainWindow(QMainWindow):
         # Ctrl+D works everywhere
         if ctrl and key == Qt.Key.Key_D:
             self._confirm_delete()
+            return
+
+        if key == Qt.Key.Key_T and not ctrl and not shift:
+            self._cycle_theme()
             return
 
         if self._slot_mode[slot] == "grid":

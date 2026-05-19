@@ -104,15 +104,10 @@ class FileBrowserWidget(QWidget):
 
     _BG   = theme.bg_browser
     _HDR  = theme.bg_header
-    _SEL  = theme.bg_cursor
     _BORD = theme.border_hex
-    _ACC  = theme.accent_hex
     _PICK = theme.pick_color_hex
     _DIR  = theme.fg_dir_hex
     _DIM  = theme.fg_dim_hex
-    _CNT  = theme.accent_hex
-    _CNTB = theme.cnt_border
-    _CNTG = theme.cnt_bg
 
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
@@ -139,6 +134,10 @@ class FileBrowserWidget(QWidget):
     def set_directory(self, path: Path) -> None:
         if path.is_dir():
             self._navigate(path)
+
+    def restyle(self) -> None:
+        self._update_header()
+        self._rebuild_list()
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -170,7 +169,7 @@ class FileBrowserWidget(QWidget):
         fl.setContentsMargins(10, 0, 10, 0)
         fl.setSpacing(4)
         sl = QLabel("/")
-        sl.setStyleSheet(f"color:{self._ACC};font:bold 14px 'JetBrains Mono';")
+        sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
         self._ftxt = QLabel("")
         self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
         self._ftxt.setMinimumWidth(0)
@@ -184,7 +183,7 @@ class FileBrowserWidget(QWidget):
         pl = QHBoxLayout(self._pbar)
         pl.setContentsMargins(10, 0, 10, 0)
         self._plbl = QLabel("")
-        self._plbl.setStyleSheet(f"color:{self._ACC};font:bold 11px 'JetBrains Mono';")
+        self._plbl.setStyleSheet(f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';")
         pl.addWidget(self._plbl)
 
         self._scroll = QScrollArea()
@@ -215,7 +214,7 @@ class FileBrowserWidget(QWidget):
         self._marks_hdr = QLabel()
         self._marks_hdr.setFixedHeight(22)
         self._marks_hdr.setStyleSheet(
-            f"color:{self._ACC};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
+            f"color:{theme.accent_hex};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
             f"padding:0 10px;background:{theme.bg_marks_header};border-bottom:1px solid {self._BORD};"
         )
         self._marks_body = QWidget()
@@ -248,7 +247,7 @@ class FileBrowserWidget(QWidget):
         self._update_header()
 
     def _update_header(self) -> None:
-        accent = self._PICK if self._mode == "pick" else self._ACC
+        accent = self._PICK if self._mode == "pick" else theme.accent_hex
         text = "PICK DESTINATION" if self._mode == "pick" else "BROWSE"
         self._mode_lbl.setText(text)
         self._mode_lbl.setStyleSheet(
@@ -333,7 +332,7 @@ class FileBrowserWidget(QWidget):
             row = QWidget()
             row.setFixedHeight(28)
             row.setStyleSheet(
-                f"background:{self._SEL if sel else self._BG};"
+                f"background:{theme.bg_cursor if sel else self._BG};"
                 "border-bottom:1px solid #1e1e1e;"
             )
             rl = QHBoxLayout(row)
@@ -354,7 +353,7 @@ class FileBrowserWidget(QWidget):
                 rl.addWidget(nl, 1)
             else:
                 has_imgs = cnt > 0
-                acc = self._ACC if has_imgs else self._DIM
+                acc = theme.accent_hex if has_imgs else self._DIM
                 fg = self._DIR if has_imgs else self._DIM
                 il = QLabel("▶")
                 il.setStyleSheet(
@@ -370,8 +369,8 @@ class FileBrowserWidget(QWidget):
                 if has_imgs:
                     bl = QLabel(str(cnt))
                     bl.setStyleSheet(
-                        f"color:{self._CNT};background:{self._CNTG};"
-                        f"border:1px solid {self._CNTB};border-radius:3px;"
+                        f"color:{theme.accent_hex};background:{theme.cnt_bg};"
+                        f"border:1px solid {theme.cnt_border};border-radius:3px;"
                         "font:10px 'JetBrains Mono';padding:1px 4px;"
                     )
                     rl.addWidget(bl)
@@ -384,7 +383,7 @@ class FileBrowserWidget(QWidget):
 
     def _update_row_sel(self, disp_i: int, selected: bool) -> None:
         if 0 <= disp_i < len(self._rows):
-            bg = self._SEL if selected else self._BG
+            bg = theme.bg_cursor if selected else self._BG
             self._rows[disp_i].setStyleSheet(
                 f"background:{bg};border-bottom:1px solid #1e1e1e;"
             )
@@ -505,7 +504,7 @@ class FileBrowserWidget(QWidget):
                 kl.setStyleSheet(
                     f"color:{theme.pick_color_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
                     if is_cur else
-                    f"color:{self._ACC};font:bold 11px 'JetBrains Mono';background:transparent;"
+                    f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
                 )
                 pl = QLabel(str(path))
                 pl.setStyleSheet(
@@ -595,17 +594,11 @@ class ThreePaneBrowser(QWidget):
 
     _BG   = theme.bg_browser
     _HDR  = theme.bg_header
-    _SEL  = theme.bg_cursor_3p
-    _PSEL = theme.bg_parent_sel
     _BORD = theme.border_hex
     _SEP  = theme.sep_hex
-    _ACC  = theme.accent_hex
     _PICK = theme.pick_color_hex
     _DIR  = theme.fg_dir_hex
     _DIM  = theme.fg_dim_hex
-    _CNT  = theme.accent_hex
-    _CNTB = theme.cnt_border
-    _CNTG = theme.cnt_bg
 
     _ROW_H = 28
 
@@ -634,6 +627,12 @@ class ThreePaneBrowser(QWidget):
     def set_directory(self, path: Path) -> None:
         if path.is_dir():
             self._navigate(path)
+
+    def restyle(self) -> None:
+        self._update_header()
+        self._rebuild_center()
+        self._rebuild_left()
+        self._rebuild_right()
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -667,7 +666,7 @@ class ThreePaneBrowser(QWidget):
         fl.setContentsMargins(12, 0, 12, 0)
         fl.setSpacing(4)
         sl = QLabel("/")
-        sl.setStyleSheet(f"color:{self._ACC};font:bold 14px 'JetBrains Mono';")
+        sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
         self._ftxt = QLabel("")
         self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
         self._ftxt.setMinimumWidth(0)
@@ -682,7 +681,7 @@ class ThreePaneBrowser(QWidget):
         pl = QHBoxLayout(self._pbar)
         pl.setContentsMargins(12, 0, 12, 0)
         self._plbl = QLabel("")
-        self._plbl.setStyleSheet(f"color:{self._ACC};font:bold 11px 'JetBrains Mono';")
+        self._plbl.setStyleSheet(f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';")
         pl.addWidget(self._plbl)
 
         # 3-column area
@@ -714,7 +713,7 @@ class ThreePaneBrowser(QWidget):
         self._marks_hdr = QLabel()
         self._marks_hdr.setFixedHeight(22)
         self._marks_hdr.setStyleSheet(
-            f"color:{self._ACC};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
+            f"color:{theme.accent_hex};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
             f"padding:0 12px;background:{theme.bg_marks_header};border-bottom:1px solid {self._BORD};"
         )
         self._marks_body = QWidget()
@@ -775,7 +774,7 @@ class ThreePaneBrowser(QWidget):
         return w
 
     def _update_header(self) -> None:
-        accent = self._PICK if self._mode == "pick" else self._ACC
+        accent = self._PICK if self._mode == "pick" else theme.accent_hex
         text = "PICK DESTINATION" if self._mode == "pick" else "BROWSE"
         self._mode_lbl.setText(text)
         self._mode_lbl.setStyleSheet(
@@ -861,10 +860,10 @@ class ThreePaneBrowser(QWidget):
         rl.setSpacing(6)
 
         if bright:
-            icon_c = self._ACC
+            icon_c = theme.accent_hex
             name_c = "#ffffff"
         else:
-            icon_c = self._ACC if img_cnt > 0 else self._DIM
+            icon_c = theme.accent_hex if img_cnt > 0 else self._DIM
             name_c = self._DIR if img_cnt > 0 else self._DIM
 
         il = QLabel("▶")
@@ -882,8 +881,8 @@ class ThreePaneBrowser(QWidget):
         if show_count and img_cnt > 0:
             bl = QLabel(str(img_cnt))
             bl.setStyleSheet(
-                f"color:{self._CNT};background:{self._CNTG};"
-                f"border:1px solid {self._CNTB};border-radius:3px;"
+                f"color:{theme.accent_hex};background:{theme.cnt_bg};"
+                f"border:1px solid {theme.cnt_border};border-radius:3px;"
                 "font:10px 'JetBrains Mono';padding:1px 4px;"
             )
             rl.addWidget(bl)
@@ -906,7 +905,7 @@ class ThreePaneBrowser(QWidget):
 
         for disp_i, entry_i in enumerate(self._filtered):
             path, cnt = self._entries[entry_i]
-            bg = self._SEL if disp_i == self._cursor else self._BG
+            bg = theme.bg_cursor_3p if disp_i == self._cursor else self._BG
             row = self._make_dir_row(path.name, cnt, bg)
             self._center_rows.append(row)
             self._center_vbox.addWidget(row)
@@ -917,7 +916,7 @@ class ThreePaneBrowser(QWidget):
 
     def _update_center_row(self, disp_i: int, selected: bool) -> None:
         if 0 <= disp_i < len(self._center_rows):
-            bg = self._SEL if selected else self._BG
+            bg = theme.bg_cursor_3p if selected else self._BG
             self._center_rows[disp_i].setStyleSheet(
                 f"background:{bg};border-bottom:1px solid #1a1a1a;"
             )
@@ -947,7 +946,7 @@ class ThreePaneBrowser(QWidget):
         cur_row = None
         for d in dirs:
             is_cur = d == self._current
-            bg = self._PSEL if is_cur else self._BG
+            bg = theme.bg_parent_sel if is_cur else self._BG
             row = self._make_dir_row(d.name, 0, bg, bright=is_cur, show_count=False)
             self._left_vbox.addWidget(row)
             if is_cur:
@@ -976,7 +975,7 @@ class ThreePaneBrowser(QWidget):
             lbl = QLabel(f"  {img_cnt} image{'s' if img_cnt != 1 else ''}")
             lbl.setFixedHeight(self._ROW_H)
             lbl.setStyleSheet(
-                f"color:{self._CNT};font:13px 'JetBrains Mono';"
+                f"color:{theme.accent_hex};font:13px 'JetBrains Mono';"
                 f"background:{self._BG};border-bottom:1px solid #1a1a1a;"
             )
             self._right_vbox.addWidget(lbl)
@@ -1136,7 +1135,7 @@ class ThreePaneBrowser(QWidget):
                 kl.setStyleSheet(
                     f"color:{theme.pick_color_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
                     if is_cur else
-                    f"color:{self._ACC};font:bold 11px 'JetBrains Mono';background:transparent;"
+                    f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
                 )
                 pl = QLabel(str(path))
                 pl.setStyleSheet(
