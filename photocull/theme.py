@@ -1,63 +1,158 @@
+import colorsys
+import sys
+from dataclasses import dataclass
+
 from PyQt6.QtGui import QColor
 
 
-# ── Accent / brand ────────────────────────────────────────────────────────────
+# ── Tint derivation ───────────────────────────────────────────────────────────
+#
+# Each accent-tinted surface is derived by taking the accent's hue and
+# applying fixed lightness/saturation targets extracted from the original
+# blue design. Three of the five tints may differ by 1-3 DN from the
+# hand-tuned blue originals (hue drift ~3°); this is sub-JND at these
+# luminance levels.
 
-accent          = QColor(65, 145, 235)      # #4191eb  — active border, count badge, browser ACC
-accent_hex      = "#4191eb"
+_TINT_PARAMS = {
+    # name          L       S
+    "cursor_bg":   (0.171, 0.425),
+    "cursor_3p":   (0.214, 0.468),
+    "parent_sel":  (0.155, 0.342),
+    "cnt_bg":      (0.120, 0.574),
+    "cnt_border":  (0.218, 0.532),
+}
 
-pick_color_hex  = "#e8834e"                 # orange — browser pick-mode header
 
-# ── Backgrounds ───────────────────────────────────────────────────────────────
+def _tint(accent_hex: str, key: str) -> str:
+    r = int(accent_hex[1:3], 16) / 255
+    g = int(accent_hex[3:5], 16) / 255
+    b = int(accent_hex[5:7], 16) / 255
+    h, _l, _s = colorsys.rgb_to_hls(r, g, b)
+    l_t, s_t = _TINT_PARAMS[key]
+    rr, gg, bb = colorsys.hls_to_rgb(h, l_t, s_t)
+    return "#{:02x}{:02x}{:02x}".format(int(rr * 255), int(gg * 255), int(bb * 255))
 
-bg              = QColor(18, 18, 18)        # #121212  — image/grid panel fill
+
+# ── Theme dataclass ───────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Theme:
+    name: str
+    accent_hex: str
+
+    # Derived from accent — computed on access, not stored.
+    @property
+    def accent(self) -> QColor:
+        return QColor(self.accent_hex)
+
+    @property
+    def bg_cursor(self) -> str:
+        return _tint(self.accent_hex, "cursor_bg")
+
+    @property
+    def bg_cursor_3p(self) -> str:
+        return _tint(self.accent_hex, "cursor_3p")
+
+    @property
+    def bg_parent_sel(self) -> str:
+        return _tint(self.accent_hex, "parent_sel")
+
+    @property
+    def cnt_bg(self) -> str:
+        return _tint(self.accent_hex, "cnt_bg")
+
+    @property
+    def cnt_border(self) -> str:
+        return _tint(self.accent_hex, "cnt_border")
+
+    # mark_a tracks the accent color
+    @property
+    def mark_a(self) -> QColor:
+        c = QColor(self.accent_hex)
+        c.setAlpha(210)
+        return c
+
+    @property
+    def mark_a_hex(self) -> str:
+        return self.accent_hex
+
+
+# ── Presets ───────────────────────────────────────────────────────────────────
+
+PRESETS: dict[str, Theme] = {
+    "blue":   Theme("blue",   "#4191eb"),
+    "orange": Theme("orange", "#e8834e"),
+    "purple": Theme("purple", "#a87adb"),
+    "teal":   Theme("teal",   "#4ec5b8"),
+    "green":  Theme("green",  "#5ab56a"),
+}
+
+_active: Theme = PRESETS["blue"]
+
+
+def current() -> Theme:
+    return _active
+
+
+def set_current(name: str) -> None:
+    global _active
+    if name not in PRESETS:
+        raise ValueError(f"Unknown theme preset: {name!r}")
+    _active = PRESETS[name]
+
+
+# ── Module-level proxy ────────────────────────────────────────────────────────
+# __getattr__ delegates unknown module attributes to the active Theme so call
+# sites continue using `theme.accent_hex` etc. without indirection.
+
+def __getattr__(name: str):
+    t = _active
+    if hasattr(t, name):
+        return getattr(t, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# ── Fixed backgrounds / borders / foreground ─────────────────────────────────
+# These do not vary across themes (dark app; only accent surfaces change).
+
+bg              = QColor(18, 18, 18)
 bg_hex          = "#121212"
 
-bg_browser      = "#161616"                 # browser widget bg
-bg_header       = "#111111"                 # browser header bar
-bg_overlay      = "#0e0e0e"                 # filter bar, info overlay, base overlay
-bg_marks        = "#08080f"                 # marks panel body
-bg_marks_header = "#050508"                 # marks panel header strip
+bg_browser      = "#161616"
+bg_header       = "#111111"
+bg_overlay      = "#0e0e0e"
+bg_marks        = "#08080f"
+bg_marks_header = "#050508"
 
-bg_cell         = QColor(36, 36, 36)        # #242424  — grid cell placeholder
-bg_thumb        = QColor(24, 24, 24)        # #181818  — thumb bar cell bg
+bg_cell         = QColor(36, 36, 36)
+bg_thumb        = QColor(24, 24, 24)
 bg_thumb_hex    = "#181818"
 
-bg_cursor       = "#192a3e"                 # FileBrowserWidget cursor row (sidebar)
-bg_cursor_3p    = "#1d3250"                 # ThreePaneBrowser center-pane cursor
-bg_parent_sel   = "#1a2535"                 # ThreePaneBrowser left-pane current-dir row
-
-cnt_bg          = "#0d1f30"                 # image-count badge background
-cnt_border      = "#1a3555"                 # image-count badge border
-
-# ── Borders / separators ──────────────────────────────────────────────────────
-
-border          = QColor(44, 44, 44)        # #2c2c2c  — primary border
+border          = QColor(44, 44, 44)
 border_hex      = "#2c2c2c"
 
-sep_hex         = "#252535"                 # ThreePaneBrowser pane separator
+sep_hex         = "#252535"
 
-# ── Foreground / text ─────────────────────────────────────────────────────────
+fg              = QColor(200, 200, 200)
+fg_dir_hex      = "#c8c8e0"
+fg_dim          = QColor(75, 75, 75)
+fg_dim_hex      = "#505060"
+fg_label        = QColor(140, 140, 140)
+fg_thumb_hex    = "#949494"
 
-fg              = QColor(200, 200, 200)     # #c8c8c8  — image panel filename label
-fg_dir_hex      = "#c8c8e0"                 # browser directory name text
-fg_dim          = QColor(75, 75, 75)        # #4b4b4b  — image panel placeholder
-fg_dim_hex      = "#505060"                 # browser dim text / hint icons
-fg_label        = QColor(140, 140, 140)     # #8c8c8c  — grid cell filename label
-fg_thumb_hex    = "#949494"                 # thumb bar filename label
+# pick-mode header color (orange browser mode indicator)
+pick_color_hex  = "#e8834e"
 
-# ── Semantic (delete / selection marks) — do not theme ───────────────────────
+# ── Semantic colors — fixed across all themes ─────────────────────────────────
 
-delete_tint     = QColor(180, 30, 30, 110)  # red wash over deleted-marked image
-delete_label    = QColor(220, 55, 55)       # "DEL" text in grid / thumb
+delete_tint     = QColor(180, 30, 30, 110)
+delete_label    = QColor(220, 55, 55)
 
-mark_a          = QColor(65, 145, 235, 210) # SELECT_A badge bg  — blue (= accent)
 mark_a_fg       = QColor(255, 255, 255, 230)
-mark_b          = QColor(90, 181, 106, 210) # SELECT_B badge bg  — green
+mark_b          = QColor(90, 181, 106, 210)
 mark_b_fg       = QColor(255, 255, 255, 230)
-mark_c          = QColor(224, 176, 74, 210) # SELECT_C badge bg  — amber
+mark_c          = QColor(224, 176, 74, 210)
 mark_c_fg       = QColor(30, 30, 30, 230)
 
-mark_a_hex      = "#4191eb"                 # SELECT_A border / color (= accent_hex)
 mark_b_hex      = "#5ab56a"
 mark_c_hex      = "#e0b04a"
