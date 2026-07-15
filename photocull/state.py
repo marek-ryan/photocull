@@ -41,6 +41,14 @@ class SortKey(Enum):
         return keys[(keys.index(self) + 1) % len(keys)]
 
 
+_SORT_ARGS = {
+    SortKey.NAME: (lambda p: p.name.lower(), False),
+    SortKey.DATE_NEWEST: (lambda p: p.stat().st_mtime, False),
+    SortKey.DATE_OLDEST: (lambda p: p.stat().st_mtime, True),
+    SortKey.SIZE: (lambda p: p.stat().st_size, True),
+}
+
+
 @dataclass
 class AppState:
     directory: Path
@@ -48,6 +56,8 @@ class AppState:
     marks: dict[Path, Mark] = field(default_factory=dict)       # DELETE only
     selections: dict[Path, Mark] = field(default_factory=dict)  # SELECT_A/B/C only
     sort_key: SortKey = field(default_factory=lambda: SortKey.DATE_OLDEST)
+    focus_mark: Mark | None = None                # selection currently isolated
+    full_images: list[Path] | None = None         # whole list, stashed while focused
 
     @classmethod
     def from_directory(cls, path: Path) -> "AppState":
@@ -79,14 +89,20 @@ class AppState:
 
     def sort(self, key: SortKey) -> None:
         self.sort_key = key
-        if key == SortKey.NAME:
-            self.images.sort(key=lambda p: p.name.lower())
-        elif key == SortKey.DATE_NEWEST:
-            self.images.sort(key=lambda p: p.stat().st_mtime)
-        elif key == SortKey.DATE_OLDEST:
-            self.images.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        elif key == SortKey.SIZE:
-            self.images.sort(key=lambda p: p.stat().st_size, reverse=True)
+        key_fn, reverse = _SORT_ARGS[key]
+        self.images.sort(key=key_fn, reverse=reverse)
+        if self.full_images is not None:
+            self.full_images.sort(key=key_fn, reverse=reverse)
+
+    def remove_images(self, paths) -> None:
+        """Drop paths from the visible list and the stashed full list."""
+        gone = set(paths)
+        self.images = [p for p in self.images if p not in gone]
+        if self.full_images is not None:
+            self.full_images = [p for p in self.full_images if p not in gone]
+        for path in gone:
+            self.marks.pop(path, None)
+            self.selections.pop(path, None)
 
     def toggle_delete(self, path: Path) -> None:
         if self.marks.get(path) == Mark.DELETE:
@@ -126,6 +142,19 @@ class AppState:
     def clear_all_selections(self) -> None:
         self.selections.clear()
 
+    def enter_focus(self, mark: Mark) -> None:
+        """Restrict images to one selection, stashing the full list."""
+        if self.full_images is None:
+            self.full_images = list(self.images)
+        self.focus_mark = mark
+        self.images = [p for p in self.full_images if self.selections.get(p) == mark]
+
+    def exit_focus(self) -> None:
+        if self.full_images is not None:
+            self.images = self.full_images
+            self.full_images = None
+        self.focus_mark = None
+
     def execute_delete(self) -> int:
         to_delete = {p for p, m in self.marks.items() if m == Mark.DELETE}
         deleted = 0
@@ -135,6 +164,6 @@ class AppState:
                 deleted += 1
             except Exception:
                 pass
-        self.images = [p for p in self.images if p not in to_delete]
+        self.remove_images(to_delete)
         self.marks = {}
         return deleted

@@ -284,6 +284,7 @@ class HelpOverlay(_BaseOverlay):
             ("Space",        "toggle selection A"),
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
+            ("v",            "focus selection (2-up)"),
             ("m",            "move selection"),
             ("c",            "copy selection"),
             ("d",            "trash selection"),
@@ -452,6 +453,7 @@ class SelectionPickerOverlay(_BaseOverlay):
         "copy":   "COPY",
         "delete": "TRASH",
         "clear":  "CLEAR",
+        "focus":  "FOCUS",
     }
 
     def __init__(self, parent: QWidget):
@@ -593,6 +595,7 @@ class MainWindow(QMainWindow):
         self._pending_sel: Mark | None = None # selection chosen for pending op
         self._sidebar_pick_mode = False
         self._browser_active = False
+        self._focus_return: tuple | None = None  # layout to restore when focus ends
         self._chord_prefix: str | None = None
         self._chord_timer = QTimer(self)
         self._chord_timer.setSingleShot(True)
@@ -647,15 +650,20 @@ class MainWindow(QMainWindow):
         new_val = settings.toggle_show_hidden()
         label = "shown" if new_val else "hidden"
 
-        # Re-scan preserving marks and selections for files that still exist.
+        # Re-scan preserving marks, selections and focus for files that still exist.
         old_marks = dict(self.state.marks)
         old_selections = dict(self.state.selections)
         old_sort = self.state.sort_key
+        old_focus = self.state.focus_mark
 
         self.state = AppState.from_directory(self.state.directory)
         self.state.sort_key = old_sort
         self.state.marks = {p: m for p, m in old_marks.items() if p in self.state.images}
         self.state.selections = {p: m for p, m in old_selections.items() if p in self.state.images}
+        if old_focus is not None:
+            self.state.enter_focus(old_focus)
+            if not self.state.images:
+                self.state.exit_focus()
 
         for panel in self._img_panels:
             panel.state = self.state
@@ -1112,6 +1120,96 @@ class MainWindow(QMainWindow):
             self._status.showMessage(f"Selection {_names[sel]} cleared.", 3000)
             self._pending_op = None
             self._pending_sel = None
+        elif op == "focus" and sel is not None:
+            self._pending_op = None
+            self._pending_sel = None
+            self._enter_focus(sel)
+
+    # ── focus mode ────────────────────────────────────────────────────────────
+
+    def _toggle_focus(self) -> None:
+        if self.state.focus_mark is not None:
+            self._exit_focus()
+            return
+        active = self.state.active_selections()
+        if not active:
+            self._status.showMessage("Nothing selected to focus.", 3000)
+            return
+        if len(active) == 1:
+            self._enter_focus(active[0])
+        else:
+            self._pending_op = "focus"
+            self._sel_picker.show_for("focus", active, self.state)
+
+    def _enter_focus(self, mark: Mark) -> None:
+        if self._preview_mode:
+            self._exit_preview_mode()
+        self._exit_all_modes()
+        prev_layout = (self.mode, self.active_panel, self._save_panel_paths())
+        self.state.enter_focus(mark)
+        n = len(self.state.images)
+        if not n:
+            self.state.exit_focus()
+            self._status.showMessage("Selection is empty.", 3000)
+            return
+        self._focus_return = prev_layout
+        self.mode = 2
+        self.panel_imgs = [0, 1 if n > 1 else 0, None, None]
+        self.active_panel = 1
+        self._apply_mode()
+        self._clamp_grid_selections()
+        self.thumb_bar.rebuild()
+        self._refresh_all()
+        self._prefetch_visible()
+        self._update_status()
+
+    def _exit_focus(self) -> None:
+        if self._preview_mode:
+            self._exit_preview_mode()
+        self._exit_all_modes()
+        saved = self._save_panel_paths()
+        viewed = saved[self.active_panel]
+        self.state.exit_focus()
+
+        prev_mode, prev_active, prev_paths = self._focus_return or (
+            self.mode, self.active_panel, saved)
+        self._focus_return = None
+        self.mode = prev_mode
+        self.active_panel = prev_active
+        self._apply_mode()
+        # Panels used during focus keep their image, the rest go back to what
+        # they held before; the active panel lands on the last image viewed.
+        merged = [saved[s] or prev_paths[s] for s in range(4)]
+        if viewed is not None:
+            merged[prev_active] = viewed
+        self._restore_panel_positions(merged)
+        self._fill_empty_panels()
+        self._clamp_grid_selections()
+        self.thumb_bar.rebuild()
+        self._refresh_all()
+        self._prefetch_visible()
+        self._update_status()
+
+    def _exit_focus_if_empty(self) -> None:
+        if self.state.focus_mark is not None and not self.state.images:
+            self._exit_focus()
+            self._status.showMessage("Focus set empty — back to all images.", 4000)
+
+    def _fill_empty_panels(self) -> None:
+        """Give every visible slot an image, in case one was unused before."""
+        n = len(self.state.images)
+        if not n:
+            return
+        base = self.panel_imgs[self.active_panel] or 0
+        for slot in range(self.mode):
+            if self.panel_imgs[slot] is None:
+                self.panel_imgs[slot] = base
+
+    def _clamp_grid_selections(self) -> None:
+        """Keep grid cursors in range after the image list changes size."""
+        n = len(self.state.images)
+        for gp in self._grid_panels:
+            gp._sel = min(gp.selection, max(n - 1, 0))
 
     def _cancel_pick_mode(self) -> None:
         self._pending_op = None
@@ -1160,13 +1258,13 @@ class MainWindow(QMainWindow):
             except Exception:
                 failed.append(path)
         saved = self._save_panel_paths()
-        trashed = set(paths) - set(failed)
-        self.state.images = [p for p in self.state.images if p not in trashed]
-        self.state.marks = {p: m for p, m in self.state.marks.items() if p not in trashed}
+        self.state.remove_images(set(paths) - set(failed))
         self.state.clear_selection(mark)
         self._restore_panel_positions(saved)
+        self._clamp_grid_selections()
         self.thumb_bar.rebuild()
         self._refresh_all()
+        self._exit_focus_if_empty()
         msg = f"Deleted {deleted} image{'s' if deleted != 1 else ''}."
         if failed:
             msg += f" {len(failed)} failed."
@@ -1176,12 +1274,12 @@ class MainWindow(QMainWindow):
         if op == "move":
             saved = self._save_panel_paths()
             selection = self.state.get_selection(mark)
-            moved = {p for p in selection if p not in failed}
-            self.state.images = [p for p in self.state.images if p not in moved]
-            self.state.marks = {p: m for p, m in self.state.marks.items() if p not in moved}
+            self.state.remove_images({p for p in selection if p not in failed})
             self._restore_panel_positions(saved)
+            self._clamp_grid_selections()
             self.thumb_bar.rebuild()
             self._refresh_all()
+            self._exit_focus_if_empty()
         self.state.clear_selection(mark)
         self._refresh_file_selection()
         verb = "Moved" if op == "move" else "Copied"
@@ -1332,6 +1430,8 @@ class MainWindow(QMainWindow):
             parts.append("GRID")
         active_sels = self.state.active_selections()
         _sel_labels = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
+        if self.state.focus_mark is not None:
+            parts.append(f"FOCUS {_sel_labels[self.state.focus_mark]}  v exit")
         if self._pending_op and self._pending_sel:
             parts.append(f"picking {self._pending_op} dest for {_sel_labels[self._pending_sel]}")
         elif active_sels:
@@ -1556,8 +1656,10 @@ class MainWindow(QMainWindow):
         for slot in range(4):
             if self._slot_mode[slot] == "grid":
                 self._exit_grid(slot)
+        self._clamp_grid_selections()
         self.thumb_bar.rebuild()
         self._refresh_all()
+        self._exit_focus_if_empty()
         self._update_status()
 
     # ── keyboard ──────────────────────────────────────────────────────────────
@@ -1574,6 +1676,8 @@ class MainWindow(QMainWindow):
 
         if self._sel_picker.isVisible():
             self._sel_picker.keyPressEvent(event)
+            if not self._sel_picker.isVisible() and self._pending_sel is None:
+                self._pending_op = None  # dismissed without picking
             return
 
         if self._browser_active:
@@ -1723,6 +1827,8 @@ class MainWindow(QMainWindow):
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:
             self._toggle_selection(Mark.SELECT_C)
+        elif key == Qt.Key.Key_V:
+            self._toggle_focus()
         elif key == Qt.Key.Key_M:
             self._start_op("move")
         elif key == Qt.Key.Key_C:
@@ -1818,6 +1924,8 @@ class MainWindow(QMainWindow):
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:
             self._toggle_selection(Mark.SELECT_C)
+        elif key == Qt.Key.Key_V:
+            self._toggle_focus()
         elif key == Qt.Key.Key_M:
             self._start_op("move")
         elif key == Qt.Key.Key_C:
