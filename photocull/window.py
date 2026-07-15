@@ -279,6 +279,7 @@ class HelpOverlay(_BaseOverlay):
         ("MARK & DELETE", [
             ("x",            "toggle delete mark"),
             ("Ctrl+D",       "confirm & trash marked"),
+            ("zd",           "static / dynamic marking"),
         ]),
         ("SELECT & FILE OPS", [
             ("Space",        "toggle selection A"),
@@ -1054,6 +1055,22 @@ class MainWindow(QMainWindow):
             path = self.state.images[idx]
         self.state.toggle_select(path, mark)
         self._refresh_file_selection()
+        self._advance_if_dynamic(slot)
+
+    def _advance_if_dynamic(self, slot: int) -> None:
+        """Dynamic marking mode: step to the next image right after marking."""
+        if not settings.dynamic_select:
+            return
+        if self._slot_mode[slot] == "grid":
+            self._grid_panels[slot].move(1, 0)
+        else:
+            self._move_panel(slot, 1)
+
+    def _toggle_dynamic_select(self) -> None:
+        on = settings.toggle_dynamic_select()
+        self._update_status()
+        self._status.showMessage(
+            f"Marking: {'dynamic — advances after mark' if on else 'static'}", 2500)
 
     def _refresh_file_selection(self) -> None:
         for slot in range(4):
@@ -1432,6 +1449,8 @@ class MainWindow(QMainWindow):
         _sel_labels = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
         if self.state.focus_mark is not None:
             parts.append(f"FOCUS {_sel_labels[self.state.focus_mark]}  v exit")
+        if settings.dynamic_select:
+            parts.append("dyn")
         if self._pending_op and self._pending_sel:
             parts.append(f"picking {self._pending_op} dest for {_sel_labels[self._pending_sel]}")
         elif active_sels:
@@ -1581,13 +1600,15 @@ class MainWindow(QMainWindow):
     # ── marks ─────────────────────────────────────────────────────────────────
 
     def _toggle_delete(self) -> None:
-        idx = self.panel_imgs[self.active_panel]
-        if idx is None:
+        slot = self.active_panel
+        idx = self.panel_imgs[slot]
+        if idx is None or idx >= len(self.state.images):
             return
         self.state.toggle_delete(self.state.images[idx])
-        self._refresh_panel(self.active_panel)
+        self._refresh_panel(slot)
         self.thumb_bar.refresh_marks()
         self._update_status()
+        self._advance_if_dynamic(slot)
 
     def _unmark(self) -> None:
         idx = self.panel_imgs[self.active_panel]
@@ -1607,6 +1628,7 @@ class MainWindow(QMainWindow):
         gp.update()
         self.thumb_bar.refresh_marks()
         self._update_status()
+        self._advance_if_dynamic(slot)
 
     # ── deletion ─────────────────────────────────────────────────────────────
 
@@ -1684,12 +1706,14 @@ class MainWindow(QMainWindow):
             self._embedded_browser.keyPressEvent(event)
             return
 
-        # zh chord
+        # z chords
         if self._chord_prefix == "z":
             self._chord_timer.stop()
             self._chord_prefix = None
             if key == Qt.Key.Key_H and not ctrl and not shift:
                 self._toggle_hidden()
+            elif key == Qt.Key.Key_D and not ctrl and not shift:
+                self._toggle_dynamic_select()
             else:
                 self._status.showMessage("chord cancelled", 1500)
                 self.keyPressEvent(event)
