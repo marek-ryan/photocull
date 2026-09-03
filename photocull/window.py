@@ -21,6 +21,7 @@ from . import settings, theme
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
+from .rotate import RotateError, rotate_file
 from .state import AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
 
@@ -275,6 +276,7 @@ class HelpOverlay(_BaseOverlay):
             ("Enter",        "open grid"),
             ("Esc",          "exit grid"),
             ("s",            "cycle sort"),
+            ("R",            "rotate 90 CW (writes file)"),
         ]),
         ("MARK & DELETE", [
             ("x",            "toggle delete mark"),
@@ -1599,6 +1601,33 @@ class MainWindow(QMainWindow):
 
     # ── marks ─────────────────────────────────────────────────────────────────
 
+    def _current_path(self, slot: int) -> Path | None:
+        if self._slot_mode[slot] == "grid":
+            idx = self._grid_panels[slot].selection
+        else:
+            idx = self.panel_imgs[slot]
+        if idx is None or not 0 <= idx < len(self.state.images):
+            return None
+        return self.state.images[idx]
+
+    def _rotate_current(self, slot: int, degrees: int = 90) -> None:
+        path = self._current_path(slot)
+        if path is None:
+            return
+        self.loader.invalidate(path)
+        try:
+            rotate_file(path, degrees)
+        except (RotateError, OSError) as exc:
+            self._status.showMessage(f"Rotate failed: {exc}", 4000)
+            return
+        self.loader.request_thumbnail(path)
+        self.loader.request_full(path)
+        for i in range(self.mode):
+            if self._current_path(i) == path:
+                self._refresh_panel(i)
+        self.thumb_bar.refresh_marks()
+        self._status.showMessage(f"Rotated {path.name} 90 CW", 2000)
+
     def _toggle_delete(self) -> None:
         slot = self.active_panel
         idx = self.panel_imgs[slot]
@@ -1850,7 +1879,10 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_E:
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:
-            self._toggle_selection(Mark.SELECT_C)
+            if shift:
+                self._rotate_current(slot)
+            else:
+                self._toggle_selection(Mark.SELECT_C)
         elif key == Qt.Key.Key_V:
             self._toggle_focus()
         elif key == Qt.Key.Key_M:
@@ -1947,7 +1979,10 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_E:
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:
-            self._toggle_selection(Mark.SELECT_C)
+            if shift:
+                self._rotate_current(slot)
+            else:
+                self._toggle_selection(Mark.SELECT_C)
         elif key == Qt.Key.Key_V:
             self._toggle_focus()
         elif key == Qt.Key.Key_M:

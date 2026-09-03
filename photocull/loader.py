@@ -148,3 +148,19 @@ class ImageLoader(QObject):
     def prefetch(self, paths: list[Path]) -> None:
         for path in paths:
             self.request_full(path)
+
+    # ── invalidation ──────────────────────────────────────────────────────────
+
+    def invalidate(self, path: Path) -> None:
+        """Drop every cached copy of `path`. Call before rewriting the file so
+        the stale disk thumbnail (keyed on the old mtime) is removed too."""
+        self._thumb_cache.pop(path, None)
+        self._full_cache.pop(path, None)
+        self._pending_thumbs.discard(path)
+        self._pending_full.discard(path)
+        if path in self._full_lru:
+            self._full_lru.remove(path)
+        try:
+            _disk_key(path).unlink(missing_ok=True)
+        except OSError:
+            pass
