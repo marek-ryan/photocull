@@ -246,8 +246,27 @@ class InfoOverlay(QWidget):
 
 # ── help overlay ──────────────────────────────────────────────────────────────
 
+def _key_tokens(key_text: str) -> list[str]:
+    for sep in ("·", "/", "+"):
+        key_text = key_text.replace(sep, " ")
+    return [t for t in key_text.split() if t]
+
+
+def _key_hit(key_text: str, char: str) -> bool:
+    """Single-character query: match a whole key token, or a short one that
+    contains it — so 'g' finds gg and gh, and 'c' finds m{c}."""
+    for token in _key_tokens(key_text):
+        low = token.lower()
+        if low == char:
+            return True
+        if char in low and (len(low) <= 2 or (len(low) <= 4 and not low.isalpha())):
+            return True
+    return False
+
+
 class HelpOverlay(_BaseOverlay):
-    search_requested = pyqtSignal()
+    """Cheatsheet, plus a search line. Empty query shows every section;
+    typing narrows it to the matching bindings."""
 
     _DISMISS    = (Qt.Key.Key_Escape, Qt.Key.Key_Space, Qt.Key.Key_Question)
     _BG         = theme.bg_browser
@@ -310,8 +329,8 @@ class HelpOverlay(_BaseOverlay):
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
             ("e (in browser)", "enter child dir"),
-            ("m{c} / '{c}",  "set / jump to mark"),
-            ("''",           "jump to prev location"),
+            ("m{c} / \'{c}",  "set / jump to mark"),
+            ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
             ("/",            "filter entries"),
         ]),
@@ -328,15 +347,9 @@ class HelpOverlay(_BaseOverlay):
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self._build()
+        self._populate("")
 
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Slash:
-            self._dismiss()
-            self.search_requested.emit()
-            return
-        super().keyPressEvent(event)
-
-    def show_centered(self) -> None:
+    def show_centered(self, search: bool = False) -> None:
         win = self.parentWidget()
         w = max(700, int(win.width()  * 0.92))
         h = max(500, int(win.height() * 0.92))
@@ -344,9 +357,17 @@ class HelpOverlay(_BaseOverlay):
         x = max(0, (win.width()  - w) // 2)
         y = max(0, (win.height() - h) // 2)
         self.move(x, y)
+        self._input.clear()
+        self._populate("")
         self.show()
         self.raise_()
-        self.setFocus()
+        if search:
+            self._focus_search()
+        else:
+            self._input.clearFocus()
+            self.setFocus()
+
+    # ── build ─────────────────────────────────────────────────────────────────
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
@@ -363,30 +384,128 @@ class HelpOverlay(_BaseOverlay):
             color:{theme.accent_hex};font-family:monospace;font-size:15px;
             font-weight:800;letter-spacing:2px;background:transparent;
         """)
-        close_lbl = QLabel("?  Space  Esc  — close")
-        close_lbl.setStyleSheet(f"""
+        self._close_lbl = QLabel("?  Space  Esc  — close")
+        self._close_lbl.setStyleSheet(f"""
             color:{self._CLOSE_FG};font-family:monospace;font-size:12px;
             font-style:italic;background:transparent;
         """)
         h_lay.addWidget(title_lbl)
         h_lay.addStretch()
-        h_lay.addWidget(close_lbl)
+        h_lay.addWidget(self._close_lbl)
 
         sep = QWidget()
         sep.setFixedHeight(1)
         sep.setStyleSheet(f"background:{self._BORDER};")
 
-        body = QWidget()
-        body.setStyleSheet(f"background:{self._BG};")
-        grid = QGridLayout(body)
-        grid.setContentsMargins(14, 14, 14, 14)
-        grid.setSpacing(10)
-        for i, (sec_title, items) in enumerate(self._SECTIONS):
-            grid.addWidget(self._make_section(sec_title, items), i // 4, i % 4)
+        search_bar = QWidget()
+        search_bar.setFixedHeight(38)
+        search_bar.setStyleSheet(f"background:{self._SECTION_BG};")
+        s_lay = QHBoxLayout(search_bar)
+        s_lay.setContentsMargins(20, 0, 20, 0)
+        s_lay.setSpacing(10)
+        self._prompt = QLabel("/")
+        self._prompt.setStyleSheet(f"""
+            color:{theme.accent_hex};font-family:monospace;font-size:15px;
+            font-weight:800;background:transparent;
+        """)
+        self._input = QLineEdit()
+        self._input.setPlaceholderText("press / to search — key or word, e.g. r, ctrl, rotate")
+        self._input.setStyleSheet("""
+            QLineEdit {
+                background:transparent;border:none;color:#d8d8e0;
+                font-family:monospace;font-size:13px;
+            }
+        """)
+        self._input.textChanged.connect(self._populate)
+        self._count = QLabel("")
+        self._count.setStyleSheet(f"""
+            color:{self._CLOSE_FG};font-family:monospace;font-size:11px;
+            font-style:italic;background:transparent;
+        """)
+        s_lay.addWidget(self._prompt)
+        s_lay.addWidget(self._input, 1)
+        s_lay.addWidget(self._count)
+
+        sep2 = QWidget()
+        sep2.setFixedHeight(1)
+        sep2.setStyleSheet(f"background:{self._BORDER};")
+
+        self._body = QWidget()
+        self._body.setStyleSheet(f"background:{self._BG};")
+        self._grid = QGridLayout(self._body)
+        self._grid.setContentsMargins(14, 14, 14, 14)
+        self._grid.setSpacing(10)
 
         root.addWidget(header)
         root.addWidget(sep)
-        root.addWidget(body, stretch=1)
+        root.addWidget(search_bar)
+        root.addWidget(sep2)
+        root.addWidget(self._body, stretch=1)
+
+    # ── search ────────────────────────────────────────────────────────────────
+
+    def _filtered(self, query: str) -> list[tuple[str, list]]:
+        q = query.strip().lower()
+        if not q:
+            return self._SECTIONS
+
+        def keep(items, pred):
+            out = []
+            for section, entries in self._SECTIONS:
+                hits = [e for e in entries if pred(e)]
+                if hits:
+                    out.append((section, hits))
+            return out
+
+        if len(q) == 1:
+            hits = keep(self._SECTIONS, lambda e: _key_hit(e[0], q))
+            if hits:
+                return hits
+        return keep(self._SECTIONS,
+                    lambda e: q in e[0].lower() or q in e[1].lower())
+
+    _COLS = 4
+
+    def _populate(self, query: str) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            w = item.widget()
+            if w:
+                w.setParent(None)  # type: ignore[call-overload]
+                w.deleteLater()
+
+        sections = self._filtered(query)
+        shown = sum(len(items) for _, items in sections)
+        total = sum(len(items) for _, items in self._SECTIONS)
+        self._count.setText(
+            f"{shown} of {total}" if query.strip() else f"{total} bindings"
+        )
+
+        if not sections:
+            empty = QLabel("no matching keybind")
+            empty.setStyleSheet(f"""
+                color:{self._CLOSE_FG};font-family:monospace;font-size:13px;
+                font-style:italic;background:transparent;
+            """)
+            self._grid.addWidget(empty, 0, 0, Qt.AlignmentFlag.AlignTop)
+            self._set_stretch(0, filtering=True)
+            return
+
+        for i, (sec_title, items) in enumerate(sections):
+            self._grid.addWidget(self._make_section(sec_title, items),
+                                 i // self._COLS, i % self._COLS)
+        self._set_stretch(len(sections), filtering=bool(query.strip()))
+
+    def _set_stretch(self, n_sections: int, filtering: bool) -> None:
+        """Unfiltered, section cards fill the sheet as they always have.
+        Filtered, they keep their natural height and stay pinned to the top."""
+        rows = -(-n_sections // self._COLS)
+        for c in range(self._COLS):
+            self._grid.setColumnStretch(c, 1)
+        for r in range(self._grid.rowCount() + 1):
+            self._grid.setRowStretch(r, 0 if filtering else int(r < rows))
+        if filtering:
+            self._grid.setRowStretch(rows, 1)
 
     def _make_section(self, title: str, items: list) -> QWidget:
         outer = QWidget()
@@ -433,217 +552,33 @@ class HelpOverlay(_BaseOverlay):
         vbox.addStretch()
         return outer
 
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(self._BG))
-        p.setPen(QPen(QColor(self._BORDER), 1))
-        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
-        p.end()
+    # ── keys ──────────────────────────────────────────────────────────────────
 
-
-# ── keybind search overlay ────────────────────────────────────────────────────
-
-def _key_tokens(key_text: str) -> list[str]:
-    for sep in ("·", "/", "+"):
-        key_text = key_text.replace(sep, " ")
-    return [t for t in key_text.split() if t]
-
-
-def _key_hit(key_text: str, char: str) -> bool:
-    """Single-character query: match a whole key token, or a short one that
-    contains it — so 'g' finds gg and gh, and 'c' finds m{c}."""
-    for token in _key_tokens(key_text):
-        low = token.lower()
-        if low == char:
-            return True
-        if char in low and (len(low) <= 2 or (len(low) <= 4 and not low.isalpha())):
-            return True
-    return False
-
-
-class KeybindSearchOverlay(_BaseOverlay):
-    """Live search over the cheatsheet. One character searches keys,
-    anything longer searches keys and descriptions."""
-
-    _DISMISS = (Qt.Key.Key_Escape,)
-    _BG      = theme.bg_browser
-    _BORDER  = theme.border_hex
-    _KEY_BG  = "#121212"
-    _KEY_FG  = "#78bce0"
-    _DESC_FG = "#8a8a9a"
-    _SEC_FG  = "#5a5a6a"
-    _HINT_FG = "#484858"
-
-    def __init__(self, parent: QWidget):
-        super().__init__(parent)
-        self._rows = [
-            (section, key, desc)
-            for section, items in HelpOverlay._SECTIONS
-            for key, desc in items
-        ]
-        self._build()
-
-    # ── build ─────────────────────────────────────────────────────────────────
-
-    def _build(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        header = QWidget()
-        header.setFixedHeight(46)
-        header.setStyleSheet(f"background:{theme.bg_header};")
-        h_lay = QHBoxLayout(header)
-        h_lay.setContentsMargins(16, 0, 16, 0)
-        h_lay.setSpacing(10)
-
-        prompt = QLabel("/")
-        prompt.setStyleSheet(f"""
-            color:{theme.accent_hex};font-family:monospace;font-size:18px;
-            font-weight:800;background:transparent;
-        """)
-        self._input = QLineEdit()
-        self._input.setPlaceholderText("key or word — e.g. r, ctrl, rotate")
-        self._input.setStyleSheet(f"""
-            QLineEdit {{
-                background:transparent;border:none;color:#d8d8e0;
-                font-family:monospace;font-size:14px;
-            }}
-        """)
-        self._input.textChanged.connect(self._apply_filter)
-        self._count = QLabel("")
-        self._count.setStyleSheet(f"""
-            color:{self._HINT_FG};font-family:monospace;font-size:11px;
-            font-style:italic;background:transparent;
-        """)
-        h_lay.addWidget(prompt)
-        h_lay.addWidget(self._input, 1)
-        h_lay.addWidget(self._count)
-
-        sep = QWidget()
-        sep.setFixedHeight(1)
-        sep.setStyleSheet(f"background:{self._BORDER};")
-
-        self._results = QWidget()
-        self._results.setStyleSheet(f"background:{self._BG};")
-        self._res_lay = QVBoxLayout(self._results)
-        self._res_lay.setContentsMargins(14, 10, 14, 14)
-        self._res_lay.setSpacing(2)
-
-        scroll = QScrollArea()
-        scroll.setWidget(self._results)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setStyleSheet(f"""
-            QScrollArea {{ background:{self._BG};border:none; }}
-            QScrollBar:vertical {{ background:{self._BG};width:10px; }}
-            QScrollBar::handle:vertical {{ background:#3a3a3a;border-radius:3px;min-height:24px; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
-        """)
-
-        root.addWidget(header)
-        root.addWidget(sep)
-        root.addWidget(scroll, stretch=1)
-
-    # ── search ────────────────────────────────────────────────────────────────
-
-    def _matches(self, query: str) -> list[tuple[str, str, str]]:
-        q = query.strip().lower()
-        if not q:
-            return self._rows
-        if len(q) == 1:
-            hits = [r for r in self._rows if _key_hit(r[1], q)]
-            if hits:
-                return hits
-        return [r for r in self._rows
-                if q in r[1].lower() or q in r[2].lower()]
-
-    def _apply_filter(self, query: str) -> None:
-        while self._res_lay.count():
-            item = self._res_lay.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-
-        rows = self._matches(query)
-        total = len(self._rows)
-        self._count.setText(
-            f"{len(rows)} of {total}" if query.strip() else f"{total} bindings"
-        )
-
-        if not rows:
-            empty = QLabel("no matching keybind")
-            empty.setStyleSheet(f"""
-                color:{self._HINT_FG};font-family:monospace;font-size:12px;
-                font-style:italic;background:transparent;padding:10px 2px;
-            """)
-            self._res_lay.addWidget(empty)
-            self._res_lay.addStretch()
-            return
-
-        current = None
-        for section, key_text, desc in rows:
-            if section != current:
-                current = section
-                self._res_lay.addWidget(self._section_label(section))
-            self._res_lay.addWidget(self._result_row(key_text, desc))
-        self._res_lay.addStretch()
-
-    def _section_label(self, title: str) -> QWidget:
-        lbl = QLabel(title)
-        lbl.setStyleSheet(f"""
-            color:{self._SEC_FG};font-family:monospace;font-size:10px;
-            font-weight:900;letter-spacing:1px;background:transparent;
-            padding:8px 0 2px 0;
-        """)
-        return lbl
-
-    def _result_row(self, key_text: str, desc: str) -> QWidget:
-        row = QWidget()
-        row.setStyleSheet("background:transparent;")
-        lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.setSpacing(10)
-        key_lbl = QLabel(key_text)
-        key_lbl.setMinimumWidth(120)
-        key_lbl.setStyleSheet(f"""
-            color:{self._KEY_FG};background:{self._KEY_BG};
-            border:1px solid #363636;border-radius:3px;
-            font-family:monospace;font-size:12px;font-weight:700;
-            padding:2px 6px;
-        """)
-        desc_lbl = QLabel(desc)
-        desc_lbl.setStyleSheet(f"""
-            color:{self._DESC_FG};font-family:monospace;font-size:12px;
-            background:transparent;
-        """)
-        lay.addWidget(key_lbl, 0, Qt.AlignmentFlag.AlignLeft)
-        lay.addWidget(desc_lbl, 1)
-        return row
-
-    # ── show / keys ───────────────────────────────────────────────────────────
-
-    def show_centered(self) -> None:
-        win = self.parentWidget()
-        w = max(560, int(win.width()  * 0.55))
-        h = max(400, int(win.height() * 0.7))
-        self.resize(w, h)
-        self.move(max(0, (win.width() - w) // 2), max(0, (win.height() - h) // 2))
-        self._input.clear()
-        self._apply_filter("")
-        self.show()
-        self.raise_()
+    def _focus_search(self) -> None:
         self._input.setFocus()
+        self._close_lbl.setText("Esc — close")
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in self._DISMISS:
-            self._dismiss()
-            return
-        if not self._input.hasFocus():
-            self._input.setFocus()
+        key = event.key()
+        if self._input.hasFocus():
+            if key == Qt.Key.Key_Escape:
+                if self._input.text():
+                    self._input.clear()
+                else:
+                    self._dismiss()
+                return
             self._input.keyPressEvent(event)
             return
+        if key == Qt.Key.Key_Slash:
+            self._focus_search()
+            return
         super().keyPressEvent(event)
+
+    def _dismiss(self) -> None:
+        self._input.clear()
+        self._input.clearFocus()
+        self._close_lbl.setText("?  Space  Esc  — close")
+        super()._dismiss()
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -833,8 +768,6 @@ class MainWindow(QMainWindow):
         self._dark_style()
         self._setup_ui()
         self._help_overlay = HelpOverlay(self)
-        self._key_search = KeybindSearchOverlay(self)
-        self._help_overlay.search_requested.connect(self._key_search.show_centered)
         self._sel_picker = SelectionPickerOverlay(self)
         self._sel_picker.picked.connect(self._on_sel_picked)
         self._info_overlays: list[InfoOverlay] = [
@@ -1950,10 +1883,6 @@ class MainWindow(QMainWindow):
             self._help_overlay.keyPressEvent(event)
             return
 
-        if self._key_search.isVisible():
-            self._key_search.keyPressEvent(event)
-            return
-
         if self._sel_picker.isVisible():
             self._sel_picker.keyPressEvent(event)
             if not self._sel_picker.isVisible() and self._pending_sel is None:
@@ -2127,7 +2056,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Question:
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
-            self._key_search.show_centered()
+            self._help_overlay.show_centered(search=True)
         elif key == Qt.Key.Key_Q:
             self.close()
 
@@ -2232,7 +2161,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Question:
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
-            self._key_search.show_centered()
+            self._help_overlay.show_centered(search=True)
         elif key == Qt.Key.Key_Q:
             self.close()
 
