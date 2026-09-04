@@ -136,6 +136,15 @@ class AppState:
     def selection_count(self, mark: Mark) -> int:
         return sum(1 for m in self.selections.values() if m == mark)
 
+    def select_all(self, mark: Mark) -> None:
+        for path in self.images:
+            self.selections[path] = mark
+
+    def all_selected(self, mark: Mark) -> bool:
+        return bool(self.images) and all(
+            self.selections.get(p) == mark for p in self.images
+        )
+
     def clear_selection(self, mark: Mark) -> None:
         self.selections = {p: m for p, m in self.selections.items() if m != mark}
 

@@ -307,6 +307,7 @@ class HelpOverlay(_BaseOverlay):
         ]),
         ("SELECT & FILE OPS", [
             ("Space",        "toggle selection A"),
+            ("a",            "select all / none (A)"),
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
             ("v",            "focus selection (2-up)"),
@@ -1217,6 +1218,22 @@ class MainWindow(QMainWindow):
         self._refresh_file_selection()
         self._advance_if_dynamic(slot)
 
+    def _toggle_select_all(self, mark: Mark = Mark.SELECT_A) -> None:
+        """Select every image currently listed — the whole directory, or the
+        focused subset — so move/copy/trash can act on the lot."""
+        if not self.state.images:
+            return
+        letter = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}[mark]
+        if self.state.all_selected(mark):
+            self.state.clear_selection(mark)
+            self._status.showMessage(f"Cleared selection {letter}", 2000)
+        else:
+            self.state.select_all(mark)
+            n = len(self.state.images)
+            self._status.showMessage(
+                f"Selected all {n} image{'s' if n != 1 else ''} into {letter}", 2500)
+        self._refresh_file_selection()
+
     def _advance_if_dynamic(self, slot: int) -> None:
         """Dynamic marking mode: step to the next image right after marking."""
         if not settings.dynamic_select:
@@ -2053,6 +2070,8 @@ class MainWindow(QMainWindow):
                 self._img_panels[1].reset_zoom()
         elif key == Qt.Key.Key_Space:
             self._toggle_selection(Mark.SELECT_A)
+        elif key == Qt.Key.Key_A:
+            self._toggle_select_all()
         elif key == Qt.Key.Key_E:
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:
@@ -2155,6 +2174,8 @@ class MainWindow(QMainWindow):
             self._set_mode(4)
         elif key == Qt.Key.Key_Space:
             self._toggle_selection(Mark.SELECT_A)
+        elif key == Qt.Key.Key_A:
+            self._toggle_select_all()
         elif key == Qt.Key.Key_E:
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:
