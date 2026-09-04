@@ -560,6 +560,9 @@ class FileBrowserWidget(QWidget):
             self._navigate(self._current.parent)
             return
         if self._mode == "open":
+            if cnt == 0:
+                self._navigate(path)  # nothing to open here — drill in instead
+                return
             self.directory_selected.emit(path)
         else:
             self.destination_picked.emit(path)
@@ -1185,8 +1188,11 @@ class ThreePaneBrowser(QWidget):
         if not self._filtered:
             self._select_current()
             return
-        path, _ = self._entries[self._filtered[self._cursor]]
+        path, cnt = self._entries[self._filtered[self._cursor]]
         if self._mode == "open":
+            if cnt == 0:
+                self._navigate(path)  # nothing to open here — drill in instead
+                return
             self.directory_selected.emit(path)
         else:
             self.destination_picked.emit(path)

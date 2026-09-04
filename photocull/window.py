@@ -329,7 +329,7 @@ class HelpOverlay(_BaseOverlay):
             ("h / l",        "parent / enter dir"),
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
-            ("e (in browser)", "enter child dir"),
+            ("e (in browser)", "open dir (drills in if empty)"),
             ("m{c} / \'{c}",  "set / jump to mark"),
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
