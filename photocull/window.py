@@ -1267,14 +1267,11 @@ class MainWindow(QMainWindow):
                     for m in (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C))
         if not total:
             return
-        reply = QMessageBox.question(
-            self,
+        if self._ask(
             "Clear selection",
-            f"Clear all selections ({total} image{'s' if total != 1 else ''})?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+            "Clear all selections?",
+            f"{total} image{'s' if total != 1 else ''} will be unselected.",
+        ):
             self.state.clear_all_selections()
             self._refresh_file_selection()
 
@@ -1309,11 +1306,18 @@ class MainWindow(QMainWindow):
             self._pending_sel = None
         elif op == "clear" and sel is not None:
             _names = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
+            self._pending_op = None
+            self._pending_sel = None
+            n = self.state.selection_count(sel)
+            if not self._ask(
+                "Clear selection",
+                f"Clear selection {_names[sel]}?",
+                f"{n} image{'s' if n != 1 else ''} will be unselected.",
+            ):
+                return
             self.state.clear_selection(sel)
             self._refresh_file_selection()
             self._status.showMessage(f"Selection {_names[sel]} cleared.", 3000)
-            self._pending_op = None
-            self._pending_sel = None
         elif op == "focus" and sel is not None:
             self._pending_op = None
             self._pending_sel = None
@@ -1434,14 +1438,10 @@ class MainWindow(QMainWindow):
     def _confirm_delete_selected(self, mark: Mark) -> None:
         paths = self.state.get_selection(mark)
         n = len(paths)
-        reply = QMessageBox.question(
-            self,
+        if not self._ask(
             "Trash selected",
             f"Move {n} selected image{'s' if n != 1 else ''} to trash?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
+        ):
             return
         from send2trash import send2trash
         deleted, failed = 0, []
@@ -1841,27 +1841,20 @@ class MainWindow(QMainWindow):
         if not count:
             self._status.showMessage("No images marked for deletion.", 3000)
             return
-        reply = QMessageBox.question(
-            self,
-            "Confirm deletion",
-            f"Move {count} image(s) to trash?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+        if self._ask("Confirm deletion", f"Move {count} image(s) to trash?"):
             saved = self._save_panel_paths()
             deleted = self.state.execute_delete()
             self._rebuild_after_delete(saved)
             self._status.showMessage(f"Deleted {deleted} image(s).", 5000)
 
-    def _confirm_quit(self) -> None:
+    def _ask(self, title: str, text: str, detail: str = "") -> bool:
+        """Yes/no confirm answered with y or n. Defaults to no, so a stray
+        Enter or Esc never destroys anything."""
         box = QMessageBox(self)
-        box.setWindowTitle("Quit")
-        box.setText("Quit photocull?")
-        marked = self.state.delete_count()
-        if marked:
-            box.setInformativeText(
-                f"{marked} image(s) still marked for deletion."
-            )
+        box.setWindowTitle(title)
+        box.setText(text)
+        if detail:
+            box.setInformativeText(detail)
         yes = box.addButton(QMessageBox.StandardButton.Yes)
         no  = box.addButton(QMessageBox.StandardButton.No)
         yes.setShortcut("y")
@@ -1869,7 +1862,12 @@ class MainWindow(QMainWindow):
         box.setDefaultButton(no)
         box.setEscapeButton(no)
         box.exec()
-        if box.clickedButton() is yes:
+        return box.clickedButton() is yes
+
+    def _confirm_quit(self) -> None:
+        marked = self.state.delete_count()
+        detail = f"{marked} image(s) still marked for deletion." if marked else ""
+        if self._ask("Quit", "Quit photocull?", detail):
             self.close()
 
     def _save_panel_paths(self) -> list:
