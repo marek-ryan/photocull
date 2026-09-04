@@ -340,7 +340,7 @@ class HelpOverlay(_BaseOverlay):
             ("ctrl+h / zh",  "toggle hidden files"),
             ("?",            "this help"),
             ("/",            "search keybinds"),
-            ("q",            "quit"),
+            ("q",            "quit (y / n)"),
         ]),
     ]
 
@@ -1836,6 +1836,25 @@ class MainWindow(QMainWindow):
             self._rebuild_after_delete(saved)
             self._status.showMessage(f"Deleted {deleted} image(s).", 5000)
 
+    def _confirm_quit(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Quit")
+        box.setText("Quit photocull?")
+        marked = self.state.delete_count()
+        if marked:
+            box.setInformativeText(
+                f"{marked} image(s) still marked for deletion."
+            )
+        yes = box.addButton(QMessageBox.StandardButton.Yes)
+        no  = box.addButton(QMessageBox.StandardButton.No)
+        yes.setShortcut("y")
+        no.setShortcut("n")
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        box.exec()
+        if box.clickedButton() is yes:
+            self.close()
+
     def _save_panel_paths(self) -> list:
         return [
             self.state.images[self.panel_imgs[s]]
@@ -2058,7 +2077,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
         elif key == Qt.Key.Key_Q:
-            self.close()
+            self._confirm_quit()
 
     def _handle_image_key(self, slot: int, key: int, shift: bool) -> None:
         # gg / G — same pattern as grid mode
@@ -2163,7 +2182,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
         elif key == Qt.Key.Key_Q:
-            self.close()
+            self._confirm_quit()
 
     # ── close ─────────────────────────────────────────────────────────────────
 
