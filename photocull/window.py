@@ -1224,12 +1224,30 @@ class MainWindow(QMainWindow):
         if not self.state.images:
             return
         letter = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}[mark]
+        n = len(self.state.images)
         if self.state.all_selected(mark):
+            if not self._ask(
+                "Clear selection",
+                f"Unselect all {n} image{'s' if n != 1 else ''}?",
+                f"Selection {letter} will be emptied.",
+            ):
+                return
             self.state.clear_selection(mark)
             self._status.showMessage(f"Cleared selection {letter}", 2000)
         else:
+            taken = sum(1 for p in self.state.images
+                        if self.state.selections.get(p) not in (None, mark))
+            detail = (
+                f"{taken} image{'s' if taken != 1 else ''} already in another "
+                f"selection will move into {letter}." if taken else ""
+            )
+            if not self._ask(
+                "Select all",
+                f"Select all {n} image{'s' if n != 1 else ''} into {letter}?",
+                detail,
+            ):
+                return
             self.state.select_all(mark)
-            n = len(self.state.images)
             self._status.showMessage(
                 f"Selected all {n} image{'s' if n != 1 else ''} into {letter}", 2500)
         self._refresh_file_selection()
