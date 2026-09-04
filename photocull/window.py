@@ -2081,6 +2081,10 @@ class MainWindow(QMainWindow):
                 self._toggle_selection(Mark.SELECT_C)
         elif key == Qt.Key.Key_V:
             self._toggle_focus()
+        elif key == Qt.Key.Key_U:
+            self._start_op("clear")
+        elif key == Qt.Key.Key_S:
+            self._cycle_sort()
         elif key == Qt.Key.Key_M:
             self._start_op("move")
         elif key == Qt.Key.Key_C:
