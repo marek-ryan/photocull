@@ -120,6 +120,8 @@ class FileBrowserWidget(QWidget):
         self._filtering = False
         self._rows: list[QWidget] = []
         self._pending_key: str | None = None
+        self._naming = False
+        self._new_name = ""
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
         self._build_ui()
@@ -175,6 +177,27 @@ class FileBrowserWidget(QWidget):
         self._ftxt.setMinimumWidth(0)
         fl.addWidget(sl)
         fl.addWidget(self._ftxt, 1)
+
+        # New-directory prompt bar
+        self._nbar = QWidget()
+        self._nbar.setFixedHeight(26)
+        self._nbar.setStyleSheet(
+            f"background:{theme.bg_overlay};border-bottom:1px solid {self._BORD};"
+        )
+        self._nbar.hide()
+        nl = QHBoxLayout(self._nbar)
+        nl.setContentsMargins(10, 0, 10, 0)
+        nl.setSpacing(4)
+        nprompt = QLabel("mkdir")
+        nprompt.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
+        self._ntxt = QLabel("")
+        self._ntxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
+        self._ntxt.setMinimumWidth(0)
+        self._nerr = QLabel("")
+        self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';")
+        nl.addWidget(nprompt)
+        nl.addWidget(self._ntxt, 1)
+        nl.addWidget(self._nerr)
 
         self._pbar = QWidget()
         self._pbar.setFixedHeight(24)
@@ -241,6 +264,7 @@ class FileBrowserWidget(QWidget):
         root.addWidget(hdr)
         root.addWidget(self._fbar)
         root.addWidget(self._pbar)
+        root.addWidget(self._nbar)
         root.addWidget(self._scroll, 1)
         root.addWidget(self._marks_panel)
         root.addWidget(hints)
@@ -266,8 +290,10 @@ class FileBrowserWidget(QWidget):
         self._filter_text = ""
         self._filtering = False
         self._pending_key = None
+        self._naming = False
         self._fbar.hide()
         self._pbar.hide()
+        self._nbar.hide()
         self._marks_panel.hide()
         self._ftxt.setText("")
         self._cursor = 0
@@ -404,6 +430,23 @@ class FileBrowserWidget(QWidget):
             self._resolve_pending(key, event.text())
             return
 
+        if self._naming:
+            if key == Qt.Key.Key_Escape:
+                self._cancel_new_dir()
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._create_dir()
+            elif key == Qt.Key.Key_Backspace:
+                self._new_name = self._new_name[:-1]
+                self._ntxt.setText(self._new_name)
+                self._nerr.setText("")
+            else:
+                ch = event.text()
+                if ch and ch.isprintable():
+                    self._new_name += ch
+                    self._ntxt.setText(self._new_name)
+                    self._nerr.setText("")
+            return
+
         if self._filtering:
             if key == Qt.Key.Key_Escape:
                 self._filter_text = ""
@@ -458,6 +501,8 @@ class FileBrowserWidget(QWidget):
             self._set_pending('m')
         elif key == Qt.Key.Key_Apostrophe:
             self._set_pending("'")
+        elif key == Qt.Key.Key_N:
+            self._start_new_dir()
         elif key == Qt.Key.Key_Slash:
             self._filtering = True
             self._filter_text = ""
@@ -546,6 +591,48 @@ class FileBrowserWidget(QWidget):
                 if target and target.is_dir():
                     self._navigate(target)
 
+    # ── new directory ─────────────────────────────────────────────────────────
+
+    def _start_new_dir(self) -> None:
+        self._naming = True
+        self._new_name = ""
+        self._ntxt.setText("")
+        self._nerr.setText("")
+        self._nbar.show()
+
+    def _cancel_new_dir(self) -> None:
+        self._naming = False
+        self._new_name = ""
+        self._nbar.hide()
+
+    def _create_dir(self) -> None:
+        name = self._new_name.strip().strip("/")
+        if not name:
+            self._cancel_new_dir()
+            return
+        rel = Path(name)
+        if rel.is_absolute() or ".." in rel.parts:
+            self._nerr.setText("invalid name")
+            return
+        target = self._current / rel
+        try:
+            target.mkdir(parents=True)
+        except FileExistsError:
+            self._nerr.setText("already exists")
+            return
+        except OSError as exc:
+            self._nerr.setText(exc.strerror or "failed")
+            return
+        self._cancel_new_dir()
+        self._scan()
+        created = self._current / rel.parts[0]
+        for disp_i, entry_i in enumerate(self._filtered):
+            if self._entries[entry_i][0] == created:
+                self._cursor = disp_i
+                break
+        self._rebuild_list()
+
+
     def _enter_dir(self) -> None:
         if not self._filtered:
             return
@@ -618,6 +705,8 @@ class ThreePaneBrowser(QWidget):
         self._filtering = False
         self._center_rows: list[QWidget] = []
         self._pending_key: str | None = None
+        self._naming = False
+        self._new_name = ""
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
         self._build_ui()
@@ -679,6 +768,27 @@ class ThreePaneBrowser(QWidget):
         fl.addWidget(self._ftxt, 1)
 
         # Pending-key prompt bar (used only for 'g' sequence)
+        # New-directory prompt bar
+        self._nbar = QWidget()
+        self._nbar.setFixedHeight(26)
+        self._nbar.setStyleSheet(
+            f"background:{theme.bg_overlay};border-bottom:1px solid {self._BORD};"
+        )
+        self._nbar.hide()
+        nl = QHBoxLayout(self._nbar)
+        nl.setContentsMargins(12, 0, 12, 0)
+        nl.setSpacing(4)
+        nprompt = QLabel("mkdir")
+        nprompt.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
+        self._ntxt = QLabel("")
+        self._ntxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
+        self._ntxt.setMinimumWidth(0)
+        self._nerr = QLabel("")
+        self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';")
+        nl.addWidget(nprompt)
+        nl.addWidget(self._ntxt, 1)
+        nl.addWidget(self._nerr)
+
         self._pbar = QWidget()
         self._pbar.setFixedHeight(24)
         self._pbar.setStyleSheet(f"background:#0e0e18;border-bottom:1px solid {self._BORD};")
@@ -748,6 +858,7 @@ class ThreePaneBrowser(QWidget):
         root.addWidget(hdr)
         root.addWidget(self._fbar)
         root.addWidget(self._pbar)
+        root.addWidget(self._nbar)
         root.addWidget(cols, 1)
         root.addWidget(self._marks_panel)
         root.addWidget(hints)
@@ -798,8 +909,10 @@ class ThreePaneBrowser(QWidget):
         self._filter_text = ""
         self._filtering = False
         self._pending_key = None
+        self._naming = False
         self._fbar.hide()
         self._pbar.hide()
+        self._nbar.hide()
         self._marks_panel.hide()
         self._ftxt.setText("")
         self._cursor = 0
@@ -1029,6 +1142,23 @@ class ThreePaneBrowser(QWidget):
             self._resolve_pending(key, event.text())
             return
 
+        if self._naming:
+            if key == Qt.Key.Key_Escape:
+                self._cancel_new_dir()
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._create_dir()
+            elif key == Qt.Key.Key_Backspace:
+                self._new_name = self._new_name[:-1]
+                self._ntxt.setText(self._new_name)
+                self._nerr.setText("")
+            else:
+                ch = event.text()
+                if ch and ch.isprintable():
+                    self._new_name += ch
+                    self._ntxt.setText(self._new_name)
+                    self._nerr.setText("")
+            return
+
         if self._filtering:
             if key == Qt.Key.Key_Escape:
                 self._filter_text = ""
@@ -1096,6 +1226,8 @@ class ThreePaneBrowser(QWidget):
             self._set_pending('m')
         elif key == Qt.Key.Key_Apostrophe:
             self._set_pending("'")
+        elif key == Qt.Key.Key_N:
+            self._start_new_dir()
         elif key == Qt.Key.Key_Slash:
             self._filtering = True
             self._filter_text = ""
@@ -1183,6 +1315,50 @@ class ThreePaneBrowser(QWidget):
                 target = _MARKS.get(text)
                 if target and target.is_dir():
                     self._navigate(target)
+
+    # ── new directory ─────────────────────────────────────────────────────────
+
+    def _start_new_dir(self) -> None:
+        self._naming = True
+        self._new_name = ""
+        self._ntxt.setText("")
+        self._nerr.setText("")
+        self._nbar.show()
+
+    def _cancel_new_dir(self) -> None:
+        self._naming = False
+        self._new_name = ""
+        self._nbar.hide()
+
+    def _create_dir(self) -> None:
+        name = self._new_name.strip().strip("/")
+        if not name:
+            self._cancel_new_dir()
+            return
+        rel = Path(name)
+        if rel.is_absolute() or ".." in rel.parts:
+            self._nerr.setText("invalid name")
+            return
+        target = self._current / rel
+        try:
+            target.mkdir(parents=True)
+        except FileExistsError:
+            self._nerr.setText("already exists")
+            return
+        except OSError as exc:
+            self._nerr.setText(exc.strerror or "failed")
+            return
+        self._cancel_new_dir()
+        self._scan()
+        created = self._current / rel.parts[0]
+        for disp_i, entry_i in enumerate(self._filtered):
+            if self._entries[entry_i][0] == created:
+                self._cursor = disp_i
+                break
+        self._rebuild_center()
+        self._rebuild_left()
+        self._rebuild_right()
+
 
     def _select(self) -> None:
         if not self._filtered:
