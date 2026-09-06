@@ -2078,11 +2078,18 @@ class MainWindow(QMainWindow):
         if idx is None or idx >= len(self.state.images):
             return
         self.state.toggle_delete(self.state.images[idx])
-        self._refresh_panel(slot)
+        self._repaint_mark_views()
         self.thumb_bar.refresh_marks()
         self._touch_session()
         self._update_status()
         self._advance_if_dynamic(slot)
+
+    def _repaint_mark_views(self) -> None:
+        """A mark can be visible in more than one panel at once — repaint the lot
+        so a 2-up or 4-up layout never shows a stale DELETE tint."""
+        for i in range(self.mode):
+            self._img_panels[i].update()
+            self._grid_panels[i].update()
 
     def _unmark(self) -> None:
         idx = self.panel_imgs[self.active_panel]
@@ -2099,7 +2106,7 @@ class MainWindow(QMainWindow):
         if gp.selection >= n:
             return
         self.state.toggle_delete(self.state.images[gp.selection])
-        gp.update()
+        self._repaint_mark_views()
         self.thumb_bar.refresh_marks()
         self._touch_session()
         self._update_status()
