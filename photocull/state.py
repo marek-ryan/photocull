@@ -41,12 +41,29 @@ class SortKey(Enum):
         return keys[(keys.index(self) + 1) % len(keys)]
 
 
-_SORT_ARGS = {
-    SortKey.NAME: (lambda p: p.name.lower(), False),
-    SortKey.DATE_NEWEST: (lambda p: p.stat().st_mtime, False),
-    SortKey.DATE_OLDEST: (lambda p: p.stat().st_mtime, True),
-    SortKey.SIZE: (lambda p: p.stat().st_size, True),
-}
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _key_fn(key: SortKey):
+    """Sort keys carry their own direction — no reverse= anywhere, so the
+    status label and the actual order cannot drift apart."""
+    if key is SortKey.NAME:
+        return lambda p: p.name.lower()
+    if key is SortKey.SIZE:
+        return lambda p: (-_size(p), p.name.lower())
+    sign = 1 if key is SortKey.DATE_OLDEST else -1
+    return lambda p: (sign * _mtime(p), p.name.lower())
 
 
 @dataclass
@@ -61,38 +78,34 @@ class AppState:
 
     @classmethod
     def from_directory(cls, path: Path) -> "AppState":
-        images = sorted(
-            (
-                p for p in path.iterdir()
-                if p.is_file()
-                and p.suffix.lower() in SUPPORTED_EXTS
-                and (settings.show_hidden or not settings.is_hidden(p))
-            ),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        return cls(directory=path, images=images, sort_key=SortKey.DATE_OLDEST)
+        images = [
+            p for p in path.iterdir()
+            if p.is_file()
+            and p.suffix.lower() in SUPPORTED_EXTS
+            and (settings.show_hidden or not settings.is_hidden(p))
+        ]
+        state = cls(directory=path, images=images)
+        state.sort(SortKey.DATE_OLDEST)
+        return state
 
     @classmethod
     def from_files(cls, files: list[Path]) -> "AppState":
-        valid = sorted(
-            (
-                f for f in files
-                if f.suffix.lower() in SUPPORTED_EXTS
-                and (settings.show_hidden or not settings.is_hidden(f))
-            ),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
+        valid = [
+            f for f in files
+            if f.suffix.lower() in SUPPORTED_EXTS
+            and (settings.show_hidden or not settings.is_hidden(f))
+        ]
         directory = valid[0].parent if valid else Path.cwd()
-        return cls(directory=directory, images=valid, sort_key=SortKey.DATE_OLDEST)
+        state = cls(directory=directory, images=valid)
+        state.sort(SortKey.DATE_OLDEST)
+        return state
 
     def sort(self, key: SortKey) -> None:
         self.sort_key = key
-        key_fn, reverse = _SORT_ARGS[key]
-        self.images.sort(key=key_fn, reverse=reverse)
+        key_fn = _key_fn(key)
+        self.images.sort(key=key_fn)
         if self.full_images is not None:
-            self.full_images.sort(key=key_fn, reverse=reverse)
+            self.full_images.sort(key=key_fn)
 
     def remove_images(self, paths) -> None:
         """Drop paths from the visible list and the stashed full list."""
