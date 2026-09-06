@@ -843,6 +843,7 @@ class MainWindow(QMainWindow):
                     self.panel_imgs[i] = None
                 elif idx >= n:
                     self.panel_imgs[i] = n - 1
+        self._clamp_grid_selections()
 
         self.thumb_bar.rebuild()
         self._refresh_all()
