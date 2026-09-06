@@ -24,6 +24,7 @@ from .history import History, HistoryWorker, Item, OpRecord, pool as history_poo
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
+from . import session
 from .rotate import RotateError, rotate_file
 from .state import AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
@@ -347,6 +348,7 @@ class HelpOverlay(_BaseOverlay):
             ("t",            "cycle theme"),
             ("ctrl+h / zh",  "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
+            ("zm",           "toggle mark persistence"),
             ("?",            "this help"),
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
@@ -774,6 +776,12 @@ class MainWindow(QMainWindow):
         self._flash_until = None
         self._history = History()
         self._ops_busy = False
+        self._session_carried: dict = {}
+        self._session_sig = None
+        self._session_timer = QTimer(self)
+        self._session_timer.setSingleShot(True)
+        self._session_timer.setInterval(1200)
+        self._session_timer.timeout.connect(self._save_session)
 
         self.setWindowTitle("photocull")
         self.resize(1400, 900)
@@ -788,6 +796,7 @@ class MainWindow(QMainWindow):
         self._apply_mode()
         self._refresh_all()
         self._update_status()
+        self._restore_session()
         self._prefetch_visible()
         if not state.images:
             QTimer.singleShot(150, lambda: self._open_overlay("open"))
@@ -1063,6 +1072,7 @@ class MainWindow(QMainWindow):
 
     def load_path(self, path: Path) -> None:
         """Open a file or directory, switching context in the running instance."""
+        self._save_session()
         if path.is_file():
             directory = path.parent
             focus_file = path
@@ -1115,6 +1125,7 @@ class MainWindow(QMainWindow):
         self.thumb_bar.rebuild()
         self._refresh_all()
         self._update_status()
+        self._restore_session()
         self._prefetch_visible()
         self._raise()
 
@@ -1290,6 +1301,7 @@ class MainWindow(QMainWindow):
             self._img_panels[slot].set_sel_mark(mark)
             self._grid_panels[slot].set_file_selection(self.state.selections)
         self.thumb_bar.set_file_selection(self.state.selections)
+        self._touch_session()
         self._update_status()
 
     def _confirm_clear_selection(self) -> None:
@@ -1531,6 +1543,53 @@ class MainWindow(QMainWindow):
         if moved:
             msg += "  Ctrl+U undoes it."
         self._flash(msg, 5000)
+
+    # ── session persistence ───────────────────────────────────────────────────
+
+    def _restore_session(self) -> None:
+        if not settings.persist_marks:
+            self._session_carried = {}
+            self._session_sig = session.signature(self.state)
+            return
+        marks, sels, carried = session.restore(self.state)
+        self._session_carried = carried
+        self._session_sig = session.signature(self.state)
+        if not (marks or sels):
+            return
+        self._refresh_file_selection()
+        self._refresh_all()
+        self._update_status()
+        bits = []
+        if marks:
+            bits.append(f"{marks} marked")
+        if sels:
+            bits.append(f"{sels} selected")
+        self._flash("Restored " + " and ".join(bits) + " from last time", 5000)
+
+    def _touch_session(self) -> None:
+        if settings.persist_marks:
+            self._session_timer.start()
+
+    def _save_session(self) -> None:
+        if not settings.persist_marks:
+            return
+        sig = session.signature(self.state)
+        if sig == self._session_sig:
+            return
+        session.save(self.state, self._session_carried)
+        self._session_sig = sig
+
+    def _toggle_persist_marks(self) -> None:
+        on = settings.toggle_persist_marks()
+        if on:
+            self._session_sig = None
+            self._save_session()
+        else:
+            self._session_timer.stop()
+            session.forget(self.state.directory)
+            self._session_carried = {}
+        self._update_status()
+        self._flash(f"Mark persistence: {'on' if on else 'off'}", 2500)
 
     # ── undo / redo ───────────────────────────────────────────────────────────
 
@@ -1816,6 +1875,8 @@ class MainWindow(QMainWindow):
             parts.append(f"FOCUS {_sel_labels[self.state.focus_mark]}  v exit")
         if settings.dynamic_select:
             parts.append("dyn")
+        if not settings.persist_marks:
+            parts.append("no-save")
         if self._pending_op and self._pending_sel:
             parts.append(f"picking {self._pending_op} dest for {_sel_labels[self._pending_sel]}")
         elif active_sels:
@@ -2007,6 +2068,8 @@ class MainWindow(QMainWindow):
         self.thumb_bar.refresh_marks()
         self._history.push(OpRecord(kind="rotate", items=[Item(src=path, dst=path)],
                                     degrees=degrees))
+        self._session_sig = None
+        self._touch_session()
         self._flash(f"Rotated {path.name} 90 CW  ·  Ctrl+U undoes it", 2500)
 
     def _toggle_delete(self) -> None:
@@ -2017,6 +2080,7 @@ class MainWindow(QMainWindow):
         self.state.toggle_delete(self.state.images[idx])
         self._refresh_panel(slot)
         self.thumb_bar.refresh_marks()
+        self._touch_session()
         self._update_status()
         self._advance_if_dynamic(slot)
 
@@ -2037,6 +2101,7 @@ class MainWindow(QMainWindow):
         self.state.toggle_delete(self.state.images[gp.selection])
         gp.update()
         self.thumb_bar.refresh_marks()
+        self._touch_session()
         self._update_status()
         self._advance_if_dynamic(slot)
 
@@ -2144,6 +2209,8 @@ class MainWindow(QMainWindow):
                 self._toggle_dynamic_select()
             elif key == Qt.Key.Key_S and not ctrl and not shift:
                 self._toggle_date_source()
+            elif key == Qt.Key.Key_M and not ctrl and not shift:
+                self._toggle_persist_marks()
             else:
                 self._flash("chord cancelled", 1500)
                 self.keyPressEvent(event)
@@ -2427,6 +2494,7 @@ class MainWindow(QMainWindow):
     # ── close ─────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:
+        self._save_session()
         count = self.state.delete_count()
         if not count:
             event.accept()
