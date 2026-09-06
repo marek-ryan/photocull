@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser
 from . import settings, theme
+from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
@@ -317,6 +318,10 @@ class HelpOverlay(_BaseOverlay):
             ("d",            "trash selection"),
             ("u",            "clear selection"),
             ("Esc",          "clear all selections"),
+        ]),
+        ("UNDO", [
+            ("Ctrl+U",       "undo move / copy / rotate"),
+            ("Ctrl+R",       "redo"),
         ]),
         ("ZOOM & PAN", [
             ("+ / =",        "zoom in"),
@@ -767,6 +772,8 @@ class MainWindow(QMainWindow):
         self._chord_timer.setInterval(1000)
         self._chord_timer.timeout.connect(self._chord_timeout)
         self._flash_until = None
+        self._history = History()
+        self._ops_busy = False
 
         self.setWindowTitle("photocull")
         self.resize(1400, 900)
@@ -1440,6 +1447,10 @@ class MainWindow(QMainWindow):
         self.setFocus()
 
     def _execute_file_op(self, dest: Path, op: str, mark: Mark) -> None:
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
+        self._op_dest = dest
         paths = sorted(self.state.get_selection(mark), key=lambda p: p.name)
         n = len(paths)
         op_name = "Move" if op == "move" else "Copy"
@@ -1453,6 +1464,7 @@ class MainWindow(QMainWindow):
             detail,
         ):
             return
+        self._ops_busy = True
         worker = FileOpWorker(paths, dest, op)
         worker.signals.done.connect(
             lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths, clash)
@@ -1467,6 +1479,7 @@ class MainWindow(QMainWindow):
             f"Move {n} selected image{'s' if n != 1 else ''} to trash?",
         ):
             return
+        self._history.clear()   # send2trash has no restore — undo can't reach past this
         from send2trash import send2trash
         deleted, failed = 0, []
         for path in list(paths):
@@ -1490,8 +1503,17 @@ class MainWindow(QMainWindow):
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None) -> None:
+        self._ops_busy = False
         moved = [p for p in (paths if paths is not None else self.state.get_selection(mark))
                  if p not in failed]
+        if moved and paths is not None:
+            self._history.push(OpRecord(
+                kind=op,
+                items=[Item(src=p, dst=self._op_dest / p.name,
+                            created=p.name not in (clash or set()))
+                       for p in moved],
+                dest=self._op_dest, mark=mark,
+            ))
         if op == "move":
             saved = self._save_panel_paths()
             self.state.remove_images(set(moved))
@@ -1506,6 +1528,136 @@ class MainWindow(QMainWindow):
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
         if failed:
             msg += f" {len(failed)} failed."
+        if moved:
+            msg += "  Ctrl+U undoes it."
+        self._flash(msg, 5000)
+
+    # ── undo / redo ───────────────────────────────────────────────────────────
+
+    def _history_prompt(self, rec, forward: bool) -> tuple[str, str, str]:
+        n = len(rec.items)
+        plural = "s" if n != 1 else ""
+        if rec.kind == "rotate":
+            name = rec.items[0].src.name
+            if forward:
+                return ("Redo rotate", f"Rotate {name} 90 CW again?", "")
+            return ("Undo rotate", f"Rotate {name} back 270 CW?",
+                    "Rewritten in place; lossless for JPEG where jpegtran is available.")
+        if rec.kind == "move":
+            if forward:
+                return ("Redo move", f"Move {n} image{plural} to\n{rec.dest} again?", "")
+            back = rec.items[0].src.parent
+            return ("Undo move", f"Move {n} image{plural} back to\n{back}?",
+                    "Files whose old name is taken again stay where they are.")
+        if forward:
+            return ("Redo copy", f"Copy {n} image{plural} to\n{rec.dest} again?", "")
+        return ("Undo copy", f"Trash {n} copie{'s' if n != 1 else ''} in\n{rec.dest}?",
+                "The originals are untouched.")
+
+    def _undo(self) -> None:
+        self._run_history(forward=False)
+
+    def _redo(self) -> None:
+        self._run_history(forward=True)
+
+    def _run_history(self, forward: bool) -> None:
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
+        rec = self._history.peek_redo() if forward else self._history.peek_undo()
+        if rec is None:
+            self._flash("Nothing to redo." if forward else "Nothing to undo.", 2000)
+            return
+        title, text, detail = self._history_prompt(rec, forward)
+        if not self._ask(title, text, detail):
+            return
+        # _ask spins a nested event loop; a file op finishing under it can push
+        # a new record, so make sure the one confirmed is still the one on top.
+        current = self._history.peek_redo() if forward else self._history.peek_undo()
+        if current is not rec:
+            self._flash("History changed — nothing done.", 3000)
+            return
+        self._history.pop_redo() if forward else self._history.pop_undo()
+
+        if rec.kind == "rotate":
+            self._replay_rotate(rec, forward)
+            return
+
+        if rec.kind == "move":
+            pairs = [(it, it.dst, it.src) if not forward else (it, it.src, it.dst)
+                     for it in rec.items]
+            op = "move"
+        else:  # copy
+            pairs = ([(it, it.dst, it.src) for it in rec.items] if not forward
+                     else [(it, it.src, it.dst) for it in rec.items])
+            op = "trash" if not forward else "copy"
+
+        self._ops_busy = True
+        worker = HistoryWorker(pairs, op)
+        worker.signals.done.connect(
+            lambda ok, failed: self._on_history_done(rec, forward, ok, failed))
+        history_pool().start(worker)
+
+    def _replay_rotate(self, rec, forward: bool) -> None:
+        item = rec.items[0]
+        degrees = rec.degrees if forward else (360 - rec.degrees) % 360
+        self.loader.invalidate(item.src)
+        try:
+            rotate_file(item.src, degrees)
+        except (RotateError, OSError) as exc:
+            self._flash(f"Rotate failed: {exc}", 4000)
+            return
+        self.loader.request_thumbnail(item.src)
+        self.loader.request_full(item.src)
+        self._refresh_all()
+        self.thumb_bar.refresh_marks()
+        (self._history.push_undo if forward else self._history.push_redo)(rec)
+        self._flash(f"{'Redid' if forward else 'Undid'} rotate of {item.src.name}", 2500)
+
+    def _on_history_done(self, rec, forward: bool, ok: list, failed: list) -> None:
+        self._ops_busy = False
+        for it in ok:
+            self.loader.invalidate(it.src)
+            self.loader.invalidate(it.dst)
+
+        if self.state.focus_mark is not None:
+            self._exit_focus()
+
+        saved = self._save_panel_paths()
+        landed = [(it.dst if forward else it.src) for it in ok]
+        gone = {(it.src if forward else it.dst) for it in ok}
+        if rec.kind == "move" or (rec.kind == "copy" and not forward):
+            self.state.remove_images(gone)
+        here = [p for p in landed if p.parent == self.state.directory
+                and p not in self.state.images]
+        if here:
+            self.state.images.extend(here)
+            if self.state.full_images is not None:
+                self.state.full_images.extend(here)
+            self.state.sort(self.state.sort_key)
+
+        self._restore_panel_positions(saved)
+        self._fill_empty_panels()
+        self._clamp_grid_selections()
+        self.thumb_bar.rebuild()
+        self._refresh_all()
+
+        import dataclasses
+        replay = dataclasses.replace(rec, items=list(ok))
+        if ok:
+            (self._history.push_undo if forward else self._history.push_redo)(replay)
+        if rec.mark and ok and not forward and self.state.selection_count(rec.mark) == 0:
+            for p in (it.src for it in ok):
+                if p in self.state.images:
+                    self.state.selections[p] = rec.mark
+            self._refresh_file_selection()
+
+        self._update_status()
+        word = "Redid" if forward else "Undid"
+        msg = f"{word} {rec.kind}: {len(ok)} image{'s' if len(ok) != 1 else ''}."
+        if failed:
+            reasons = ", ".join(sorted({r for _, r in failed}))
+            msg += f" {len(failed)} skipped — {reasons}."
         self._flash(msg, 5000)
 
     # ── preview mode ──────────────────────────────────────────────────────────
@@ -1838,6 +1990,9 @@ class MainWindow(QMainWindow):
         path = self._current_path(slot)
         if path is None:
             return
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
         self.loader.invalidate(path)
         try:
             rotate_file(path, degrees)
@@ -1850,7 +2005,9 @@ class MainWindow(QMainWindow):
             if self._current_path(i) == path:
                 self._refresh_panel(i)
         self.thumb_bar.refresh_marks()
-        self._flash(f"Rotated {path.name} 90 CW", 2000)
+        self._history.push(OpRecord(kind="rotate", items=[Item(src=path, dst=path)],
+                                    degrees=degrees))
+        self._flash(f"Rotated {path.name} 90 CW  ·  Ctrl+U undoes it", 2500)
 
     def _toggle_delete(self) -> None:
         slot = self.active_panel
@@ -1891,6 +2048,7 @@ class MainWindow(QMainWindow):
             self._flash("No images marked for deletion.", 3000)
             return
         if self._ask("Confirm deletion", f"Move {count} image(s) to trash?"):
+            self._history.clear()   # send2trash has no restore — undo can't reach past this
             saved = self._save_panel_paths()
             deleted = self.state.execute_delete()
             self._rebuild_after_delete(saved)
@@ -1994,6 +2152,14 @@ class MainWindow(QMainWindow):
         # Ctrl+D works everywhere
         if ctrl and key == Qt.Key.Key_D:
             self._confirm_delete()
+            return
+
+        if ctrl and key == Qt.Key.Key_U:
+            self._undo()
+            return
+
+        if ctrl and key == Qt.Key.Key_R:
+            self._redo()
             return
 
         if key == Qt.Key.Key_T and not ctrl and not shift:
