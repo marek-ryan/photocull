@@ -341,6 +341,7 @@ class HelpOverlay(_BaseOverlay):
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
             ("ctrl+h / zh",  "toggle hidden files"),
+            ("zs",           "date sort: shot / file time"),
             ("?",            "this help"),
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
@@ -1767,6 +1768,18 @@ class MainWindow(QMainWindow):
     # ── sort ─────────────────────────────────────────────────────────────────
 
     def _cycle_sort(self) -> None:
+        self._resort(self.state.sort_key.next())
+
+    def _toggle_date_source(self) -> None:
+        src = settings.toggle_date_source()
+        key = self.state.sort_key
+        if key not in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST):
+            key = SortKey.DATE_OLDEST   # otherwise the chord looks like a dead key
+        self._resort(key)
+        label = "EXIF capture time" if src == "capture" else "file mtime"
+        self._status.showMessage(f"Date sort: {label}", 2500)
+
+    def _resort(self, key: SortKey) -> None:
         imgs = self.state.images
         # Save what each panel is currently showing
         saved_panel = [
@@ -1780,7 +1793,7 @@ class MainWindow(QMainWindow):
             for gp in self._grid_panels
         ]
 
-        self.state.sort(self.state.sort_key.next())
+        self.state.sort(key)
 
         path_to_idx = {p: i for i, p in enumerate(self.state.images)}
         n = len(self.state.images)
@@ -1794,6 +1807,7 @@ class MainWindow(QMainWindow):
         self.thumb_bar.rebuild()
         self._refresh_all()
         self._update_status()
+        self.thumb_bar.scroll_to(self.panel_imgs[self.active_panel] or 0)
 
     # ── marks ─────────────────────────────────────────────────────────────────
 
@@ -1956,6 +1970,8 @@ class MainWindow(QMainWindow):
                 self._toggle_hidden()
             elif key == Qt.Key.Key_D and not ctrl and not shift:
                 self._toggle_dynamic_select()
+            elif key == Qt.Key.Key_S and not ctrl and not shift:
+                self._toggle_date_source()
             else:
                 self._status.showMessage("chord cancelled", 1500)
                 self.keyPressEvent(event)

@@ -4,6 +4,7 @@ from PyQt6.QtCore import QSettings
 
 show_hidden: bool = False
 dynamic_select: bool = False  # marking an image also advances to the next one
+date_source: str = "capture"  # "capture" (EXIF) or "mtime" for date sorting
 
 
 def is_hidden(path: Path) -> bool:
@@ -11,11 +12,12 @@ def is_hidden(path: Path) -> bool:
 
 
 def load_persisted() -> None:
-    global show_hidden, dynamic_select
+    global show_hidden, dynamic_select, date_source
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
         dynamic_select = s.value("dynamic_select", False) in (True, "true")
+        date_source = "mtime" if s.value("date_source", "capture") == "mtime" else "capture"
     except Exception:
         pass
 
@@ -46,3 +48,17 @@ def set_dynamic_select(value: bool) -> None:
 def toggle_dynamic_select() -> bool:
     set_dynamic_select(not dynamic_select)
     return dynamic_select
+
+
+def set_date_source(value: str) -> None:
+    global date_source
+    date_source = "mtime" if value == "mtime" else "capture"
+    try:
+        QSettings("photocull", "photocull").setValue("date_source", date_source)
+    except Exception:
+        pass
+
+
+def toggle_date_source() -> str:
+    set_date_source("mtime" if date_source == "capture" else "capture")
+    return date_source

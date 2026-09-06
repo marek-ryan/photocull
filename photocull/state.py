@@ -4,7 +4,7 @@ from pathlib import Path
 
 from send2trash import send2trash
 
-from . import settings
+from . import exif, settings
 
 SUPPORTED_EXTS = {
     ".jpg", ".jpeg", ".png", ".tiff", ".tif",
@@ -29,10 +29,11 @@ class SortKey(Enum):
     SIZE = "size"
 
     def label(self) -> str:
+        src = "shot" if settings.date_source == "capture" else "file"
         return {
             SortKey.NAME: "name",
-            SortKey.DATE_NEWEST: "new→old",
-            SortKey.DATE_OLDEST: "old→new",
+            SortKey.DATE_NEWEST: f"{src} new→old",
+            SortKey.DATE_OLDEST: f"{src} old→new",
             SortKey.SIZE: "size↓",
         }[self]
 
@@ -63,7 +64,18 @@ def _key_fn(key: SortKey):
     if key is SortKey.SIZE:
         return lambda p: (-_size(p), p.name.lower())
     sign = 1 if key is SortKey.DATE_OLDEST else -1
-    return lambda p: (sign * _mtime(p), p.name.lower())
+    if settings.date_source != "capture":
+        return lambda p: (0, sign * _mtime(p), p.name.lower())
+
+    # Files with a capture time always precede files without, either direction —
+    # after a card copy every mtime is the copy time, so interleaving is noise.
+    def key_fn(p: Path):
+        s = exif.stamp(p)
+        if s is None:
+            return (1, sign * _mtime(p), p.name.lower())
+        return (0, sign * s, p.name.lower())
+
+    return key_fn
 
 
 @dataclass
@@ -102,6 +114,8 @@ class AppState:
 
     def sort(self, key: SortKey) -> None:
         self.sort_key = key
+        if key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST) and settings.date_source == "capture":
+            exif.load_dir(self.directory, self.full_images or self.images)
         key_fn = _key_fn(key)
         self.images.sort(key=key_fn)
         if self.full_images is not None:
