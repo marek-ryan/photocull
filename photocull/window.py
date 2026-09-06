@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTime, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
@@ -766,6 +766,7 @@ class MainWindow(QMainWindow):
         self._chord_timer.setSingleShot(True)
         self._chord_timer.setInterval(1000)
         self._chord_timer.timeout.connect(self._chord_timeout)
+        self._flash_until = None
 
         self.setWindowTitle("photocull")
         self.resize(1400, 900)
@@ -806,7 +807,7 @@ class MainWindow(QMainWindow):
         next_name = names[(names.index(current_name) + 1) % len(names)]
         theme.set_current(next_name)
         self._apply_theme()
-        self._status.showMessage(f"Theme: {next_name}", 2000)
+        self._flash(f"Theme: {next_name}", 2000)
 
     def _chord_timeout(self) -> None:
         self._chord_prefix = None
@@ -855,7 +856,7 @@ class MainWindow(QMainWindow):
         if self._browser_active:
             self._embedded_browser.set_directory(self._embedded_browser._current)
 
-        self._status.showMessage(f"Hidden files: {label}", 2000)
+        self._flash(f"Hidden files: {label}", 2000)
 
     def _apply_theme(self) -> None:
         self._dark_style()
@@ -1237,7 +1238,7 @@ class MainWindow(QMainWindow):
             ):
                 return
             self.state.clear_selection(mark)
-            self._status.showMessage(f"Cleared selection {letter}", 2000)
+            self._flash(f"Cleared selection {letter}", 2000)
         else:
             taken = sum(1 for p in self.state.images
                         if self.state.selections.get(p) not in (None, mark))
@@ -1252,7 +1253,7 @@ class MainWindow(QMainWindow):
             ):
                 return
             self.state.select_all(mark)
-            self._status.showMessage(
+            self._flash(
                 f"Selected all {n} image{'s' if n != 1 else ''} into {letter}", 2500)
         self._refresh_file_selection()
 
@@ -1268,7 +1269,7 @@ class MainWindow(QMainWindow):
     def _toggle_dynamic_select(self) -> None:
         on = settings.toggle_dynamic_select()
         self._update_status()
-        self._status.showMessage(
+        self._flash(
             f"Marking: {'dynamic — advances after mark' if on else 'static'}", 2500)
 
     def _refresh_file_selection(self) -> None:
@@ -1339,7 +1340,7 @@ class MainWindow(QMainWindow):
                 return
             self.state.clear_selection(sel)
             self._refresh_file_selection()
-            self._status.showMessage(f"Selection {_names[sel]} cleared.", 3000)
+            self._flash(f"Selection {_names[sel]} cleared.", 3000)
         elif op == "focus" and sel is not None:
             self._pending_op = None
             self._pending_sel = None
@@ -1353,7 +1354,7 @@ class MainWindow(QMainWindow):
             return
         active = self.state.active_selections()
         if not active:
-            self._status.showMessage("Nothing selected to focus.", 3000)
+            self._flash("Nothing selected to focus.", 3000)
             return
         if len(active) == 1:
             self._enter_focus(active[0])
@@ -1370,7 +1371,7 @@ class MainWindow(QMainWindow):
         n = len(self.state.images)
         if not n:
             self.state.exit_focus()
-            self._status.showMessage("Selection is empty.", 3000)
+            self._flash("Selection is empty.", 3000)
             return
         self._focus_return = prev_layout
         self.mode = 2
@@ -1413,7 +1414,7 @@ class MainWindow(QMainWindow):
     def _exit_focus_if_empty(self) -> None:
         if self.state.focus_mark is not None and not self.state.images:
             self._exit_focus()
-            self._status.showMessage("Focus set empty — back to all images.", 4000)
+            self._flash("Focus set empty — back to all images.", 4000)
 
     def _fill_empty_panels(self) -> None:
         """Give every visible slot an image, in case one was unused before."""
@@ -1442,18 +1443,19 @@ class MainWindow(QMainWindow):
         paths = sorted(self.state.get_selection(mark), key=lambda p: p.name)
         n = len(paths)
         op_name = "Move" if op == "move" else "Copy"
-        reply = QMessageBox.question(
-            self,
+        # shutil.move/copy2 clobber a same-named file without a word — say so first.
+        clash = {p.name for p in paths if (dest / p.name).exists()}
+        detail = (f"{len(clash)} file{'s' if len(clash) != 1 else ''} already at that "
+                  "name will be overwritten.") if clash else ""
+        if not self._ask(
             f"Confirm {op_name}",
             f"{op_name} {n} image{'s' if n != 1 else ''} to\n{dest}?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
+            detail,
+        ):
             return
         worker = FileOpWorker(paths, dest, op)
         worker.signals.done.connect(
-            lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark)
+            lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths, clash)
         )
         QThreadPool.globalInstance().start(worker)
 
@@ -1484,13 +1486,15 @@ class MainWindow(QMainWindow):
         msg = f"Deleted {deleted} image{'s' if deleted != 1 else ''}."
         if failed:
             msg += f" {len(failed)} failed."
-        self._status.showMessage(msg, 5000)
+        self._flash(msg, 5000)
 
-    def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark) -> None:
+    def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
+                         paths: list | None = None, clash: set | None = None) -> None:
+        moved = [p for p in (paths if paths is not None else self.state.get_selection(mark))
+                 if p not in failed]
         if op == "move":
             saved = self._save_panel_paths()
-            selection = self.state.get_selection(mark)
-            self.state.remove_images({p for p in selection if p not in failed})
+            self.state.remove_images(set(moved))
             self._restore_panel_positions(saved)
             self._clamp_grid_selections()
             self.thumb_bar.rebuild()
@@ -1502,7 +1506,7 @@ class MainWindow(QMainWindow):
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
         if failed:
             msg += f" {len(failed)} failed."
-        self._status.showMessage(msg, 5000)
+        self._flash(msg, 5000)
 
     # ── preview mode ──────────────────────────────────────────────────────────
 
@@ -1630,7 +1634,17 @@ class MainWindow(QMainWindow):
             path = self.state.images[idx]
         overlay.show_for(path)
 
+    def _flash(self, message: str, msecs: int = 2500) -> None:
+        """Timed message. _update_status backs off until it expires — loader
+        signals fire constantly and would otherwise wipe it instantly."""
+        self._flash_until = QTime.currentTime().addMSecs(msecs)
+        self._status.showMessage(message, msecs)
+
     def _update_status(self) -> None:
+        if self._flash_until is not None:
+            if QTime.currentTime() < self._flash_until:
+                return
+            self._flash_until = None
         n = len(self.state.images)
         active_idx = self.panel_imgs[self.active_panel]
         pos = f"{active_idx + 1}/{n}" if active_idx is not None else f"—/{n}"
@@ -1777,7 +1791,7 @@ class MainWindow(QMainWindow):
             key = SortKey.DATE_OLDEST   # otherwise the chord looks like a dead key
         self._resort(key)
         label = "EXIF capture time" if src == "capture" else "file mtime"
-        self._status.showMessage(f"Date sort: {label}", 2500)
+        self._flash(f"Date sort: {label}", 2500)
 
     def _resort(self, key: SortKey) -> None:
         imgs = self.state.images
@@ -1828,7 +1842,7 @@ class MainWindow(QMainWindow):
         try:
             rotate_file(path, degrees)
         except (RotateError, OSError) as exc:
-            self._status.showMessage(f"Rotate failed: {exc}", 4000)
+            self._flash(f"Rotate failed: {exc}", 4000)
             return
         self.loader.request_thumbnail(path)
         self.loader.request_full(path)
@@ -1836,7 +1850,7 @@ class MainWindow(QMainWindow):
             if self._current_path(i) == path:
                 self._refresh_panel(i)
         self.thumb_bar.refresh_marks()
-        self._status.showMessage(f"Rotated {path.name} 90 CW", 2000)
+        self._flash(f"Rotated {path.name} 90 CW", 2000)
 
     def _toggle_delete(self) -> None:
         slot = self.active_panel
@@ -1874,13 +1888,13 @@ class MainWindow(QMainWindow):
     def _confirm_delete(self) -> None:
         count = self.state.delete_count()
         if not count:
-            self._status.showMessage("No images marked for deletion.", 3000)
+            self._flash("No images marked for deletion.", 3000)
             return
         if self._ask("Confirm deletion", f"Move {count} image(s) to trash?"):
             saved = self._save_panel_paths()
             deleted = self.state.execute_delete()
             self._rebuild_after_delete(saved)
-            self._status.showMessage(f"Deleted {deleted} image(s).", 5000)
+            self._flash(f"Deleted {deleted} image(s).", 5000)
 
     def _ask(self, title: str, text: str, detail: str = "") -> bool:
         """Yes/no confirm answered with y or n. Defaults to no, so a stray
@@ -1973,7 +1987,7 @@ class MainWindow(QMainWindow):
             elif key == Qt.Key.Key_S and not ctrl and not shift:
                 self._toggle_date_source()
             else:
-                self._status.showMessage("chord cancelled", 1500)
+                self._flash("chord cancelled", 1500)
                 self.keyPressEvent(event)
             return
 
@@ -1993,7 +2007,7 @@ class MainWindow(QMainWindow):
         if key == Qt.Key.Key_Z and not ctrl and not shift:
             self._chord_prefix = "z"
             self._chord_timer.start()
-            self._status.showMessage("z-", 1000)
+            self._flash("z-", 1000)
             return
 
         if self._slot_mode[slot] == "grid":
