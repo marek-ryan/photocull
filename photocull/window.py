@@ -287,7 +287,8 @@ class HelpOverlay(_BaseOverlay):
             ("G",            "last image"),
         ]),
         ("PANELS & LAYOUT", [
-            ("⇧ h / l",      "left / right panel"),
+            ("⇧ h / l",      "left / right panel (image)"),
+            ("⇧ h / l (grid)", "row start / end"),
             ("⇧ j / k",      "down / up panel"),
             ("Tab / ⇧ Tab",  "next / prev panel"),
             ("1 · 2 · 4",    "single / two / quad"),
@@ -2026,13 +2027,13 @@ class MainWindow(QMainWindow):
         self._last_grid_key = (key, shift)  # non-g key resets gg chain
 
         if key == Qt.Key.Key_H:
-            if shift and not self._preview_mode:
-                self._shift_move_panel(key)
+            if shift:
+                gp.move_row_edge(False)
             else:
                 gp.move(-1, 0)
         elif key == Qt.Key.Key_L:
-            if shift and not self._preview_mode:
-                self._shift_move_panel(key)
+            if shift:
+                gp.move_row_edge(True)
             else:
                 gp.move(1, 0)
         elif key == Qt.Key.Key_J:

@@ -90,6 +90,18 @@ class GridPanel(QWidget):
 
     # ── geometry helpers ─────────────────────────────────────────────────────
 
+    def row_bounds(self) -> tuple[int, int]:
+        n = len(self.state.images)
+        cols = self._n_cols()
+        start = (self._sel // cols) * cols
+        return start, min(start + cols - 1, n - 1)
+
+    def move_row_edge(self, to_end: bool) -> None:
+        if not len(self.state.images):
+            return
+        start, end = self.row_bounds()
+        self.set_selection(end if to_end else start)
+
     def _n_cols(self) -> int:
         w = self.width()
         return max(1, (w - PAD) // (CELL_W + PAD))
