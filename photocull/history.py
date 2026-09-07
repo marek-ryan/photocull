@@ -27,6 +27,7 @@ class OpRecord:
     items: list[Item] = field(default_factory=list)
     dest: Path | None = None
     mark: Mark | None = None
+    marked: set = field(default_factory=set)   # paths that carried a delete mark
     degrees: int = 0
 
 

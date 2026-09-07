@@ -730,6 +730,9 @@ class SelectionPickerOverlay(_BaseOverlay):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
+        if event.modifiers() & (Qt.KeyboardModifier.ControlModifier
+                                | Qt.KeyboardModifier.AltModifier):
+            return   # ctrl chords are not selection keys — Ctrl+R is redo, not "pick C"
         if key == Qt.Key.Key_Space and Mark.SELECT_A in self._active:
             self.picked.emit(Mark.SELECT_A)
             self._dismiss()
@@ -839,9 +842,16 @@ class MainWindow(QMainWindow):
         old_focus = self.state.focus_mark
 
         self.state = AppState.from_directory(self.state.directory)
-        self.state.sort_key = old_sort
-        self.state.marks = {p: m for p, m in old_marks.items() if p in self.state.images}
-        self.state.selections = {p: m for p, m in old_selections.items() if p in self.state.images}
+        keep = set(self.state.images)
+        # Files that just went out of view keep their marks in the carried record,
+        # otherwise the next save would drop them for good.
+        for path in (set(old_marks) | set(old_selections)) - keep:
+            rec = session.record_for(path, old_marks.get(path), old_selections.get(path))
+            if rec:
+                self._session_carried[path.name] = rec
+        self.state.marks = {p: m for p, m in old_marks.items() if p in keep}
+        self.state.selections = {p: m for p, m in old_selections.items() if p in keep}
+        self.state.sort(old_sort)
         if old_focus is not None:
             self.state.enter_focus(old_focus)
             if not self.state.images:
@@ -866,6 +876,7 @@ class MainWindow(QMainWindow):
 
         self.thumb_bar.rebuild()
         self._refresh_all()
+        self._restore_session()
         self._update_status()
 
         # Refresh browser overlay if open.
@@ -1477,13 +1488,18 @@ class MainWindow(QMainWindow):
         ):
             return
         self._ops_busy = True
+        st = self.state
         worker = FileOpWorker(paths, dest, op)
         worker.signals.done.connect(
-            lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths, clash)
+            lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths,
+                                                         clash, st)
         )
         QThreadPool.globalInstance().start(worker)
 
     def _confirm_delete_selected(self, mark: Mark) -> None:
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
         paths = self.state.get_selection(mark)
         n = len(paths)
         if not self._ask(
@@ -1501,7 +1517,9 @@ class MainWindow(QMainWindow):
             except Exception:
                 failed.append(path)
         saved = self._save_panel_paths()
+        gone = {p.name for p in paths if p not in failed}
         self.state.remove_images(set(paths) - set(failed))
+        self._save_session(dropped=gone)
         self.state.clear_selection(mark)
         self._restore_panel_positions(saved)
         self._clamp_grid_selections()
@@ -1514,17 +1532,24 @@ class MainWindow(QMainWindow):
         self._flash(msg, 5000)
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
-                         paths: list | None = None, clash: set | None = None) -> None:
+                         paths: list | None = None, clash: set | None = None,
+                         st=None) -> None:
         self._ops_busy = False
+        if st is not None and st is not self.state:
+            # The user switched directories mid-op; touching the new state here
+            # would clear its selections and persist the wipe.
+            self._flash(f"Finished {op} of {n_done} image(s) in the previous folder.", 5000)
+            return
         moved = [p for p in (paths if paths is not None else self.state.get_selection(mark))
                  if p not in failed]
         if moved and paths is not None:
+            marked = {p for p in moved if self.state.is_delete(p)}
             self._history.push(OpRecord(
                 kind=op,
                 items=[Item(src=p, dst=self._op_dest / p.name,
                             created=p.name not in (clash or set()))
                        for p in moved],
-                dest=self._op_dest, mark=mark,
+                dest=self._op_dest, mark=mark, marked=marked,
             ))
         if op == "move":
             saved = self._save_panel_paths()
@@ -1570,13 +1595,15 @@ class MainWindow(QMainWindow):
         if settings.persist_marks:
             self._session_timer.start()
 
-    def _save_session(self) -> None:
+    def _save_session(self, dropped: set | None = None) -> None:
         if not settings.persist_marks:
             return
         sig = session.signature(self.state)
-        if sig == self._session_sig:
+        if sig == self._session_sig and not dropped:
             return
-        session.save(self.state, self._session_carried)
+        session.save(self.state, self._session_carried, dropped)
+        for name in (dropped or ()):
+            self._session_carried.pop(name, None)
         self._session_sig = sig
 
     def _toggle_persist_marks(self) -> None:
@@ -1652,9 +1679,10 @@ class MainWindow(QMainWindow):
             op = "trash" if not forward else "copy"
 
         self._ops_busy = True
+        st = self.state
         worker = HistoryWorker(pairs, op)
         worker.signals.done.connect(
-            lambda ok, failed: self._on_history_done(rec, forward, ok, failed))
+            lambda ok, failed: self._on_history_done(rec, forward, ok, failed, st))
         history_pool().start(worker)
 
     def _replay_rotate(self, rec, forward: bool) -> None:
@@ -1664,17 +1692,23 @@ class MainWindow(QMainWindow):
         try:
             rotate_file(item.src, degrees)
         except (RotateError, OSError) as exc:
+            (self._history.push_redo if forward else self._history.push_undo)(rec)
             self._flash(f"Rotate failed: {exc}", 4000)
             return
         self.loader.request_thumbnail(item.src)
         self.loader.request_full(item.src)
         self._refresh_all()
         self.thumb_bar.refresh_marks()
+        self._session_sig = None   # the file was rewritten; its stored stat is stale
+        self._touch_session()
         (self._history.push_undo if forward else self._history.push_redo)(rec)
         self._flash(f"{'Redid' if forward else 'Undid'} rotate of {item.src.name}", 2500)
 
-    def _on_history_done(self, rec, forward: bool, ok: list, failed: list) -> None:
+    def _on_history_done(self, rec, forward: bool, ok: list, failed: list, st=None) -> None:
         self._ops_busy = False
+        if st is not None and st is not self.state:
+            self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
+            return
         for it in ok:
             self.loader.invalidate(it.src)
             self.loader.invalidate(it.dst)
@@ -1702,12 +1736,20 @@ class MainWindow(QMainWindow):
         self._refresh_all()
 
         import dataclasses
-        replay = dataclasses.replace(rec, items=list(ok))
         if ok:
-            (self._history.push_undo if forward else self._history.push_redo)(replay)
-        if rec.mark and ok and not forward and self.state.selection_count(rec.mark) == 0:
-            for p in (it.src for it in ok):
-                if p in self.state.images:
+            (self._history.push_undo if forward else self._history.push_redo)(
+                dataclasses.replace(rec, items=list(ok)))
+        if failed:
+            # Keep what did not move where it was, so the user can retry it.
+            (self._history.push_redo if forward else self._history.push_undo)(
+                dataclasses.replace(rec, items=[it for it, _ in failed]))
+        if ok and not forward:
+            restored = [it.src for it in ok if it.src in self.state.images]
+            for p in restored:
+                if p in (rec.marked or set()):
+                    self.state.marks[p] = Mark.DELETE
+            if rec.mark and self.state.selection_count(rec.mark) == 0:
+                for p in restored:
                     self.state.selections[p] = rec.mark
             self._refresh_file_selection()
 
@@ -1850,6 +1892,7 @@ class MainWindow(QMainWindow):
         signals fire constantly and would otherwise wipe it instantly."""
         self._flash_until = QTime.currentTime().addMSecs(msecs)
         self._status.showMessage(message, msecs)
+        QTimer.singleShot(msecs + 50, self._update_status)   # else the bar stays blank
 
     def _update_status(self) -> None:
         if self._flash_until is not None:
@@ -2115,6 +2158,9 @@ class MainWindow(QMainWindow):
     # ── deletion ─────────────────────────────────────────────────────────────
 
     def _confirm_delete(self) -> None:
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
         count = self.state.delete_count()
         if not count:
             self._flash("No images marked for deletion.", 3000)
@@ -2122,8 +2168,10 @@ class MainWindow(QMainWindow):
         if self._ask("Confirm deletion", f"Move {count} image(s) to trash?"):
             self._history.clear()   # send2trash has no restore — undo can't reach past this
             saved = self._save_panel_paths()
+            gone = {p.name for p in self.state.marks}
             deleted = self.state.execute_delete()
             self._rebuild_after_delete(saved)
+            self._save_session(dropped=gone)
             self._flash(f"Deleted {deleted} image(s).", 5000)
 
     def _ask(self, title: str, text: str, detail: str = "") -> bool:
@@ -2144,6 +2192,9 @@ class MainWindow(QMainWindow):
         return box.clickedButton() is yes
 
     def _confirm_quit(self) -> None:
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
         marked = self.state.delete_count()
         detail = f"{marked} image(s) still marked for deletion." if marked else ""
         if self._ask("Quit", "Quit photocull?", detail):
@@ -2192,6 +2243,20 @@ class MainWindow(QMainWindow):
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         slot = self.active_panel
 
+        # Ctrl chords are global: they must not be swallowed by an overlay or the
+        # browser, and must never be read as a bare letter by the picker.
+        if ctrl and key == Qt.Key.Key_D:
+            self._confirm_delete()
+            return
+
+        if ctrl and key == Qt.Key.Key_U:
+            self._undo()
+            return
+
+        if ctrl and key == Qt.Key.Key_R:
+            self._redo()
+            return
+
         if self._help_overlay.isVisible():
             self._help_overlay.keyPressEvent(event)
             return
@@ -2221,19 +2286,6 @@ class MainWindow(QMainWindow):
             else:
                 self._flash("chord cancelled", 1500)
                 self.keyPressEvent(event)
-            return
-
-        # Ctrl+D works everywhere
-        if ctrl and key == Qt.Key.Key_D:
-            self._confirm_delete()
-            return
-
-        if ctrl and key == Qt.Key.Key_U:
-            self._undo()
-            return
-
-        if ctrl and key == Qt.Key.Key_R:
-            self._redo()
             return
 
         if key == Qt.Key.Key_T and not ctrl and not shift:
@@ -2501,6 +2553,11 @@ class MainWindow(QMainWindow):
     # ── close ─────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:
+        if self._ops_busy:
+            # Tearing down the interpreter under a running worker aborts the process.
+            QThreadPool.globalInstance().waitForDone(30000)
+            history_pool().waitForDone(30000)
+            self._ops_busy = False
         self._save_session()
         count = self.state.delete_count()
         if not count:

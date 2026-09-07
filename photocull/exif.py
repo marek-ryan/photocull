@@ -58,8 +58,9 @@ def _read(path: Path) -> tuple[bool, int | None]:
 
 def load_dir(directory: Path, paths: list[Path]) -> None:
     """Fill the cache for `directory`. Cheap to call repeatedly."""
-    if directory in _LOADED:
-        return
+    cached = _LOADED.get(directory)
+    if cached is not None and all(p.name in cached for p in paths):
+        return   # a file added since the first scan must not be left undated
     stored: dict[str, list] = {}
     try:
         data = json.loads(_cache_file(directory).read_text())

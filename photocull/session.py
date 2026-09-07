@@ -70,6 +70,15 @@ def signature(state) -> frozenset:
     )
 
 
+def record_for(path: Path, mark, selection) -> list | None:
+    """The stored form of one file's flags, or None when it carries nothing."""
+    stat = _stat(path)
+    if stat is None:
+        return None
+    flags = ("x" if mark is Mark.DELETE else "") + _FLAG.get(selection, "")
+    return [flags, stat[0], stat[1]] if flags else None
+
+
 def restore(state) -> tuple[int, int, dict]:
     """Apply saved marks to `state`. Returns (n_marks, n_selections, carried),
     where carried holds records that did not match anything listed now."""
@@ -97,10 +106,14 @@ def restore(state) -> tuple[int, int, dict]:
     return n_marks, n_sels, carried
 
 
-def save(state, carried: dict | None = None) -> None:
-    if not state.images:
+def save(state, carried: dict | None = None, dropped: set | None = None) -> None:
+    """`dropped` names files that genuinely left (trashed, moved) — they are
+    removed from the record even when the directory is now empty."""
+    if not state.images and not dropped:
         return   # an empty listing is never evidence that marks were removed
     files = dict(carried or {})
+    for name in (dropped or ()):
+        files.pop(name, None)
     for path in set(state.marks) | set(state.selections):
         stat = _stat(path)
         if stat is None:

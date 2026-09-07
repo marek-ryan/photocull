@@ -425,6 +425,13 @@ class FileBrowserWidget(QWidget):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
 
+        # A z chord armed in the main window owns the next key — otherwise zm
+        # would be eaten here as "set mark" and leave the browser waiting.
+        win = self.window()
+        if getattr(win, "_chord_prefix", None) and not self._filtering and not self._naming:
+            win.keyPressEvent(event)
+            return
+
         # Resolve two-key sequences before anything else
         if self._pending_key is not None:
             self._resolve_pending(key, event.text())
@@ -1136,6 +1143,13 @@ class ThreePaneBrowser(QWidget):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
+
+        # A z chord armed in the main window owns the next key — otherwise zm
+        # would be eaten here as "set mark" and leave the browser waiting.
+        win = self.window()
+        if getattr(win, "_chord_prefix", None) and not self._filtering and not self._naming:
+            win.keyPressEvent(event)
+            return
 
         # Resolve two-key sequences before anything else
         if self._pending_key is not None:
