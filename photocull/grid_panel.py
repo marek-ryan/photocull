@@ -167,6 +167,9 @@ class GridPanel(QWidget):
 
             path = self.state.images[idx]
             thumb = self.loader.get_thumbnail(path)
+            if thumb is None:
+                # Evicted or never decoded — ask again; _on_thumb_ready repaints.
+                self.loader.request_thumbnail(path)
 
             if thumb and not thumb.isNull():
                 scaled = thumb.scaled(

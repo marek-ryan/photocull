@@ -205,7 +205,8 @@ class AppState:
             try:
                 send2trash(str(path))
             except Exception:
-                failed.append(path)
+                if path.exists():
+                    failed.append(path)   # gone already is not a failure
         ok = to_delete - set(failed)
         self.remove_images(ok)
         self.marks = {p: Mark.DELETE for p in failed}

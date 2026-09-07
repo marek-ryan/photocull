@@ -153,15 +153,17 @@ class ThumbBar(QScrollArea):
         loader.thumbnail_ready.connect(self._on_thumb_ready)
         self._build_cells()
 
-    def _build_cells(self):
+    def _build_cells(self, keep: dict | None = None):
         for idx, path in enumerate(self.state.images):
             cell = _ThumbCell(idx, path, self.state)
             cell.clicked.connect(self.image_selected.emit)
             self._layout.addWidget(cell)
             self._cells.append(cell)
-            cached = self.loader.get_thumbnail(path)
+            # A rebuild keeps the pixmaps the old cells held, so a delete or a
+            # re-sort does not re-decode a whole folder the cache has evicted.
+            cached = (keep or {}).get(path) or self.loader.get_thumbnail(path)
             if cached is not None:
-                cell.set_pixmap(cached)  # already in cache — apply immediately
+                cell.set_pixmap(cached)
             else:
                 self.loader.request_thumbnail(path)  # will arrive via signal
 
@@ -176,11 +178,12 @@ class ThumbBar(QScrollArea):
         self._container.setFixedWidth(max(total_w, 1))
 
     def rebuild(self) -> None:
+        keep = {cell.path: cell._pixmap for cell in self._cells if cell._pixmap}
         for cell in self._cells:
             self._layout.removeWidget(cell)
             cell.deleteLater()
         self._cells.clear()
-        self._build_cells()
+        self._build_cells(keep)
 
     def _on_thumb_ready(self, path: Path, pixmap: QPixmap) -> None:
         for cell in self._cells:

@@ -1,5 +1,6 @@
 import hashlib
 import os
+from collections import OrderedDict
 import tempfile
 from pathlib import Path
 
@@ -105,9 +106,8 @@ class ImageLoader(QObject):
         super().__init__(parent)
         # path -> (pixmap, stamp). The stamp is what stops a same-named file
         # written over the old one from being culled as the image it replaced.
-        self._thumb_cache: dict[Path, tuple] = {}
+        self._thumb_cache: OrderedDict = OrderedDict()
         self._full_cache:  dict[Path, tuple] = {}
-        self._thumb_lru:   list[Path]         = []
         self._full_lru:    list[Path]         = []
         self._pending_thumbs: set[Path] = set()
         self._pending_full:   set[Path] = set()
@@ -130,7 +130,7 @@ class ImageLoader(QObject):
     def get_thumbnail(self, path: Path) -> QPixmap | None:
         if not self._fresh(self._thumb_cache, path):
             return None
-        self._thumb_lru.append(self._thumb_lru.pop(self._thumb_lru.index(path)))
+        self._thumb_cache.move_to_end(path)
         return self._thumb_cache[path][0]
 
     def request_thumbnail(self, path: Path) -> None:
@@ -143,11 +143,9 @@ class ImageLoader(QObject):
         self._pending_thumbs.discard(path)
         pixmap = QPixmap.fromImage(qimage)
         self._thumb_cache[path] = (pixmap, _stamp(path))
-        if path in self._thumb_lru:
-            self._thumb_lru.remove(path)
-        self._thumb_lru.append(path)
-        while len(self._thumb_lru) > THUMB_CACHE_MAX:
-            self._thumb_cache.pop(self._thumb_lru.pop(0), None)
+        self._thumb_cache.move_to_end(path)
+        while len(self._thumb_cache) > THUMB_CACHE_MAX:
+            self._thumb_cache.popitem(last=False)
         self.thumbnail_ready.emit(path, pixmap)
 
     # ── full images ───────────────────────────────────────────────────────────
@@ -196,9 +194,8 @@ class ImageLoader(QObject):
         self._full_cache.pop(path, None)
         self._pending_thumbs.discard(path)
         self._pending_full.discard(path)
-        for lru in (self._thumb_lru, self._full_lru):
-            if path in lru:
-                lru.remove(path)
+        if path in self._full_lru:
+            self._full_lru.remove(path)
         try:
             _disk_key(path).unlink(missing_ok=True)
         except OSError:
