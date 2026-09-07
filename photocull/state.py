@@ -205,8 +205,10 @@ class AppState:
             try:
                 send2trash(str(path))
             except Exception:
-                if path.exists():
-                    failed.append(path)   # gone already is not a failure
+                # A file already gone is not a failure; a whole directory that
+                # disappeared (card pulled, unmounted) very much is.
+                if path.exists() or not path.parent.is_dir():
+                    failed.append(path)
         ok = to_delete - set(failed)
         self.remove_images(ok)
         self.marks = {p: Mark.DELETE for p in failed}

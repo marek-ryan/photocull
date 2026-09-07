@@ -4,7 +4,7 @@ from PyQt6.QtCore import Qt, QSize, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QScrollArea, QWidget
 
-from .loader import ImageLoader
+from .loader import ImageLoader, _stamp
 from .state import AppState, Mark
 from . import theme
 
@@ -161,7 +161,9 @@ class ThumbBar(QScrollArea):
             self._cells.append(cell)
             # A rebuild keeps the pixmaps the old cells held, so a delete or a
             # re-sort does not re-decode a whole folder the cache has evicted.
-            cached = (keep or {}).get(path) or self.loader.get_thumbnail(path)
+            carried = (keep or {}).get(path)
+            cached = (carried[0] if carried and carried[1] == _stamp(path)
+                      else self.loader.get_thumbnail(path))
             if cached is not None:
                 cell.set_pixmap(cached)
             else:
@@ -178,7 +180,8 @@ class ThumbBar(QScrollArea):
         self._container.setFixedWidth(max(total_w, 1))
 
     def rebuild(self) -> None:
-        keep = {cell.path: cell._pixmap for cell in self._cells if cell._pixmap}
+        keep = {cell.path: (cell._pixmap, _stamp(cell.path))
+                for cell in self._cells if cell._pixmap}
         for cell in self._cells:
             self._layout.removeWidget(cell)
             cell.deleteLater()

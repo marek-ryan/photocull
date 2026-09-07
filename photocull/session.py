@@ -117,11 +117,11 @@ def _fingerprint() -> tuple:
 
 
 def save(state, carried: dict | None = None, dropped: set | None = None,
-         seen: tuple | None = None) -> None:
+         seen: tuple | None = None) -> bool:
     """`dropped` names files that genuinely left (trashed, moved) — they are
     removed from the record even when the directory is now empty."""
     if not state.images and not dropped:
-        return   # an empty listing is never evidence that marks were removed
+        return False   # an empty listing is never evidence that marks were removed
     files = dict(carried or {})
     for name in (dropped or ()):
         files.pop(name, None)
@@ -140,18 +140,20 @@ def save(state, carried: dict | None = None, dropped: set | None = None,
 
     dirs = _load()
     key = _key(state.directory)
-    if seen is not None and seen != _fingerprint():
-        # Another window wrote since we last read: keep its records for files we
-        # know nothing about rather than replacing the whole directory entry.
+    conflict = seen is not None and seen != _fingerprint()
+    if conflict:
+        # Another window wrote since we last read. Keep every record it made
+        # except for the files this window actually changed, so two windows on
+        # one folder merge instead of the last writer winning.
         existing = dirs.get(key, {}).get("files", {})
-        live = {p.name for p in state.images}
-        files = {**{n: r for n, r in existing.items()
-                    if n not in live and n not in (dropped or ())}, **files}
+        mine = set(files) | set(dropped or ())
+        files = {**{n: r for n, r in existing.items() if n not in mine}, **files}
     if files:
         dirs[key] = {"saved": int(time.time()), "files": files}
     else:
         dirs.pop(key, None)
     _save(dirs)
+    return conflict
 
 
 def forget(directory: Path) -> None:

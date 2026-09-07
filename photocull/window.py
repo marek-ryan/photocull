@@ -1100,6 +1100,8 @@ class MainWindow(QMainWindow):
     def load_path(self, path: Path) -> None:
         """Open a file or directory, switching context in the running instance."""
         self._close_browser()   # else keys keep going to a detached browser
+        if self._pending_op or self._sidebar_pick_mode:
+            self._cancel_pick_mode()
         if QApplication.activeModalWidget() is not None:
             # A confirm is open; swapping state now would run it against the
             # wrong folder. Queue and drain once the dialog closes.
@@ -1549,7 +1551,10 @@ class MainWindow(QMainWindow):
                 send2trash(str(path))
                 deleted += 1
             except Exception:
-                failed.append(path)
+                if path.exists() or not path.parent.is_dir():
+                    failed.append(path)
+                else:
+                    deleted += 1   # already gone — not a ghost to keep listed
         if deleted:
             self._history.clear()   # send2trash has no restore — undo stops here
         saved = self._save_panel_paths()
@@ -1654,8 +1659,10 @@ class MainWindow(QMainWindow):
         sig = session.signature(self.state)
         if sig == self._session_sig and not dropped:
             return
-        session.save(self.state, self._session_carried, dropped, self._session_seen)
+        merged = session.save(self.state, self._session_carried, dropped, self._session_seen)
         self._session_seen = session._fingerprint()
+        if merged:
+            self._flash("Another window also changed this folder's marks — merged.", 4000)
         for name in (dropped or ()):
             self._session_carried.pop(name, None)
         self._session_sig = sig
@@ -1895,6 +1902,8 @@ class MainWindow(QMainWindow):
 
     def _on_grid_selection_changed(self, slot: int, idx: int) -> None:
         """Live-update the preview panel when navigating the grid in preview mode."""
+        self._update_info_overlay(slot)
+        self._update_status()
         if not self._preview_mode or slot != 0:
             return
         preview_slot = 1
@@ -1910,7 +1919,7 @@ class MainWindow(QMainWindow):
         self.thumb_bar.scroll_to(idx)
         self._sync_thumb_selection()
         self._update_status()
-        self._update_info_overlay(preview_slot)
+        self._update_info_overlay(0)   # the visible overlay belongs to the grid slot
 
     # ── status ────────────────────────────────────────────────────────────────
 
@@ -1918,10 +1927,10 @@ class MainWindow(QMainWindow):
         overlay = self._info_overlays[slot]
         if not overlay.isVisible():
             return
-        idx = self.panel_imgs[slot]
-        if idx is None or idx >= len(self.state.images):
+        path = self._current_path(slot)
+        if path is None:
             return
-        overlay.show_for(self.state.images[idx])
+        overlay.show_for(path)
 
     def _show_image_info(self) -> None:
         slot = self.active_panel
@@ -1954,16 +1963,19 @@ class MainWindow(QMainWindow):
                 return
             self._flash_until = None
         n = len(self.state.images)
-        active_idx = self.panel_imgs[self.active_panel]
+        if self._slot_mode[self.active_panel] == "grid":
+            active_idx = self._grid_panels[self.active_panel].selection if n else None
+        else:
+            active_idx = self.panel_imgs[self.active_panel]
         pos = f"{active_idx + 1}/{n}" if active_idx is not None else f"—/{n}"
         d = self.state.delete_count()
         slot_mode = self._slot_mode[self.active_panel]
         parts = [str(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
         if self._preview_mode:
             if self._preview_fullscreen:
-                parts.append("PREVIEW FULLSCREEN  hjkl navigate · d delete · f split · p exit")
+                parts.append("PREVIEW FULLSCREEN  hjkl navigate · x mark · d trash selection · f split · p exit")
             else:
-                parts.append("PREVIEW  hjkl navigate · d delete · f fullscreen · p exit")
+                parts.append("PREVIEW  hjkl navigate · x mark · d trash selection · f fullscreen · p exit")
         elif slot_mode == "grid":
             parts.append("GRID")
         active_sels = self.state.active_selections()
@@ -2333,6 +2345,16 @@ class MainWindow(QMainWindow):
                 self._pending_op = None  # dismissed without picking
             return
 
+        if key == Qt.Key.Key_H and ctrl and not shift:
+            self._toggle_hidden()
+            return
+
+        if key == Qt.Key.Key_Z and not ctrl and not shift and not self._browser_active:
+            self._chord_prefix = "z"
+            self._chord_timer.start()
+            self._flash("z-", 1000)
+            return
+
         if self._browser_active:
             self._embedded_browser.keyPressEvent(event)
             return
@@ -2356,10 +2378,6 @@ class MainWindow(QMainWindow):
 
         if key == Qt.Key.Key_T and not ctrl and not shift:
             self._cycle_theme()
-            return
-
-        if key == Qt.Key.Key_H and ctrl and not shift:
-            self._toggle_hidden()
             return
 
         if key == Qt.Key.Key_Z and not ctrl and not shift:

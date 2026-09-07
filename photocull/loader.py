@@ -46,7 +46,8 @@ def _pil_to_qimage(img: Image.Image) -> QImage:
 
 
 class _Signals(QObject):
-    done = pyqtSignal(object, object)  # Path, QImage
+    done = pyqtSignal(object, object)   # Path, QImage
+    failed = pyqtSignal(object, object) # Path, stamp at failure
 
 
 class _ThumbWorker(QRunnable):
@@ -57,6 +58,7 @@ class _ThumbWorker(QRunnable):
 
     def run(self):
         try:
+            _DISK_CACHE.mkdir(parents=True, exist_ok=True)
             cached = _disk_key(self.path)
             img = None
             if cached.exists():
@@ -77,7 +79,7 @@ class _ThumbWorker(QRunnable):
                 os.replace(tmp, cached)
             self.signals.done.emit(self.path, _pil_to_qimage(img))
         except Exception:
-            pass
+            self.signals.failed.emit(self.path, _stamp(self.path))
 
 
 class _FullWorker(QRunnable):
@@ -95,7 +97,7 @@ class _FullWorker(QRunnable):
                 img.thumbnail(FULL_MAX_SIZE, Image.Resampling.LANCZOS)
             self.signals.done.emit(self.path, _pil_to_qimage(img))
         except Exception:
-            pass
+            self.signals.failed.emit(self.path, _stamp(self.path))
 
 
 class ImageLoader(QObject):
@@ -112,11 +114,18 @@ class ImageLoader(QObject):
         self._pending_thumbs: set[Path] = set()
         self._pending_full:   set[Path] = set()
 
+        # A file half-written when we first read it must be retried once it
+        # settles, so failures are remembered by stamp, not by path.
+        self._thumb_failed: dict[Path, tuple] = {}
+        self._full_failed:  dict[Path, tuple] = {}
+
         self._thumb_signals = _Signals()
         self._thumb_signals.done.connect(self._on_thumb)
+        self._thumb_signals.failed.connect(self._on_thumb_failed)
 
         self._full_signals = _Signals()
         self._full_signals.done.connect(self._on_full)
+        self._full_signals.failed.connect(self._on_full_failed)
 
         # Separate pools so full-image loads never block thumbnail workers
         self._thumb_pool = QThreadPool()
@@ -136,11 +145,22 @@ class ImageLoader(QObject):
     def request_thumbnail(self, path: Path) -> None:
         if self._fresh(self._thumb_cache, path) or path in self._pending_thumbs:
             return
+        if self._thumb_failed.get(path) == _stamp(path):
+            return   # same bytes failed already; a rewrite changes the stamp
         self._pending_thumbs.add(path)
         self._thumb_pool.start(_ThumbWorker(path, self._thumb_signals))
 
+    def _on_thumb_failed(self, path: Path, stamp) -> None:
+        self._pending_thumbs.discard(path)
+        self._thumb_failed[path] = stamp
+
+    def _on_full_failed(self, path: Path, stamp) -> None:
+        self._pending_full.discard(path)
+        self._full_failed[path] = stamp
+
     def _on_thumb(self, path: Path, qimage: QImage) -> None:
         self._pending_thumbs.discard(path)
+        self._thumb_failed.pop(path, None)
         pixmap = QPixmap.fromImage(qimage)
         self._thumb_cache[path] = (pixmap, _stamp(path))
         self._thumb_cache.move_to_end(path)
@@ -158,11 +178,14 @@ class ImageLoader(QObject):
     def request_full(self, path: Path) -> None:
         if self._fresh(self._full_cache, path) or path in self._pending_full:
             return
+        if self._full_failed.get(path) == _stamp(path):
+            return
         self._pending_full.add(path)
         self._full_pool.start(_FullWorker(path, self._full_signals))
 
     def _on_full(self, path: Path, qimage: QImage) -> None:
         self._pending_full.discard(path)
+        self._full_failed.pop(path, None)
         pixmap = QPixmap.fromImage(qimage)
 
         if path in self._full_lru:
@@ -194,6 +217,8 @@ class ImageLoader(QObject):
         self._full_cache.pop(path, None)
         self._pending_thumbs.discard(path)
         self._pending_full.discard(path)
+        self._thumb_failed.pop(path, None)
+        self._full_failed.pop(path, None)
         if path in self._full_lru:
             self._full_lru.remove(path)
         try:
