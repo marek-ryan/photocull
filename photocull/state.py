@@ -90,8 +90,12 @@ class AppState:
 
     @classmethod
     def from_directory(cls, path: Path) -> "AppState":
+        try:
+            entries = list(path.iterdir())
+        except OSError:
+            entries = []   # unreadable or vanished — an empty list, never a crash
         images = [
-            p for p in path.iterdir()
+            p for p in entries
             if p.is_file()
             and p.suffix.lower() in SUPPORTED_EXTS
             and (settings.show_hidden or not settings.is_hidden(p))
@@ -191,15 +195,18 @@ class AppState:
             self.full_images = None
         self.focus_mark = None
 
-    def execute_delete(self) -> int:
+    def execute_delete(self) -> tuple[int, list]:
+        """Returns (trashed, failed). Files that could not be trashed keep both
+        their mark and their place in the list — a read-only card or a mount
+        with no trash must not look like a successful cull."""
         to_delete = {p for p, m in self.marks.items() if m == Mark.DELETE}
-        deleted = 0
+        failed = []
         for path in to_delete:
             try:
                 send2trash(str(path))
-                deleted += 1
             except Exception:
-                pass
-        self.remove_images(to_delete)
-        self.marks = {}
-        return deleted
+                failed.append(path)
+        ok = to_delete - set(failed)
+        self.remove_images(ok)
+        self.marks = {p: Mark.DELETE for p in failed}
+        return len(ok), failed

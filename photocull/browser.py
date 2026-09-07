@@ -324,10 +324,10 @@ class FileBrowserWidget(QWidget):
                         and f.suffix.lower() in SUPPORTED_EXTS
                         and (settings.show_hidden or not settings.is_hidden(f))
                     )
-                except PermissionError:
+                except OSError:
                     cnt = 0
                 entries.append((d, cnt))
-        except PermissionError:
+        except OSError:
             pass
         self._entries = entries
         self._apply_filter()
@@ -950,10 +950,10 @@ class ThreePaneBrowser(QWidget):
                         and f.suffix.lower() in SUPPORTED_EXTS
                         and (settings.show_hidden or not settings.is_hidden(f))
                     )
-                except PermissionError:
+                except OSError:
                     cnt = 0
                 entries.append((d, cnt))
-        except PermissionError:
+        except OSError:
             pass
         self._entries = entries
         self._apply_filter()
@@ -1066,7 +1066,7 @@ class ThreePaneBrowser(QWidget):
                  if p.is_dir() and (settings.show_hidden or not settings.is_hidden(p))),
                 key=lambda p: p.name.lower(),
             )
-        except PermissionError:
+        except OSError:
             self._left_vbox.addStretch()
             return
 
@@ -1114,7 +1114,7 @@ class ThreePaneBrowser(QWidget):
                  if p.is_dir() and (settings.show_hidden or not settings.is_hidden(p))),
                 key=lambda p: p.name.lower(),
             )
-        except PermissionError:
+        except OSError:
             subdirs = []
 
         for d in subdirs[:30]:
@@ -1125,7 +1125,7 @@ class ThreePaneBrowser(QWidget):
                     and f.suffix.lower() in SUPPORTED_EXTS
                     and (settings.show_hidden or not settings.is_hidden(f))
                 )
-            except PermissionError:
+            except OSError:
                 sub_cnt = 0
             row = self._make_dir_row(d.name, sub_cnt, self._BG)
             self._right_vbox.addWidget(row)

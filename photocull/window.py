@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTime, QTimer, pyqtSignal
@@ -780,6 +781,8 @@ class MainWindow(QMainWindow):
         self._history = History()
         self._ops_busy = False
         self._session_carried: dict = {}
+        self._ipc_pending: Path | None = None
+        self._session_seen: tuple = (0, 0)
         self._session_sig = None
         self._session_timer = QTimer(self)
         self._session_timer.setSingleShot(True)
@@ -832,8 +835,19 @@ class MainWindow(QMainWindow):
         self._chord_prefix = None
 
     def _toggle_hidden(self) -> None:
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
+        # Flush pending marks before the rebuild re-reads them off disk,
+        # otherwise a stale record overwrites what the user just did.
+        self._session_timer.stop()
+        self._save_session()
         new_val = settings.toggle_show_hidden()
         label = "shown" if new_val else "hidden"
+
+        if not os.access(self.state.directory, os.R_OK | os.X_OK):
+            self._flash(f"Cannot read {self.state.directory}", 4000)
+            return
 
         # Re-scan preserving marks, selections and focus for files that still exist.
         old_marks = dict(self.state.marks)
@@ -876,14 +890,15 @@ class MainWindow(QMainWindow):
 
         self.thumb_bar.rebuild()
         self._refresh_all()
-        self._restore_session()
+        restored = self._restore_session()
         self._update_status()
 
         # Refresh browser overlay if open.
         if self._browser_active:
             self._embedded_browser.set_directory(self._embedded_browser._current)
 
-        self._flash(f"Hidden files: {label}", 2000)
+        if not restored:
+            self._flash(f"Hidden files: {label}", 2000)
 
     def _apply_theme(self) -> None:
         self._dark_style()
@@ -1083,6 +1098,12 @@ class MainWindow(QMainWindow):
 
     def load_path(self, path: Path) -> None:
         """Open a file or directory, switching context in the running instance."""
+        if QApplication.activeModalWidget() is not None:
+            # A confirm is open; swapping state now would run it against the
+            # wrong folder. Queue and drain once the dialog closes.
+            self._ipc_pending = path
+            return
+        self._session_timer.stop()
         self._save_session()
         if path.is_file():
             directory = path.parent
@@ -1106,6 +1127,11 @@ class MainWindow(QMainWindow):
                 self._update_status()
                 self._raise()
                 return
+
+        if not os.access(directory, os.R_OK | os.X_OK):
+            self._flash(f"Cannot read {directory}", 4000)
+            self._raise()
+            return
 
         # Different directory — full reload
         self._exit_all_modes()
@@ -1473,6 +1499,13 @@ class MainWindow(QMainWindow):
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
+        try:
+            same = dest.resolve() == self.state.directory.resolve()
+        except OSError:
+            same = False
+        if same:
+            self._flash("Destination is the folder you are already in.", 3000)
+            return
         self._op_dest = dest
         paths = sorted(self.state.get_selection(mark), key=lambda p: p.name)
         n = len(paths)
@@ -1517,6 +1550,9 @@ class MainWindow(QMainWindow):
             except Exception:
                 failed.append(path)
         saved = self._save_panel_paths()
+        for path in paths:
+            if path not in failed:
+                self.loader.invalidate(path)
         gone = {p.name for p in paths if p not in failed}
         self.state.remove_images(set(paths) - set(failed))
         self._save_session(dropped=gone)
@@ -1535,7 +1571,7 @@ class MainWindow(QMainWindow):
                          paths: list | None = None, clash: set | None = None,
                          st=None) -> None:
         self._ops_busy = False
-        if st is not None and st is not self.state:
+        if st is not None and st.directory != self.state.directory:
             # The user switched directories mid-op; touching the new state here
             # would clear its selections and persist the wipe.
             self._flash(f"Finished {op} of {n_done} image(s) in the previous folder.", 5000)
@@ -1559,7 +1595,12 @@ class MainWindow(QMainWindow):
             self.thumb_bar.rebuild()
             self._refresh_all()
             self._exit_focus_if_empty()
-        self.state.clear_selection(mark)
+        for path in (paths or self.state.get_selection(mark)):
+            if path not in failed and self.state.selections.get(path) is mark:
+                self.state.selections.pop(path, None)
+        for path in moved:
+            self.loader.invalidate(path)
+            self.loader.invalidate(self._op_dest / path.name)
         self._refresh_file_selection()
         verb = "Moved" if op == "move" else "Copied"
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
@@ -1571,16 +1612,16 @@ class MainWindow(QMainWindow):
 
     # ── session persistence ───────────────────────────────────────────────────
 
-    def _restore_session(self) -> None:
+    def _restore_session(self) -> bool:
         if not settings.persist_marks:
-            self._session_carried = {}
             self._session_sig = session.signature(self.state)
-            return
+            return False
+        self._session_seen = session._fingerprint()
         marks, sels, carried = session.restore(self.state)
-        self._session_carried = carried
+        self._session_carried = {**self._session_carried, **carried}
         self._session_sig = session.signature(self.state)
         if not (marks or sels):
-            return
+            return False
         self._refresh_file_selection()
         self._refresh_all()
         self._update_status()
@@ -1590,6 +1631,7 @@ class MainWindow(QMainWindow):
         if sels:
             bits.append(f"{sels} selected")
         self._flash("Restored " + " and ".join(bits) + " from last time", 5000)
+        return True
 
     def _touch_session(self) -> None:
         if settings.persist_marks:
@@ -1601,7 +1643,8 @@ class MainWindow(QMainWindow):
         sig = session.signature(self.state)
         if sig == self._session_sig and not dropped:
             return
-        session.save(self.state, self._session_carried, dropped)
+        session.save(self.state, self._session_carried, dropped, self._session_seen)
+        self._session_seen = session._fingerprint()
         for name in (dropped or ()):
             self._session_carried.pop(name, None)
         self._session_sig = sig
@@ -1706,7 +1749,7 @@ class MainWindow(QMainWindow):
 
     def _on_history_done(self, rec, forward: bool, ok: list, failed: list, st=None) -> None:
         self._ops_busy = False
-        if st is not None and st is not self.state:
+        if st is not None and st.directory != self.state.directory:
             self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
             return
         for it in ok:
@@ -2168,11 +2211,15 @@ class MainWindow(QMainWindow):
         if self._ask("Confirm deletion", f"Move {count} image(s) to trash?"):
             self._history.clear()   # send2trash has no restore — undo can't reach past this
             saved = self._save_panel_paths()
-            gone = {p.name for p in self.state.marks}
-            deleted = self.state.execute_delete()
+            marked = set(self.state.marks)
+            deleted, failed = self.state.execute_delete()
+            gone = {p.name for p in marked if p not in failed}
             self._rebuild_after_delete(saved)
             self._save_session(dropped=gone)
-            self._flash(f"Deleted {deleted} image(s).", 5000)
+            msg = f"Deleted {deleted} image(s)."
+            if failed:
+                msg += f" {len(failed)} could not be trashed — still marked."
+            self._flash(msg, 6000)
 
     def _ask(self, title: str, text: str, detail: str = "") -> bool:
         """Yes/no confirm answered with y or n. Defaults to no, so a stray
@@ -2189,7 +2236,12 @@ class MainWindow(QMainWindow):
         box.setDefaultButton(no)
         box.setEscapeButton(no)
         box.exec()
-        return box.clickedButton() is yes
+        answer = box.clickedButton() is yes
+        if self._ipc_pending is not None:
+            pending, self._ipc_pending = self._ipc_pending, None
+            QTimer.singleShot(0, lambda: self.load_path(pending))
+            return False   # the folder is changing under this answer — drop it
+        return answer
 
     def _confirm_quit(self) -> None:
         if self._ops_busy:
@@ -2563,18 +2615,29 @@ class MainWindow(QMainWindow):
         if not count:
             event.accept()
             return
-        reply = QMessageBox.question(
-            self,
-            "Quit",
-            f"{count} image(s) marked for deletion.\n\nMove them to trash before quitting?",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No
-            | QMessageBox.StandardButton.Cancel,
-        )
-        if reply == QMessageBox.StandardButton.Cancel:
+        box = QMessageBox(self)
+        box.setWindowTitle("Quit")
+        box.setText(f"{count} image(s) marked for deletion.")
+        box.setInformativeText("Move them to trash before quitting?")
+        yes = box.addButton(QMessageBox.StandardButton.Yes)
+        no = box.addButton(QMessageBox.StandardButton.No)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        yes.setShortcut("y")
+        no.setShortcut("n")
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is cancel:
             event.ignore()
-        elif reply == QMessageBox.StandardButton.Yes:
-            self.state.execute_delete()
-            event.accept()
-        else:
-            event.accept()
+            return
+        if clicked is yes:
+            marked = set(self.state.marks)
+            trashed, failed = self.state.execute_delete()
+            self._save_session(dropped={p.name for p in marked if p not in failed})
+            if failed:
+                # Do not quit silently on files that are still sitting there.
+                self._flash(f"{len(failed)} could not be trashed — still marked.", 6000)
+                event.ignore()
+                return
+        event.accept()

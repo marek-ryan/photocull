@@ -39,8 +39,19 @@ class IPCServer(QObject):
         self._buffers: dict[int, bytes] = {}
 
     def start(self) -> None:
-        # Remove stale socket from a previous crash
-        SOCKET_PATH.unlink(missing_ok=True)
+        # Only a socket nobody answers is stale — otherwise this would steal the
+        # running instance's handoffs and unlink it on quit.
+        if SOCKET_PATH.exists():
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            probe.settimeout(0.2)
+            try:
+                probe.connect(str(SOCKET_PATH))
+            except OSError:
+                SOCKET_PATH.unlink(missing_ok=True)
+            else:
+                return   # another instance owns it; run without IPC
+            finally:
+                probe.close()
 
         self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._server.setblocking(False)
@@ -66,7 +77,7 @@ class IPCServer(QObject):
                 pass
         if self._server:
             self._server.close()
-        SOCKET_PATH.unlink(missing_ok=True)
+            SOCKET_PATH.unlink(missing_ok=True)   # only the owner removes it
 
     def _accept(self) -> None:
         try:

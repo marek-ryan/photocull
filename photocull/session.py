@@ -85,7 +85,9 @@ def restore(state) -> tuple[int, int, dict]:
     files = _load().get(_key(state.directory), {}).get("files", {})
     if not files:
         return 0, 0, {}
-    by_name = {p.name: p for p in state.images}
+
+    # full_images while focused — otherwise every unfocused file looks missing
+    by_name = {p.name: p for p in (state.full_images or state.images)}
     n_marks = n_sels = 0
     carried = {}
     for name, rec in files.items():
@@ -106,7 +108,16 @@ def restore(state) -> tuple[int, int, dict]:
     return n_marks, n_sels, carried
 
 
-def save(state, carried: dict | None = None, dropped: set | None = None) -> None:
+def _fingerprint() -> tuple:
+    try:
+        st = _FILE.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
+
+
+def save(state, carried: dict | None = None, dropped: set | None = None,
+         seen: tuple | None = None) -> None:
     """`dropped` names files that genuinely left (trashed, moved) — they are
     removed from the record even when the directory is now empty."""
     if not state.images and not dropped:
@@ -129,6 +140,13 @@ def save(state, carried: dict | None = None, dropped: set | None = None) -> None
 
     dirs = _load()
     key = _key(state.directory)
+    if seen is not None and seen != _fingerprint():
+        # Another window wrote since we last read: keep its records for files we
+        # know nothing about rather than replacing the whole directory entry.
+        existing = dirs.get(key, {}).get("files", {})
+        live = {p.name for p in state.images}
+        files = {**{n: r for n, r in existing.items()
+                    if n not in live and n not in (dropped or ())}, **files}
     if files:
         dirs[key] = {"saved": int(time.time()), "files": files}
     else:

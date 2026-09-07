@@ -1,4 +1,6 @@
 import hashlib
+import os
+import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -12,12 +14,21 @@ except ImportError:
     pass
 
 THUMB_SIZE     = (220, 165)
+THUMB_CACHE_MAX = 600           # ~80 MB of decoded thumbs; folders can be huge
 FULL_MAX_SIZE  = (2560, 2560)   # sufficient for culling + zoom; avoids 12MP in RAM
 FULL_CACHE_MAX = 12
 
 # Persistent thumbnail cache — keyed by path+mtime, auto-invalidates on edit
 _DISK_CACHE = Path.home() / ".cache" / "photocull" / "thumbs"
 _DISK_CACHE.mkdir(parents=True, exist_ok=True)
+
+
+def _stamp(path: Path) -> tuple:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ()
 
 
 def _disk_key(path: Path) -> Path:
@@ -46,14 +57,23 @@ class _ThumbWorker(QRunnable):
     def run(self):
         try:
             cached = _disk_key(self.path)
+            img = None
             if cached.exists():
-                img = Image.open(cached)
-            else:
+                try:
+                    img = Image.open(cached)
+                    img.load()
+                except Exception:
+                    cached.unlink(missing_ok=True)   # truncated write, redo it
+                    img = None
+            if img is None:
                 img = Image.open(self.path)
                 img.draft("RGB", THUMB_SIZE)   # decode JPEG at reduced res (4–8× faster)
                 img = ImageOps.exif_transpose(img)
                 img.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
-                img.convert("RGB").save(cached, "JPEG", quality=82, optimize=True)
+                fd, tmp = tempfile.mkstemp(dir=str(_DISK_CACHE), suffix=".jpg")
+                os.close(fd)
+                img.convert("RGB").save(tmp, "JPEG", quality=82, optimize=True)
+                os.replace(tmp, cached)
             self.signals.done.emit(self.path, _pil_to_qimage(img))
         except Exception:
             pass
@@ -83,9 +103,12 @@ class ImageLoader(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._thumb_cache: dict[Path, QPixmap] = {}
-        self._full_cache:  dict[Path, QPixmap] = {}
-        self._full_lru:    list[Path]           = []
+        # path -> (pixmap, stamp). The stamp is what stops a same-named file
+        # written over the old one from being culled as the image it replaced.
+        self._thumb_cache: dict[Path, tuple] = {}
+        self._full_cache:  dict[Path, tuple] = {}
+        self._thumb_lru:   list[Path]         = []
+        self._full_lru:    list[Path]         = []
         self._pending_thumbs: set[Path] = set()
         self._pending_full:   set[Path] = set()
 
@@ -105,10 +128,13 @@ class ImageLoader(QObject):
     # ── thumbnails ────────────────────────────────────────────────────────────
 
     def get_thumbnail(self, path: Path) -> QPixmap | None:
-        return self._thumb_cache.get(path)
+        if not self._fresh(self._thumb_cache, path):
+            return None
+        self._thumb_lru.append(self._thumb_lru.pop(self._thumb_lru.index(path)))
+        return self._thumb_cache[path][0]
 
     def request_thumbnail(self, path: Path) -> None:
-        if path in self._thumb_cache or path in self._pending_thumbs:
+        if self._fresh(self._thumb_cache, path) or path in self._pending_thumbs:
             return
         self._pending_thumbs.add(path)
         self._thumb_pool.start(_ThumbWorker(path, self._thumb_signals))
@@ -116,16 +142,23 @@ class ImageLoader(QObject):
     def _on_thumb(self, path: Path, qimage: QImage) -> None:
         self._pending_thumbs.discard(path)
         pixmap = QPixmap.fromImage(qimage)
-        self._thumb_cache[path] = pixmap
+        self._thumb_cache[path] = (pixmap, _stamp(path))
+        if path in self._thumb_lru:
+            self._thumb_lru.remove(path)
+        self._thumb_lru.append(path)
+        while len(self._thumb_lru) > THUMB_CACHE_MAX:
+            self._thumb_cache.pop(self._thumb_lru.pop(0), None)
         self.thumbnail_ready.emit(path, pixmap)
 
     # ── full images ───────────────────────────────────────────────────────────
 
     def get_full(self, path: Path) -> QPixmap | None:
-        return self._full_cache.get(path)
+        if not self._fresh(self._full_cache, path):
+            return None
+        return self._full_cache[path][0]
 
     def request_full(self, path: Path) -> None:
-        if path in self._full_cache or path in self._pending_full:
+        if self._fresh(self._full_cache, path) or path in self._pending_full:
             return
         self._pending_full.add(path)
         self._full_pool.start(_FullWorker(path, self._full_signals))
@@ -142,7 +175,7 @@ class ImageLoader(QObject):
             evict = self._full_lru.pop(0)
             self._full_cache.pop(evict, None)
 
-        self._full_cache[path] = pixmap
+        self._full_cache[path] = (pixmap, _stamp(path))
         self.full_ready.emit(path, pixmap)
 
     def prefetch(self, paths: list[Path]) -> None:
@@ -151,6 +184,11 @@ class ImageLoader(QObject):
 
     # ── invalidation ──────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _fresh(cache: dict, path: Path) -> bool:
+        entry = cache.get(path)
+        return entry is not None and entry[1] == _stamp(path)
+
     def invalidate(self, path: Path) -> None:
         """Drop every cached copy of `path`. Call before rewriting the file so
         the stale disk thumbnail (keyed on the old mtime) is removed too."""
@@ -158,8 +196,9 @@ class ImageLoader(QObject):
         self._full_cache.pop(path, None)
         self._pending_thumbs.discard(path)
         self._pending_full.discard(path)
-        if path in self._full_lru:
-            self._full_lru.remove(path)
+        for lru in (self._thumb_lru, self._full_lru):
+            if path in lru:
+                lru.remove(path)
         try:
             _disk_key(path).unlink(missing_ok=True)
         except OSError:
