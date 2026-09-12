@@ -307,12 +307,14 @@ class HelpOverlay(_BaseOverlay):
         ]),
         ("MARK & DELETE", [
             ("x",            "toggle delete mark"),
+            ("Ctrl+X (grid)", "delete-mark whole row"),
             ("Ctrl+D",       "confirm & trash marked"),
             ("zd",           "static / dynamic marking"),
         ]),
         ("SELECT & FILE OPS", [
             ("Space",        "toggle selection A"),
             ("a",            "select all / none (A)"),
+            ("Ctrl+Space / e (grid)", "whole row into A / B"),
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
             ("v",            "focus selection (2-up)"),
@@ -1717,6 +1719,36 @@ class MainWindow(QMainWindow):
         if path is not None:
             self._flash(exif.day_of(path).strftime("%a %-d %b %Y"), 2000)
 
+    def _mark_row(self, slot: int, mark: Mark | None) -> None:
+        """Apply a mark to the whole grid row under the cursor, or clear it if
+        the row already carries it."""
+        gp = self._grid_panels[slot]
+        start, end = gp.row_bounds()
+        paths = self.state.images[start:end + 1]
+        if not paths:
+            return
+        if mark is None:
+            clear = all(self.state.is_delete(p) for p in paths)
+            for path in paths:
+                if clear:
+                    self.state.marks.pop(path, None)
+                else:
+                    self.state.marks[path] = Mark.DELETE
+            label = "delete mark"
+        else:
+            clear = all(self.state.selections.get(p) is mark for p in paths)
+            for path in paths:
+                if clear:
+                    self.state.selections.pop(path, None)
+                else:
+                    self.state.selections[path] = mark
+            label = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}[mark]
+        self._repaint_mark_views()
+        self.thumb_bar.refresh_marks()
+        self._refresh_file_selection()
+        verb = "Cleared" if clear else "Marked"
+        self._flash(f"{verb} {len(paths)} in row — {label}", 2000)
+
     def _toggle_persist_marks(self) -> None:
         on = settings.toggle_persist_marks()
         if on:
@@ -2409,6 +2441,13 @@ class MainWindow(QMainWindow):
 
         if self._browser_active:
             self._embedded_browser.keyPressEvent(event)
+            return
+
+        if ctrl and self._slot_mode[slot] == "grid" and key in (
+                Qt.Key.Key_X, Qt.Key.Key_E, Qt.Key.Key_Space):
+            self._mark_row(slot, {Qt.Key.Key_X: None,
+                                  Qt.Key.Key_E: Mark.SELECT_B,
+                                  Qt.Key.Key_Space: Mark.SELECT_A}[key])
             return
 
         # z chords
