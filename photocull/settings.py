@@ -6,6 +6,7 @@ show_hidden: bool = False
 dynamic_select: bool = False  # marking an image also advances to the next one
 date_source: str = "capture"  # "capture" (EXIF) or "mtime" for date sorting
 persist_marks: bool = True    # remember marks/selections per directory
+group_by_date: bool = True    # date headers in the grid
 
 
 def is_hidden(path: Path) -> bool:
@@ -13,13 +14,14 @@ def is_hidden(path: Path) -> bool:
 
 
 def load_persisted() -> None:
-    global show_hidden, dynamic_select, date_source, persist_marks
+    global show_hidden, dynamic_select, date_source, persist_marks, group_by_date
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
         dynamic_select = s.value("dynamic_select", False) in (True, "true")
         date_source = "mtime" if s.value("date_source", "capture") == "mtime" else "capture"
         persist_marks = s.value("persist_marks", True) not in (False, "false")
+        group_by_date = s.value("group_by_date", True) not in (False, "false")
     except Exception:
         pass
 
@@ -78,3 +80,17 @@ def set_persist_marks(value: bool) -> None:
 def toggle_persist_marks() -> bool:
     set_persist_marks(not persist_marks)
     return persist_marks
+
+
+def set_group_by_date(value: bool) -> None:
+    global group_by_date
+    group_by_date = value
+    try:
+        QSettings("photocull", "photocull").setValue("group_by_date", value)
+    except Exception:
+        pass
+
+
+def toggle_group_by_date() -> bool:
+    set_group_by_date(not group_by_date)
+    return group_by_date

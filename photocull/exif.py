@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import tempfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from PIL import Image
@@ -104,6 +104,21 @@ def stamp(path: Path) -> int | None:
     """Cached capture time, or None. Pure lookup — no stat, no decode."""
     entry = _LOADED.get(path.parent, {}).get(path.name)
     return entry[2] if entry else None
+
+
+def day_of(path: Path) -> date:
+    """Day the photo was taken. Falls back to the file date when there is no EXIF."""
+    s = stamp(path)
+    if s is not None:
+        y, m, d = s // 10 ** 10, (s // 10 ** 8) % 100, (s // 10 ** 6) % 100
+        try:
+            return date(y, m, d)
+        except ValueError:
+            pass
+    try:
+        return date.fromtimestamp(path.stat().st_mtime)
+    except OSError:
+        return date.min
 
 
 def forget(directory: Path) -> None:

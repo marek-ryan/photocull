@@ -6,13 +6,14 @@ from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from .loader import ImageLoader
 from .state import AppState, Mark
-from . import theme
+from . import exif, settings, theme
 
 CELL_W = 180
 CELL_H = 140      # image portion
 TEXT_H = 18       # filename row below image
 FULL_H = CELL_H + TEXT_H  # total cell height including label
 PAD = 6
+HEADER_H = 26     # date band when grouping is on
 
 _BG          = theme.bg
 _CELL_BG     = theme.bg_cell
@@ -21,6 +22,7 @@ _DEL_FG      = theme.delete_label
 _NAME_FG     = theme.fg_label
 _NAME_DEL_FG = QColor(110, 55, 55)
 _HINT_FG     = QColor(65, 65, 65)
+_HEADER_FG   = theme.fg_dim
 
 # Fixed badge colors — mark_b and mark_c are invariant across themes.
 # mark_a tracks the accent; read from theme at paint time.
@@ -45,6 +47,11 @@ class GridPanel(QWidget):
         self._scroll_row = 0
         self._active = False
         self._file_marks: dict[Path, Mark] = {}
+        # Rows are either ("h", label) or ("i", [image indices]); with grouping
+        # off it is one plain run of image rows.
+        self._rows: list[tuple] = []
+        self._pos: dict[int, tuple[int, int]] = {}   # image index -> (row, col)
+        self._sig = None
         self.setMinimumSize(100, 100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         loader.thumbnail_ready.connect(self._on_thumb_ready)
@@ -64,6 +71,10 @@ class GridPanel(QWidget):
         self._file_marks = marks
         self.update()
 
+    def invalidate_layout(self) -> None:
+        self._sig = None
+        self.update()
+
     def set_selection(self, idx: int) -> None:
         n = len(self.state.images)
         if not n:
@@ -78,23 +89,43 @@ class GridPanel(QWidget):
         if not n:
             return
         if dcol and not drow:
-            # h/l: linear move so reaching end of a row wraps to adjacent row
+            # h/l: linear move so reaching the end of a row steps to the next
             self.set_selection(max(0, min(n - 1, self._sel + dcol)))
             return
-        cols = self._n_cols()
-        row, col = divmod(self._sel, cols)
-        col = max(0, min(cols - 1, col + dcol))
-        row = max(0, row + drow)
-        new_idx = min(n - 1, row * cols + col)
-        self.set_selection(new_idx)
+        self._build_layout()
+        row, col = self._pos.get(self._sel, (0, 0))
+        target = self._step_image_row(row, drow)
+        if target is None:
+            return
+        cells = self._rows[target][1]
+        self.set_selection(cells[min(col, len(cells) - 1)])
+
+    def jump_day(self, forward: bool) -> int | None:
+        """Index of the first image of the next/previous day, or None."""
+        images = self.state.images
+        if not images:
+            return None
+        here = exif.day_of(images[self._sel])
+        rng = range(self._sel + 1, len(images)) if forward else range(self._sel - 1, -1, -1)
+        for i in rng:
+            if exif.day_of(images[i]) != here:
+                if forward:
+                    return i
+                day = exif.day_of(images[i])
+                while i > 0 and exif.day_of(images[i - 1]) == day:
+                    i -= 1
+                return i
+        return None
 
     # ── geometry helpers ─────────────────────────────────────────────────────
 
     def row_bounds(self) -> tuple[int, int]:
-        n = len(self.state.images)
-        cols = self._n_cols()
-        start = (self._sel // cols) * cols
-        return start, min(start + cols - 1, n - 1)
+        self._build_layout()
+        row, _ = self._pos.get(self._sel, (0, 0))
+        if row >= len(self._rows) or self._rows[row][0] != "i":
+            return self._sel, self._sel
+        cells = self._rows[row][1]
+        return cells[0], cells[-1]
 
     def move_row_edge(self, to_end: bool) -> None:
         if not len(self.state.images):
@@ -106,35 +137,95 @@ class GridPanel(QWidget):
         w = self.width()
         return max(1, (w - PAD) // (CELL_W + PAD))
 
-    def _n_visible_rows(self) -> int:
-        h = self.height()
-        return max(1, (h - PAD) // (FULL_H + PAD))
+    def _build_layout(self) -> None:
+        cols = self._n_cols()
+        images = self.state.images
+        n = len(images)
+        grouped = settings.group_by_date
+        sig = (n, cols, grouped, images[0].name if n else "",
+               images[-1].name if n else "", self.state.sort_key)
+        if sig == self._sig:
+            return
+        self._sig = sig
+
+        rows: list[tuple] = []
+        if grouped:
+            day = None
+            run: list[int] = []
+            for idx in range(n):
+                d = exif.day_of(images[idx])
+                if d != day:
+                    if run:
+                        rows.extend(("i", run[i:i + cols]) for i in range(0, len(run), cols))
+                        run = []
+                    day = d
+                    rows.append(("h", d))
+                run.append(idx)
+            if run:
+                rows.extend(("i", run[i:i + cols]) for i in range(0, len(run), cols))
+        else:
+            rows = [("i", list(range(i, min(i + cols, n)))) for i in range(0, n, cols)]
+
+        self._rows = rows
+        self._pos = {idx: (r, c)
+                     for r, (kind, payload) in enumerate(rows) if kind == "i"
+                     for c, idx in enumerate(payload)}
+
+    def _row_height(self, row: int) -> int:
+        return HEADER_H if self._rows[row][0] == "h" else FULL_H
+
+    def _step_image_row(self, row: int, drow: int) -> int | None:
+        """Next image row in the given direction, skipping date headers."""
+        if not drow:
+            return row if 0 <= row < len(self._rows) else None
+        step = 1 if drow > 0 else -1
+        r = row + step
+        while 0 <= r < len(self._rows):
+            if self._rows[r][0] == "i":
+                return r
+            r += step
+        return None
+
+    def _visible_rows(self) -> int:
+        """How many rows fit below _scroll_row."""
+        y, count = PAD, 0
+        for r in range(self._scroll_row, len(self._rows)):
+            h = self._row_height(r)
+            if y + h > self.height():
+                break
+            y += h + PAD
+            count += 1
+        return max(1, count)
 
     def _ensure_visible(self) -> None:
-        cols = self._n_cols()
-        sel_row = self._sel // cols
-        vis = self._n_visible_rows()
-        if sel_row < self._scroll_row:
-            self._scroll_row = sel_row
-        elif sel_row >= self._scroll_row + vis:
-            self._scroll_row = sel_row - vis + 1
+        self._build_layout()
+        row, _ = self._pos.get(self._sel, (0, 0))
+        if row < self._scroll_row:
+            # Pull the date header above it into view as well.
+            self._scroll_row = row - 1 if row and self._rows[row - 1][0] == "h" else row
+            return
+        while row >= self._scroll_row + self._visible_rows():
+            self._scroll_row += 1
 
     def _idx_at(self, pos) -> int | None:
-        cols = self._n_cols()
-        rx = pos.x() - PAD
-        ry = pos.y() - PAD
-        if rx < 0 or ry < 0:
+        self._build_layout()
+        rx, y = pos.x() - PAD, PAD
+        if rx < 0:
             return None
-        step_x = CELL_W + PAD
-        step_y = FULL_H + PAD
-        if rx % step_x > CELL_W or ry % step_y > FULL_H:
-            return None  # clicked in gap
-        col = rx // step_x
-        row = ry // step_y + self._scroll_row
-        if col >= cols:
+        col = rx // (CELL_W + PAD)
+        if rx % (CELL_W + PAD) > CELL_W or col >= self._n_cols():
             return None
-        idx = row * cols + col
-        return idx if 0 <= idx < len(self.state.images) else None
+        for r in range(self._scroll_row, len(self._rows)):
+            h = self._row_height(r)
+            if y <= pos.y() < y + h:
+                kind, payload = self._rows[r]
+                if kind != "i" or col >= len(payload):
+                    return None
+                return payload[col]
+            y += h + PAD
+            if y > self.height():
+                break
+        return None
 
     # ── paint ─────────────────────────────────────────────────────────────────
 
@@ -150,82 +241,114 @@ class GridPanel(QWidget):
             p.end()
             return
 
-        cols = self._n_cols()
+        self._build_layout()
 
-        for idx in range(n):
-            row, col = divmod(idx, cols)
-            vis_row = row - self._scroll_row
-            cy = PAD + vis_row * (FULL_H + PAD)
-            if cy + FULL_H < 0 or cy > self.height():
+        header_font = QFont()
+        header_font.setPointSize(9)
+        header_font.setBold(True)
+
+        cy = PAD
+        for row in range(self._scroll_row, len(self._rows)):
+            kind, payload = self._rows[row]
+            if cy > self.height():
+                break
+
+            if kind == "h":
+                p.setFont(header_font)
+                p.setPen(_HEADER_FG)
+                count = self._day_count(row)
+                label = payload.strftime("%a %-d %b %Y") + f"  ·  {count}"
+                p.drawText(QRect(PAD + 2, cy, self.width() - PAD * 2, HEADER_H),
+                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+                p.setPen(QPen(QColor(theme.border_hex), 1))
+                p.drawLine(PAD + 2, cy + HEADER_H - 1, self.width() - PAD - 2, cy + HEADER_H - 1)
+                cy += HEADER_H + PAD
                 continue
 
-            cx = PAD + col * (CELL_W + PAD)
-            cell_rect = QRect(cx, cy, CELL_W, FULL_H)
-            img_rect = QRect(cx, cy, CELL_W, CELL_H)
+            for col, idx in enumerate(payload):
+                cx = PAD + col * (CELL_W + PAD)
+                self._paint_cell(p, idx, cx, cy)
+            cy += FULL_H + PAD
 
-            p.fillRect(cell_rect, _CELL_BG)
+        self._paint_chrome(p, n)
+        p.end()
 
-            path = self.state.images[idx]
-            thumb = self.loader.get_thumbnail(path)
-            if thumb is None:
-                # Evicted or never decoded — ask again; _on_thumb_ready repaints.
-                self.loader.request_thumbnail(path)
+    def _day_count(self, header_row: int) -> int:
+        total = 0
+        for kind, payload in self._rows[header_row + 1:]:
+            if kind == "h":
+                break
+            total += len(payload)
+        return total
 
-            if thumb and not thumb.isNull():
-                scaled = thumb.scaled(
-                    img_rect.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                dx = img_rect.x() + (img_rect.width() - scaled.width()) // 2
-                dy = img_rect.y() + (img_rect.height() - scaled.height()) // 2
-                p.drawPixmap(dx, dy, scaled)
-            # else: placeholder remains _CELL_BG
+    def _paint_cell(self, p: QPainter, idx: int, cx: int, cy: int) -> None:
+        cell_rect = QRect(cx, cy, CELL_W, FULL_H)
+        img_rect = QRect(cx, cy, CELL_W, CELL_H)
 
-            if self.state.is_delete(path):
-                p.fillRect(img_rect, _DEL_OVERLAY)
+        p.fillRect(cell_rect, _CELL_BG)
+
+        path = self.state.images[idx]
+        thumb = self.loader.get_thumbnail(path)
+        if thumb is None:
+            # Evicted or never decoded — ask again; _on_thumb_ready repaints.
+            self.loader.request_thumbnail(path)
+
+        if thumb and not thumb.isNull():
+            scaled = thumb.scaled(
+                img_rect.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            dx = img_rect.x() + (img_rect.width() - scaled.width()) // 2
+            dy = img_rect.y() + (img_rect.height() - scaled.height()) // 2
+            p.drawPixmap(dx, dy, scaled)
+        # else: placeholder remains _CELL_BG
+
+        if self.state.is_delete(path):
+            p.fillRect(img_rect, _DEL_OVERLAY)
+            font = QFont()
+            font.setPointSize(8)
+            font.setBold(True)
+            p.setFont(font)
+            p.setPen(_DEL_FG)
+            p.drawText(img_rect.adjusted(4, 4, 0, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "DEL")
+
+        sel_mark = self._file_marks.get(path)
+        if sel_mark:
+            if sel_mark == Mark.SELECT_A:
+                badge_bg, badge_fg, letter = theme.mark_a, theme.mark_a_fg, "A"
+            elif sel_mark in _FILE_SEL_BADGE_FIXED:
+                badge_bg, badge_fg, letter = _FILE_SEL_BADGE_FIXED[sel_mark]
+            else:
+                badge_bg = None
+            if badge_bg is not None:
+                bsz = 18
+                p.fillRect(cx + CELL_W - bsz, cy, bsz, bsz, badge_bg)
                 font = QFont()
                 font.setPointSize(8)
                 font.setBold(True)
                 p.setFont(font)
-                p.setPen(_DEL_FG)
-                p.drawText(img_rect.adjusted(4, 4, 0, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, "DEL")
+                p.setPen(badge_fg)
+                p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, letter)
 
-            sel_mark = self._file_marks.get(path)
-            if sel_mark:
-                if sel_mark == Mark.SELECT_A:
-                    badge_bg, badge_fg, letter = theme.mark_a, theme.mark_a_fg, "A"
-                elif sel_mark in _FILE_SEL_BADGE_FIXED:
-                    badge_bg, badge_fg, letter = _FILE_SEL_BADGE_FIXED[sel_mark]
-                else:
-                    badge_bg = None
-                if badge_bg is not None:
-                    bsz = 18
-                    p.fillRect(cx + CELL_W - bsz, cy, bsz, bsz, badge_bg)
-                    font = QFont()
-                    font.setPointSize(8)
-                    font.setBold(True)
-                    p.setFont(font)
-                    p.setPen(badge_fg)
-                    p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, letter)
+        if idx == self._sel:
+            pen = QPen(theme.accent, 3)
+            p.setPen(pen)
+            p.drawRect(cell_rect.adjusted(1, 1, -2, -2))
 
-            if idx == self._sel:
-                pen = QPen(theme.accent, 3)
-                p.setPen(pen)
-                p.drawRect(cell_rect.adjusted(1, 1, -2, -2))
+        # Filename label
+        name = path.name
+        if len(name) > 22:
+            name = name[:19] + "…"
+        font = QFont()
+        font.setPointSize(8)
+        p.setFont(font)
+        fg = _NAME_DEL_FG if self.state.is_delete(path) else _NAME_FG
+        p.setPen(fg)
+        label_rect = QRect(cx + 3, cy + CELL_H + 2, CELL_W - 6, TEXT_H - 2)
+        p.drawText(label_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
 
-            # Filename label
-            name = path.name
-            if len(name) > 22:
-                name = name[:19] + "…"
-            font = QFont()
-            font.setPointSize(8)
-            p.setFont(font)
-            fg = _NAME_DEL_FG if self.state.is_delete(path) else _NAME_FG
-            p.setPen(fg)
-            label_rect = QRect(cx + 3, cy + CELL_H + 2, CELL_W - 6, TEXT_H - 2)
-            p.drawText(label_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
-
+    def _paint_chrome(self, p: QPainter, n: int) -> None:
         # Active panel border (outermost frame)
         if self._active:
             pen = QPen(theme.accent, 3)
@@ -244,8 +367,6 @@ class GridPanel(QWidget):
             hint,
         )
 
-        p.end()
-
     # ── events ────────────────────────────────────────────────────────────────
 
     def resizeEvent(self, event):
@@ -253,15 +374,13 @@ class GridPanel(QWidget):
         super().resizeEvent(event)
 
     def wheelEvent(self, event):
-        n = len(self.state.images)
-        if not n:
+        if not self.state.images:
             return
-        cols = self._n_cols()
-        max_row = max(0, (n - 1) // cols - self._n_visible_rows() + 1)
+        self._build_layout()
         if event.angleDelta().y() > 0:
             self._scroll_row = max(0, self._scroll_row - 1)
         else:
-            self._scroll_row = min(max_row, self._scroll_row + 1)
+            self._scroll_row = min(max(0, len(self._rows) - 1), self._scroll_row + 1)
         self.update()
 
     def mousePressEvent(self, event):

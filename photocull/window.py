@@ -25,7 +25,7 @@ from .history import History, HistoryWorker, Item, OpRecord, pool as history_poo
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
-from . import session
+from . import exif, session
 from .rotate import RotateError, rotate_file
 from .state import AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
@@ -287,6 +287,7 @@ class HelpOverlay(_BaseOverlay):
             ("j · h · ←",   "prev image"),
             ("k · l · →",   "next image"),
             ("gg",           "first image"),
+            ("n / N",        "next / prev day"),
             ("G",            "last image"),
         ]),
         ("PANELS & LAYOUT", [
@@ -350,6 +351,7 @@ class HelpOverlay(_BaseOverlay):
             ("ctrl+h / zh",  "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
+            ("zg",           "group grid by date"),
             ("?",            "this help"),
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
@@ -800,6 +802,7 @@ class MainWindow(QMainWindow):
         self._info_overlays: list[InfoOverlay] = [
             InfoOverlay(self._stacks[i]) for i in range(4)
         ]
+        self._ensure_exif()
         self._apply_mode()
         self._refresh_all()
         self._update_status()
@@ -1162,6 +1165,7 @@ class MainWindow(QMainWindow):
             2 if n > 2 else None,
             3 if n > 3 else None,
         ]
+        self._ensure_exif()
         self._apply_mode()
         self.thumb_bar.rebuild()
         self._refresh_all()
@@ -1622,6 +1626,11 @@ class MainWindow(QMainWindow):
 
     # ── session persistence ───────────────────────────────────────────────────
 
+    def _ensure_exif(self) -> None:
+        """Grouping reads capture times; make sure they are cached before paint."""
+        if settings.group_by_date and self.state.images:
+            exif.load_dir(self.state.directory, self.state.full_images or self.state.images)
+
     def _restore_session(self) -> bool:
         if not settings.persist_marks:
             self._session_sig = session.signature(self.state)
@@ -1666,6 +1675,47 @@ class MainWindow(QMainWindow):
         for name in (dropped or ()):
             self._session_carried.pop(name, None)
         self._session_sig = sig
+
+    def _toggle_group_by_date(self) -> None:
+        on = settings.toggle_group_by_date()
+        if on:
+            self._ensure_exif()
+        for gp in self._grid_panels:
+            gp.invalidate_layout()
+        self._update_status()
+        self._flash(f"Grid grouping: {'by date' if on else 'off'}", 2500)
+
+    def _jump_day(self, slot: int, forward: bool) -> None:
+        if self._slot_mode[slot] == "grid":
+            gp = self._grid_panels[slot]
+            target = gp.jump_day(forward)
+            if target is None:
+                self._flash("No more days that way.", 2000)
+                return
+            gp.set_selection(target)
+        else:
+            idx = self.panel_imgs[slot]
+            if idx is None or not self.state.images:
+                return
+            here = exif.day_of(self.state.images[idx])
+            rng = (range(idx + 1, len(self.state.images)) if forward
+                   else range(idx - 1, -1, -1))
+            target = None
+            for i in rng:
+                if exif.day_of(self.state.images[i]) != here:
+                    target = i
+                    if not forward:
+                        day = exif.day_of(self.state.images[i])
+                        while target > 0 and exif.day_of(self.state.images[target - 1]) == day:
+                            target -= 1
+                    break
+            if target is None:
+                self._flash("No more days that way.", 2000)
+                return
+            self._jump_panel(slot, target)
+        path = self._current_path(slot)
+        if path is not None:
+            self._flash(exif.day_of(path).strftime("%a %-d %b %Y"), 2000)
 
     def _toggle_persist_marks(self) -> None:
         on = settings.toggle_persist_marks()
@@ -1986,6 +2036,8 @@ class MainWindow(QMainWindow):
             parts.append("dyn")
         if not settings.persist_marks:
             parts.append("no-save")
+        if not settings.group_by_date:
+            parts.append("ungrouped")
         if self._pending_op and self._pending_sel:
             parts.append(f"picking {self._pending_op} dest for {_sel_labels[self._pending_sel]}")
         elif active_sels:
@@ -2371,6 +2423,8 @@ class MainWindow(QMainWindow):
                 self._toggle_date_source()
             elif key == Qt.Key.Key_M and not ctrl and not shift:
                 self._toggle_persist_marks()
+            elif key == Qt.Key.Key_G and not ctrl and not shift:
+                self._toggle_group_by_date()
             else:
                 self._flash("chord cancelled", 1500)
                 self.keyPressEvent(event)
@@ -2524,6 +2578,8 @@ class MainWindow(QMainWindow):
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
+        elif key == Qt.Key.Key_N:
+            self._jump_day(slot, not shift)
         elif key == Qt.Key.Key_Q:
             self._confirm_quit()
 
@@ -2631,6 +2687,8 @@ class MainWindow(QMainWindow):
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
+        elif key == Qt.Key.Key_N:
+            self._jump_day(slot, not shift)
         elif key == Qt.Key.Key_Q:
             self._confirm_quit()
 
