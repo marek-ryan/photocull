@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QRect, pyqtSignal
+from PyQt6.QtCore import Qt, QRect, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
@@ -60,6 +60,7 @@ class GridPanel(QWidget):
         self._group_sig = None
         self._day_band: dict[int, int] = {}          # row -> 0/1 for the tint
         self._thumbs_seen = 0
+        self._regroup_queued = False
         self.setMinimumSize(100, 100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         loader.thumbnail_ready.connect(self._on_thumb_ready)
@@ -150,8 +151,8 @@ class GridPanel(QWidget):
         images = self.state.images
         n = len(images)
         grouped = settings.group_by_date
-        sig = (n, cols, grouped, images[0].name if n else "",
-               images[-1].name if n else "", self.state.sort_key)
+        order = hash(tuple(p.name for p in images))
+        sig = (n, cols, grouped, order, self.state.sort_key, settings.date_source)
         if sig == self._sig:
             return
         self._sig = sig
@@ -195,16 +196,17 @@ class GridPanel(QWidget):
             self._group_sig = None
             return
         similar.load_dir(self.state.directory, images)
-        sig = (len(images), images[0].name, images[-1].name, self._thumbs_seen)
+        sig = (settings.group_by_date, self._thumbs_seen,
+               hash(tuple(p.name for p in images)))
         if sig == self._group_sig:
             return
         self._group_sig = sig
 
         groups: dict[int, tuple[int, int, int]] = {}
+        days = [exif.day_of(p) for p in images] if settings.group_by_date else None
         gid, run = 0, [0]
         for i in range(1, len(images)):
-            same_day = (not settings.group_by_date
-                        or exif.day_of(images[i]) == exif.day_of(images[i - 1]))
+            same_day = days is None or days[i] == days[i - 1]
             if same_day and similar.alike(images[i - 1], images[i]):
                 run.append(i)
                 continue
@@ -494,6 +496,15 @@ class GridPanel(QWidget):
 
     def _on_thumb_ready(self, _path, _pixmap) -> None:
         self._thumbs_seen += 1
-        if settings.group_similar and self._thumbs_seen % 8 == 0:
-            self.refresh_groups()
+        if settings.group_similar and self.isVisible() and not self._regroup_queued:
+            # Coalesce a burst of arrivals into one pass, and never run it for
+            # the three panels nobody is looking at.
+            self._regroup_queued = True
+            QTimer.singleShot(400, self._regroup_now)
         self.update()
+
+    def _regroup_now(self) -> None:
+        self._regroup_queued = False
+        if settings.group_similar and self.isVisible():
+            self.refresh_groups()
+            self.update()

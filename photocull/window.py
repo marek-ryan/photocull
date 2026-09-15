@@ -1554,6 +1554,9 @@ class MainWindow(QMainWindow):
     def _cancel_pick_mode(self) -> None:
         self._pending_op = None
         self._pending_sel = None
+        self._pending_yank = None
+        if self._sel_picker.isVisible():
+            self._sel_picker.hide()
         self._sidebar_pick_mode = False
         self._sidebar.set_mode("open")
         self.setFocus()
@@ -1748,8 +1751,11 @@ class MainWindow(QMainWindow):
     def _on_yank_focus(self) -> None:
         self._pending_op = None
         self._pending_sel = None
-        if self._pending_yank is not None:
-            self._flash(to_clipboard([self._pending_yank]), 3000)
+        target, self._pending_yank = self._pending_yank, None
+        if target is None or target not in self.state.images:
+            self._flash("That photo is no longer listed.", 3000)
+            return
+        self._flash(to_clipboard([target]), 3000)
 
     def _find_duplicates(self) -> None:
         images = self.state.images
@@ -1757,17 +1763,25 @@ class MainWindow(QMainWindow):
             return
         self._flash("Scanning for duplicates…", 30000)
         QApplication.processEvents()
-        sets = dupes.find(images, self.state.directory)
-        unscanned = sum(1 for p in images if similar.hash_of(p) is None)
+        marked = {p for p in images if self.state.is_delete(p)}
+        sets = dupes.find(images, self.state.directory, marked)
+        paired = {p for group in sets for p in group}
+        unscanned = sum(1 for p in images
+                        if p not in paired and similar.hash_of(p) is None)
         if not sets:
             extra = f" ({unscanned} not fingerprinted yet)" if unscanned else ""
             self._flash(f"No duplicates found{extra}.", 4000)
             return
 
         extras = [p for group in sets for p in group[1:] if not self.state.is_delete(p)]
-        detail = f"One copy of each is kept, the rest get a delete mark."
+        condemned = [g[0] for g in sets if self.state.is_delete(g[0])]
+        detail = "One copy of each is kept, the rest get a delete mark."
+        if condemned:
+            detail += (f" {len(condemned)} survivor(s) you had already marked will be "
+                       "unmarked, so no set is left without a copy.")
         if unscanned:
-            detail += f" {unscanned} photos have no thumbnail yet and were only compared byte for byte."
+            detail += (f" {unscanned} photos are not fingerprinted yet and were only "
+                       "compared byte for byte.")
         if not self._ask(
             "Duplicates",
             f"Found {len(sets)} duplicate set{'s' if len(sets) != 1 else ''}, "
@@ -1777,6 +1791,8 @@ class MainWindow(QMainWindow):
             self._flash(f"{len(sets)} duplicate sets, nothing marked.", 4000)
             return
 
+        for group in sets:
+            self.state.marks.pop(group[0], None)   # the survivor never stays condemned
         for path in extras:
             self.state.marks[path] = Mark.DELETE
         first = sets[0][1] if len(sets[0]) > 1 else sets[0][0]
@@ -1964,6 +1980,7 @@ class MainWindow(QMainWindow):
     def _replay_rotate(self, rec, forward: bool) -> None:
         item = rec.items[0]
         degrees = rec.degrees if forward else (360 - rec.degrees) % 360
+        similar.invalidate(item.src)
         self.loader.invalidate(item.src)
         try:
             rotate_file(item.src, degrees)
@@ -2359,6 +2376,8 @@ class MainWindow(QMainWindow):
             sg = saved_grid[i]
             self._grid_panels[i]._sel = path_to_idx.get(sg, 0) if sg is not None else 0
 
+        for gp in self._grid_panels:
+            gp.invalidate_layout()
         self.thumb_bar.rebuild()
         self._refresh_all()
         self._update_status()
@@ -2382,6 +2401,7 @@ class MainWindow(QMainWindow):
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
+        similar.invalidate(path)
         self.loader.invalidate(path)
         try:
             rotate_file(path, degrees)
@@ -2589,6 +2609,7 @@ class MainWindow(QMainWindow):
         if self._chord_prefix == "z":
             self._chord_timer.stop()
             self._chord_prefix = None
+
             if key == Qt.Key.Key_H and not ctrl and not shift:
                 self._toggle_hidden()
             elif key == Qt.Key.Key_D and not ctrl and not shift:

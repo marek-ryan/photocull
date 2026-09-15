@@ -124,5 +124,35 @@ def alike(a: Path, b: Path) -> bool:
     return bin(ha ^ hb).count("1") <= MAX_DISTANCE
 
 
+def thumb_pixels(path: Path) -> tuple[tuple[int, int], bytes] | None:
+    """The cached thumbnail as greyscale bytes, for an exact visual compare."""
+    source = _disk_key(path)
+    if not source.exists():
+        return None
+    try:
+        with Image.open(source) as img:
+            grey = img.convert("L")
+            return grey.size, grey.tobytes()
+    except Exception:
+        return None
+
+
+def pixel_diff(a: Path, b: Path) -> float | None:
+    """Mean absolute difference between two thumbnails, 0-255. A re-encode of
+    the same picture lands near zero; the next frame of the same scene does not."""
+    pa, pb = thumb_pixels(a), thumb_pixels(b)
+    if pa is None or pb is None or pa[0] != pb[0]:
+        return None
+    ba, bb = pa[1], pb[1]
+    return sum(abs(x - y) for x, y in zip(ba, bb)) / len(ba)
+
+
+def invalidate(path: Path) -> None:
+    """Drop a fingerprint after the file behind it was rewritten."""
+    entry = _LOADED.get(path.parent)
+    if entry:
+        entry.pop(path.name, None)
+
+
 def forget(directory: Path) -> None:
     _LOADED.pop(directory, None)
