@@ -107,10 +107,19 @@ def hash_of(path: Path) -> int | None:
     return entry[2] if entry else None
 
 
+def informative(bits: int | None) -> bool:
+    """A flat image — a blank wall, a black frame — hashes to almost all zeros
+    or all ones and would match every other flat image. Refuse to compare those."""
+    if bits is None:
+        return False
+    ones = bin(bits).count("1")
+    return 8 <= ones <= 56
+
+
 def alike(a: Path, b: Path) -> bool:
     """True when two photos look like the same shot."""
     ha, hb = hash_of(a), hash_of(b)
-    if ha is None or hb is None:
+    if not informative(ha) or not informative(hb):
         return False
     return bin(ha ^ hb).count("1") <= MAX_DISTANCE
 

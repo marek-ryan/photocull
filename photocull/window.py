@@ -25,7 +25,7 @@ from .history import History, HistoryWorker, Item, OpRecord, pool as history_poo
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
-from . import exif, session, similar
+from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
 from .share import to_clipboard
 from .state import AppState, Mark, SortKey
@@ -358,6 +358,7 @@ class HelpOverlay(_BaseOverlay):
             ("zm",           "toggle mark persistence"),
             ("zg",           "group grid by date"),
             ("zb",           "highlight lookalike runs"),
+            ("zf",           "find duplicate copies"),
             ("?",            "this help"),
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
@@ -1750,6 +1751,43 @@ class MainWindow(QMainWindow):
         if self._pending_yank is not None:
             self._flash(to_clipboard([self._pending_yank]), 3000)
 
+    def _find_duplicates(self) -> None:
+        images = self.state.images
+        if not images:
+            return
+        self._flash("Scanning for duplicates…", 30000)
+        QApplication.processEvents()
+        sets = dupes.find(images, self.state.directory)
+        unscanned = sum(1 for p in images if similar.hash_of(p) is None)
+        if not sets:
+            extra = f" ({unscanned} not fingerprinted yet)" if unscanned else ""
+            self._flash(f"No duplicates found{extra}.", 4000)
+            return
+
+        extras = [p for group in sets for p in group[1:] if not self.state.is_delete(p)]
+        detail = f"One copy of each is kept, the rest get a delete mark."
+        if unscanned:
+            detail += f" {unscanned} photos have no thumbnail yet and were only compared byte for byte."
+        if not self._ask(
+            "Duplicates",
+            f"Found {len(sets)} duplicate set{'s' if len(sets) != 1 else ''}, "
+            f"{len(extras)} extra cop{'ies' if len(extras) != 1 else 'y'}.\n\nMark the extras?",
+            detail,
+        ):
+            self._flash(f"{len(sets)} duplicate sets, nothing marked.", 4000)
+            return
+
+        for path in extras:
+            self.state.marks[path] = Mark.DELETE
+        first = sets[0][1] if len(sets[0]) > 1 else sets[0][0]
+        if first in self.state.images:
+            self._jump_panel(self.active_panel, self.state.images.index(first))
+        self._repaint_mark_views()
+        self.thumb_bar.refresh_marks()
+        self._refresh_file_selection()
+        self._flash(f"Marked {len(extras)} duplicate cop{'ies' if len(extras) != 1 else 'y'} "
+                    f"across {len(sets)} set{'s' if len(sets) != 1 else ''}", 5000)
+
     def _toggle_group_similar(self) -> None:
         on = settings.toggle_group_similar()
         for gp in self._grid_panels:
@@ -2563,6 +2601,8 @@ class MainWindow(QMainWindow):
                 self._toggle_group_by_date()
             elif key == Qt.Key.Key_B and not ctrl and not shift:
                 self._toggle_group_similar()
+            elif key == Qt.Key.Key_F and not ctrl and not shift:
+                self._find_duplicates()
             else:
                 self._flash("chord cancelled", 1500)
                 self.keyPressEvent(event)
