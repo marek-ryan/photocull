@@ -27,6 +27,7 @@ from .image_panel import ImagePanel
 from .loader import ImageLoader
 from . import exif, session
 from .rotate import RotateError, rotate_file
+from .share import to_clipboard
 from .state import AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
 
@@ -314,6 +315,7 @@ class HelpOverlay(_BaseOverlay):
         ("SELECT & FILE OPS", [
             ("Space",        "toggle selection A"),
             ("a",            "select all / none (A)"),
+            ("y",            "copy image to clipboard"),
             ("Ctrl+Space / e (grid)", "whole row into A / B"),
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
@@ -608,6 +610,8 @@ class HelpOverlay(_BaseOverlay):
 
 class SelectionPickerOverlay(_BaseOverlay):
     picked = pyqtSignal(object)  # emits Mark
+    picked_focus = pyqtSignal()  # the focused photo rather than a selection
+    cancelled = pyqtSignal()     # dismissed without choosing
 
     _DISMISS = (Qt.Key.Key_Escape,)  # Space/e/r are selection keys here, not dismiss
 
@@ -631,6 +635,7 @@ class SelectionPickerOverlay(_BaseOverlay):
         "delete": "TRASH",
         "clear":  "CLEAR",
         "focus":  "FOCUS",
+        "yank":   "COPY TO CLIPBOARD",
     }
 
     def __init__(self, parent: QWidget):
@@ -642,8 +647,11 @@ class SelectionPickerOverlay(_BaseOverlay):
         outer.setSpacing(0)
         self._vbox = outer
 
-    def show_for(self, op: str, active: list[Mark], state: AppState) -> None:
+    def show_for(self, op: str, active: list[Mark], state: AppState,
+                 focus_label: str | None = None) -> None:
         self._active = list(active)
+        self._focus_label = focus_label
+        self._picked = False
         while self._vbox.count():
             item = self._vbox.takeAt(0)
             w = item.widget()
@@ -698,6 +706,27 @@ class SelectionPickerOverlay(_BaseOverlay):
             rl.addStretch()
             self._vbox.addWidget(row)
 
+        if focus_label:
+            row = QWidget()
+            row.setStyleSheet("background:transparent;")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 5, 0, 5)
+            rl.setSpacing(16)
+            key_lbl = QLabel("y")
+            key_lbl.setStyleSheet(
+                f"color:{theme.fg_dim_hex};background:#1a1a2a;"
+                f"border:2px solid {theme.border_hex};border-radius:4px;"
+                "font:700 13px monospace;padding:4px 10px;"
+            )
+            key_lbl.setMinimumWidth(70)
+            key_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            desc_lbl = QLabel(focus_label)
+            desc_lbl.setStyleSheet("color:#e0e0e0;font:13px monospace;background:transparent;")
+            rl.addWidget(key_lbl)
+            rl.addWidget(desc_lbl)
+            rl.addStretch()
+            self._vbox.addWidget(row)
+
         spacer2 = QWidget()
         spacer2.setFixedHeight(10)
         spacer2.setStyleSheet("background:transparent;")
@@ -726,6 +755,11 @@ class SelectionPickerOverlay(_BaseOverlay):
         self.raise_()
         self.setFocus()
 
+    def _dismiss(self) -> None:
+        if not getattr(self, "_picked", False):
+            self.cancelled.emit()
+        super()._dismiss()
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#0d0d16"))
@@ -738,13 +772,21 @@ class SelectionPickerOverlay(_BaseOverlay):
         if event.modifiers() & (Qt.KeyboardModifier.ControlModifier
                                 | Qt.KeyboardModifier.AltModifier):
             return   # ctrl chords are not selection keys — Ctrl+R is redo, not "pick C"
+        if key == Qt.Key.Key_Y and getattr(self, "_focus_label", None):
+            self._picked = True
+            self.picked_focus.emit()
+            self._dismiss()
+            return
         if key == Qt.Key.Key_Space and Mark.SELECT_A in self._active:
+            self._picked = True
             self.picked.emit(Mark.SELECT_A)
             self._dismiss()
         elif key == Qt.Key.Key_E and Mark.SELECT_B in self._active:
+            self._picked = True
             self.picked.emit(Mark.SELECT_B)
             self._dismiss()
         elif key == Qt.Key.Key_R and Mark.SELECT_C in self._active:
+            self._picked = True
             self.picked.emit(Mark.SELECT_C)
             self._dismiss()
         else:
@@ -786,6 +828,7 @@ class MainWindow(QMainWindow):
         self._ops_busy = False
         self._session_carried: dict = {}
         self._session_carried_dir: Path | None = None
+        self._pending_yank: Path | None = None
         self._ipc_pending: Path | None = None
         self._session_seen: tuple = (0, 0)
         self._session_sig = None
@@ -801,6 +844,8 @@ class MainWindow(QMainWindow):
         self._help_overlay = HelpOverlay(self)
         self._sel_picker = SelectionPickerOverlay(self)
         self._sel_picker.picked.connect(self._on_sel_picked)
+        self._sel_picker.picked_focus.connect(self._on_yank_focus)
+        self._sel_picker.cancelled.connect(self._cancel_pick_mode)
         self._info_overlays: list[InfoOverlay] = [
             InfoOverlay(self._stacks[i]) for i in range(4)
         ]
@@ -1411,6 +1456,11 @@ class MainWindow(QMainWindow):
             self._pending_op = None
             self._pending_sel = None
             self._enter_focus(sel)
+        elif op == "yank" and sel is not None:
+            self._pending_op = None
+            self._pending_sel = None
+            paths = sorted(self.state.get_selection(sel), key=lambda p: p.name)
+            self._flash(to_clipboard(paths), 3000)
 
     # ── focus mode ────────────────────────────────────────────────────────────
 
@@ -1677,6 +1727,26 @@ class MainWindow(QMainWindow):
         for name in (dropped or ()):
             self._session_carried.pop(name, None)
         self._session_sig = sig
+
+    def _yank(self, slot: int) -> None:
+        path = self._current_path(slot)
+        active = self.state.active_selections()
+        if not active:
+            if path is None:
+                return
+            self._flash(to_clipboard([path]), 3000)
+            return
+        self._pending_yank = path
+        self._pending_op = "yank"
+        self._pending_sel = None
+        self._sel_picker.show_for("yank", active, self.state,
+                                  focus_label=f"This photo   {path.name}" if path else None)
+
+    def _on_yank_focus(self) -> None:
+        self._pending_op = None
+        self._pending_sel = None
+        if self._pending_yank is not None:
+            self._flash(to_clipboard([self._pending_yank]), 3000)
 
     def _toggle_group_by_date(self) -> None:
         on = settings.toggle_group_by_date()
@@ -2617,6 +2687,8 @@ class MainWindow(QMainWindow):
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
+        elif key == Qt.Key.Key_Y:
+            self._yank(slot)
         elif key == Qt.Key.Key_N:
             self._jump_day(slot, not shift)
         elif key == Qt.Key.Key_Q:
@@ -2726,6 +2798,8 @@ class MainWindow(QMainWindow):
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
+        elif key == Qt.Key.Key_Y:
+            self._yank(slot)
         elif key == Qt.Key.Key_N:
             self._jump_day(slot, not shift)
         elif key == Qt.Key.Key_Q:
