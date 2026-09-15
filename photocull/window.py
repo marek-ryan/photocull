@@ -353,6 +353,7 @@ class HelpOverlay(_BaseOverlay):
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
+            ("z",            "menu of the z options"),
             ("ctrl+h / zh",  "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
@@ -609,6 +610,71 @@ class HelpOverlay(_BaseOverlay):
         p.end()
 
 
+# ── chord menu ────────────────────────────────────────────────────────────────
+
+class ChordOverlay(_BaseOverlay):
+    """What the z prefix can do, shown while the chord is pending. Display only
+    — the window keeps the keyboard and resolves the second key itself."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self._vbox = QVBoxLayout(self)
+        self._vbox.setContentsMargins(18, 14, 22, 14)
+        self._vbox.setSpacing(0)
+
+    def show_menu(self, entries: list[tuple[str, str, str]]) -> None:
+        while self._vbox.count():
+            item = self._vbox.takeAt(0)
+            w = item.widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+
+        title = QLabel("z —")
+        title.setStyleSheet(
+            f"color:{theme.accent_hex};font:900 12px monospace;letter-spacing:2px;"
+            "background:transparent;padding-bottom:8px;"
+        )
+        self._vbox.addWidget(title)
+
+        for key, label, state in entries:
+            row = QWidget()
+            row.setStyleSheet("background:transparent;")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 3, 0, 3)
+            rl.setSpacing(14)
+            key_lbl = QLabel(key)
+            key_lbl.setStyleSheet(
+                f"color:{theme.accent_hex};background:#12121c;"
+                f"border:1px solid {theme.border_hex};border-radius:3px;"
+                "font:700 12px monospace;padding:2px 8px;"
+            )
+            key_lbl.setMinimumWidth(28)
+            key_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            desc = QLabel(label)
+            desc.setStyleSheet("color:#d0d0d8;font:12px monospace;background:transparent;")
+            value = QLabel(state)
+            value.setStyleSheet(f"color:{theme.fg_dim_hex};font:12px monospace;background:transparent;")
+            rl.addWidget(key_lbl)
+            rl.addWidget(desc)
+            rl.addStretch()
+            rl.addWidget(value)
+            self._vbox.addWidget(row)
+
+        self.adjustSize()
+        win = self.parentWidget()
+        self.move(16, max(0, win.height() - self.height() - 42))
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#0d0d16"))
+        p.setPen(QPen(theme.accent, 2))
+        p.drawRect(self.rect().adjusted(1, 1, -2, -2))
+        p.end()
+
+
 # ── selection picker overlay ──────────────────────────────────────────────────
 
 class SelectionPickerOverlay(_BaseOverlay):
@@ -824,7 +890,7 @@ class MainWindow(QMainWindow):
         self._chord_prefix: str | None = None
         self._chord_timer = QTimer(self)
         self._chord_timer.setSingleShot(True)
-        self._chord_timer.setInterval(1000)
+        self._chord_timer.setInterval(4000)
         self._chord_timer.timeout.connect(self._chord_timeout)
         self._flash_until = None
         self._history = History()
@@ -845,6 +911,7 @@ class MainWindow(QMainWindow):
         self._dark_style()
         self._setup_ui()
         self._help_overlay = HelpOverlay(self)
+        self._chord_menu = ChordOverlay(self)
         self._sel_picker = SelectionPickerOverlay(self)
         self._sel_picker.picked.connect(self._on_sel_picked)
         self._sel_picker.picked_focus.connect(self._on_yank_focus)
@@ -887,6 +954,18 @@ class MainWindow(QMainWindow):
 
     def _chord_timeout(self) -> None:
         self._chord_prefix = None
+        self._chord_menu.hide()
+
+    def _show_chord_menu(self) -> None:
+        self._chord_menu.show_menu([
+            ("h", "hidden files", "shown" if settings.show_hidden else "hidden"),
+            ("d", "marking", "dynamic" if settings.dynamic_select else "static"),
+            ("s", "date sort", "shot time" if settings.date_source == "capture" else "file time"),
+            ("m", "remember marks", "on" if settings.persist_marks else "off"),
+            ("g", "group by day", "on" if settings.group_by_date else "off"),
+            ("b", "lookalike runs", "on" if settings.group_similar else "off"),
+            ("f", "find duplicates", ""),
+        ])
 
     def _toggle_hidden(self) -> None:
         if self._ops_busy:
@@ -2591,7 +2670,7 @@ class MainWindow(QMainWindow):
         if key == Qt.Key.Key_Z and not ctrl and not shift and not self._browser_active:
             self._chord_prefix = "z"
             self._chord_timer.start()
-            self._flash("z-", 1000)
+            self._show_chord_menu()
             return
 
         if self._browser_active:
@@ -2609,7 +2688,9 @@ class MainWindow(QMainWindow):
         if self._chord_prefix == "z":
             self._chord_timer.stop()
             self._chord_prefix = None
-
+            self._chord_menu.hide()
+            if key == Qt.Key.Key_Escape:
+                return
             if key == Qt.Key.Key_H and not ctrl and not shift:
                 self._toggle_hidden()
             elif key == Qt.Key.Key_D and not ctrl and not shift:
@@ -2636,7 +2717,7 @@ class MainWindow(QMainWindow):
         if key == Qt.Key.Key_Z and not ctrl and not shift:
             self._chord_prefix = "z"
             self._chord_timer.start()
-            self._flash("z-", 1000)
+            self._show_chord_menu()
             return
 
         if self._slot_mode[slot] == "grid":
