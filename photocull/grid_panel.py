@@ -6,14 +6,15 @@ from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from .loader import ImageLoader
 from .state import AppState, Mark
-from . import exif, settings, theme
+from . import exif, settings, similar, theme
 
 CELL_W = 180
 CELL_H = 140      # image portion
 TEXT_H = 18       # filename row below image
 FULL_H = CELL_H + TEXT_H  # total cell height including label
 PAD = 6
-HEADER_H = 26     # date band when grouping is on
+HEADER_H = 34     # date band when grouping is on
+DAY_GAP  = 10     # extra breathing room before a new day
 
 _BG          = theme.bg
 _CELL_BG     = theme.bg_cell
@@ -23,6 +24,9 @@ _NAME_FG     = theme.fg_label
 _NAME_DEL_FG = QColor(110, 55, 55)
 _HINT_FG     = QColor(65, 65, 65)
 _HEADER_FG   = theme.fg_dim
+_DAY_TINT    = QColor(255, 255, 255, 8)    # alternating band behind a day
+_GROUP_TINT  = QColor(120, 170, 255, 26)   # run of near-identical shots
+_GROUP_EDGE  = QColor(120, 170, 255, 120)
 
 # Fixed badge colors — mark_b and mark_c are invariant across themes.
 # mark_a tracks the accent; read from theme at paint time.
@@ -52,6 +56,10 @@ class GridPanel(QWidget):
         self._rows: list[tuple] = []
         self._pos: dict[int, tuple[int, int]] = {}   # image index -> (row, col)
         self._sig = None
+        self._groups: dict[int, tuple[int, int, int]] = {}  # idx -> (gid, size, rank)
+        self._group_sig = None
+        self._day_band: dict[int, int] = {}          # row -> 0/1 for the tint
+        self._thumbs_seen = 0
         self.setMinimumSize(100, 100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         loader.thumbnail_ready.connect(self._on_thumb_ready)
@@ -170,9 +178,66 @@ class GridPanel(QWidget):
         self._pos = {idx: (r, c)
                      for r, (kind, payload) in enumerate(rows) if kind == "i"
                      for c, idx in enumerate(payload)}
+        band = 0
+        self._day_band = {}
+        for r, (kind, _) in enumerate(rows):
+            if kind == "h":
+                band ^= 1
+            self._day_band[r] = band
+        self.refresh_groups()
+
+    def refresh_groups(self) -> None:
+        """Runs of consecutive shots that look alike. Cheap: one 64-bit compare
+        per neighbouring pair, over fingerprints taken from cached thumbnails."""
+        images = self.state.images
+        if not settings.group_similar or not images:
+            self._groups = {}
+            self._group_sig = None
+            return
+        similar.load_dir(self.state.directory, images)
+        sig = (len(images), images[0].name, images[-1].name, self._thumbs_seen)
+        if sig == self._group_sig:
+            return
+        self._group_sig = sig
+
+        groups: dict[int, tuple[int, int, int]] = {}
+        gid, run = 0, [0]
+        for i in range(1, len(images)):
+            same_day = (not settings.group_by_date
+                        or exif.day_of(images[i]) == exif.day_of(images[i - 1]))
+            if same_day and similar.alike(images[i - 1], images[i]):
+                run.append(i)
+                continue
+            if len(run) > 1:
+                for rank, idx in enumerate(run):
+                    groups[idx] = (gid, len(run), rank)
+                gid += 1
+            run = [i]
+        if len(run) > 1:
+            for rank, idx in enumerate(run):
+                groups[idx] = (gid, len(run), rank)
+        self._groups = groups
+
+    def group_bounds(self, idx: int) -> tuple[int, int] | None:
+        entry = self._groups.get(idx)
+        if entry is None:
+            return None
+        _, size, rank = entry
+        return idx - rank, idx - rank + size - 1
+
+    def jump_group(self, forward: bool) -> int | None:
+        """First image of the next / previous run of lookalikes."""
+        starts = sorted({i - r for i, (_, _, r) in self._groups.items()})
+        if not starts:
+            return None
+        here = self.group_bounds(self._sel)
+        current = here[0] if here else self._sel
+        if forward:
+            return next((s for s in starts if s > current), None)
+        return next((s for s in reversed(starts) if s < current), None)
 
     def _row_height(self, row: int) -> int:
-        return HEADER_H if self._rows[row][0] == "h" else FULL_H
+        return HEADER_H + (DAY_GAP if row else 0) if self._rows[row][0] == "h" else FULL_H
 
     def _step_image_row(self, row: int, drow: int) -> int | None:
         """Next image row in the given direction, skipping date headers."""
@@ -252,23 +317,30 @@ class GridPanel(QWidget):
             kind, payload = self._rows[row]
             if cy > self.height():
                 break
+            height = self._row_height(row)
+
+            if self._day_band.get(row):
+                p.fillRect(0, cy - PAD // 2, self.width(), height + PAD, _DAY_TINT)
 
             if kind == "h":
+                top = cy + (DAY_GAP if row else 0)
+                band = QRect(PAD + 2, top, self.width() - PAD * 2 - 4, HEADER_H - DAY_GAP)
                 p.setFont(header_font)
+                p.setPen(QColor(theme.accent_hex))
+                p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                           payload.strftime("%a %-d %b %Y"))
                 p.setPen(_HEADER_FG)
-                count = self._day_count(row)
-                label = payload.strftime("%a %-d %b %Y") + f"  ·  {count}"
-                p.drawText(QRect(PAD + 2, cy, self.width() - PAD * 2, HEADER_H),
-                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
-                p.setPen(QPen(QColor(theme.border_hex), 1))
-                p.drawLine(PAD + 2, cy + HEADER_H - 1, self.width() - PAD - 2, cy + HEADER_H - 1)
-                cy += HEADER_H + PAD
+                p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                           f"{self._day_count(row)} photos")
+                p.setPen(QPen(QColor(theme.accent), 2))
+                p.drawLine(PAD + 2, band.bottom(), self.width() - PAD - 2, band.bottom())
+                cy += height + PAD
                 continue
 
             for col, idx in enumerate(payload):
                 cx = PAD + col * (CELL_W + PAD)
                 self._paint_cell(p, idx, cx, cy)
-            cy += FULL_H + PAD
+            cy += height + PAD
 
         self._paint_chrome(p, n)
         p.end()
@@ -286,6 +358,17 @@ class GridPanel(QWidget):
         img_rect = QRect(cx, cy, CELL_W, CELL_H)
 
         p.fillRect(cell_rect, _CELL_BG)
+
+        group = self._groups.get(idx)
+        if group:
+            _, size, rank = group
+            p.fillRect(cell_rect, _GROUP_TINT)
+            p.setPen(QPen(_GROUP_EDGE, 2))
+            p.drawLine(cx, cy, cx + CELL_W, cy)
+            if rank == 0:
+                p.drawLine(cx, cy, cx, cy + FULL_H)
+            if rank == size - 1:
+                p.drawLine(cx + CELL_W, cy, cx + CELL_W, cy + FULL_H)
 
         path = self.state.images[idx]
         thumb = self.loader.get_thumbnail(path)
@@ -330,6 +413,17 @@ class GridPanel(QWidget):
                 p.setFont(font)
                 p.setPen(badge_fg)
                 p.drawText(cx + CELL_W - bsz, cy, bsz, bsz, Qt.AlignmentFlag.AlignCenter, letter)
+
+        if group and group[2] == 0:
+            badge = f"×{group[1]}"
+            font = QFont()
+            font.setPointSize(8)
+            font.setBold(True)
+            p.setFont(font)
+            width = p.fontMetrics().horizontalAdvance(badge) + 10
+            p.fillRect(cx + 2, cy + 2, width, 15, QColor(30, 60, 110, 220))
+            p.setPen(QColor(170, 205, 255))
+            p.drawText(cx + 2, cy + 2, width, 15, Qt.AlignmentFlag.AlignCenter, badge)
 
         if idx == self._sel:
             pen = QPen(theme.accent, 3)
@@ -399,4 +493,7 @@ class GridPanel(QWidget):
                 self.image_confirmed.emit(idx)
 
     def _on_thumb_ready(self, _path, _pixmap) -> None:
+        self._thumbs_seen += 1
+        if settings.group_similar and self._thumbs_seen % 8 == 0:
+            self.refresh_groups()
         self.update()

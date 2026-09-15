@@ -25,7 +25,7 @@ from .history import History, HistoryWorker, Item, OpRecord, pool as history_poo
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
-from . import exif, session
+from . import exif, session, similar
 from .rotate import RotateError, rotate_file
 from .share import to_clipboard
 from .state import AppState, Mark, SortKey
@@ -289,6 +289,7 @@ class HelpOverlay(_BaseOverlay):
             ("k · l · →",   "next image"),
             ("gg",           "first image"),
             ("n / N",        "next / prev day"),
+            ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
         ]),
         ("PANELS & LAYOUT", [
@@ -356,6 +357,7 @@ class HelpOverlay(_BaseOverlay):
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
             ("zg",           "group grid by date"),
+            ("zb",           "highlight lookalike runs"),
             ("?",            "this help"),
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
@@ -1748,6 +1750,29 @@ class MainWindow(QMainWindow):
         if self._pending_yank is not None:
             self._flash(to_clipboard([self._pending_yank]), 3000)
 
+    def _toggle_group_similar(self) -> None:
+        on = settings.toggle_group_similar()
+        for gp in self._grid_panels:
+            gp.refresh_groups()
+            gp.update()
+        self._update_status()
+        self._flash(f"Lookalike grouping: {'on' if on else 'off'}", 2500)
+
+    def _jump_group(self, slot: int, forward: bool) -> None:
+        if self._slot_mode[slot] != "grid":
+            self._flash("Lookalike jumps work in grid view.", 2000)
+            return
+        gp = self._grid_panels[slot]
+        gp.refresh_groups()
+        target = gp.jump_group(forward)
+        if target is None:
+            self._flash("No more lookalike runs that way.", 2000)
+            return
+        gp.set_selection(target)
+        bounds = gp.group_bounds(target)
+        if bounds:
+            self._flash(f"{bounds[1] - bounds[0] + 1} similar shots", 2000)
+
     def _toggle_group_by_date(self) -> None:
         on = settings.toggle_group_by_date()
         if on:
@@ -2140,6 +2165,8 @@ class MainWindow(QMainWindow):
             parts.append("no-save")
         if not settings.group_by_date:
             parts.append("ungrouped")
+        if not settings.group_similar:
+            parts.append("no-lookalike")
         if self._pending_op and self._pending_sel:
             parts.append(f"picking {self._pending_op} dest for {_sel_labels[self._pending_sel]}")
         elif active_sels:
@@ -2534,6 +2561,8 @@ class MainWindow(QMainWindow):
                 self._toggle_persist_marks()
             elif key == Qt.Key.Key_G and not ctrl and not shift:
                 self._toggle_group_by_date()
+            elif key == Qt.Key.Key_B and not ctrl and not shift:
+                self._toggle_group_similar()
             else:
                 self._flash("chord cancelled", 1500)
                 self.keyPressEvent(event)
@@ -2687,6 +2716,8 @@ class MainWindow(QMainWindow):
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
+        elif key == Qt.Key.Key_W:
+            self._jump_group(slot, not shift)
         elif key == Qt.Key.Key_Y:
             self._yank(slot)
         elif key == Qt.Key.Key_N:
@@ -2798,6 +2829,8 @@ class MainWindow(QMainWindow):
             self._help_overlay.show_centered()
         elif key == Qt.Key.Key_Slash:
             self._help_overlay.show_centered(search=True)
+        elif key == Qt.Key.Key_W:
+            self._jump_group(slot, not shift)
         elif key == Qt.Key.Key_Y:
             self._yank(slot)
         elif key == Qt.Key.Key_N:

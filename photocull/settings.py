@@ -7,6 +7,7 @@ dynamic_select: bool = False  # marking an image also advances to the next one
 date_source: str = "capture"  # "capture" (EXIF) or "mtime" for date sorting
 persist_marks: bool = True    # remember marks/selections per directory
 group_by_date: bool = True    # date headers in the grid
+group_similar: bool = True    # highlight runs of near-identical shots
 
 
 def is_hidden(path: Path) -> bool:
@@ -15,6 +16,7 @@ def is_hidden(path: Path) -> bool:
 
 def load_persisted() -> None:
     global show_hidden, dynamic_select, date_source, persist_marks, group_by_date
+    global group_similar
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
@@ -22,6 +24,7 @@ def load_persisted() -> None:
         date_source = "mtime" if s.value("date_source", "capture") == "mtime" else "capture"
         persist_marks = s.value("persist_marks", True) not in (False, "false")
         group_by_date = s.value("group_by_date", True) not in (False, "false")
+        group_similar = s.value("group_similar", True) not in (False, "false")
     except Exception:
         pass
 
@@ -94,3 +97,17 @@ def set_group_by_date(value: bool) -> None:
 def toggle_group_by_date() -> bool:
     set_group_by_date(not group_by_date)
     return group_by_date
+
+
+def set_group_similar(value: bool) -> None:
+    global group_similar
+    group_similar = value
+    try:
+        QSettings("photocull", "photocull").setValue("group_similar", value)
+    except Exception:
+        pass
+
+
+def toggle_group_similar() -> bool:
+    set_group_similar(not group_similar)
+    return group_similar
