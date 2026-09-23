@@ -613,8 +613,8 @@ class HelpOverlay(_BaseOverlay):
 # ── chord menu ────────────────────────────────────────────────────────────────
 
 class ChordOverlay(_BaseOverlay):
-    """What the z prefix can do, shown while the chord is pending. Display only
-    — the window keeps the keyboard and resolves the second key itself."""
+    """What a chord prefix can do, shown while the chord is pending. Display
+    only — the window keeps the keyboard and resolves the second key itself."""
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -622,7 +622,7 @@ class ChordOverlay(_BaseOverlay):
         self._vbox.setContentsMargins(18, 14, 22, 14)
         self._vbox.setSpacing(0)
 
-    def show_menu(self, entries: list[tuple[str, str, str]]) -> None:
+    def show_menu(self, prefix: str, entries: list[tuple[str, str, str]]) -> None:
         while self._vbox.count():
             item = self._vbox.takeAt(0)
             w = item.widget()
@@ -630,7 +630,7 @@ class ChordOverlay(_BaseOverlay):
                 w.setParent(None)
                 w.deleteLater()
 
-        title = QLabel("z —")
+        title = QLabel(f"{prefix} —")
         title.setStyleSheet(
             f"color:{theme.accent_hex};font:900 12px monospace;letter-spacing:2px;"
             "background:transparent;padding-bottom:8px;"
@@ -957,7 +957,7 @@ class MainWindow(QMainWindow):
         self._chord_menu.hide()
 
     def _show_chord_menu(self) -> None:
-        self._chord_menu.show_menu([
+        self._chord_menu.show_menu("z", [
             ("h", "hidden files", "shown" if settings.show_hidden else "hidden"),
             ("d", "marking", "dynamic" if settings.dynamic_select else "static"),
             ("s", "date sort", "shot time" if settings.date_source == "capture" else "file time"),
