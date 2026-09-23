@@ -42,6 +42,9 @@ class SortKey(Enum):
         return keys[(keys.index(self) + 1) % len(keys)]
 
 
+DEFAULT_SORT = SortKey.DATE_NEWEST
+
+
 def _mtime(path: Path) -> float:
     try:
         return path.stat().st_mtime
@@ -84,7 +87,7 @@ class AppState:
     images: list[Path]
     marks: dict[Path, Mark] = field(default_factory=dict)       # DELETE only
     selections: dict[Path, Mark] = field(default_factory=dict)  # SELECT_A/B/C only
-    sort_key: SortKey = field(default_factory=lambda: SortKey.DATE_OLDEST)
+    sort_key: SortKey = DEFAULT_SORT
     focus_mark: Mark | None = None                # selection currently isolated
     full_images: list[Path] | None = None         # whole list, stashed while focused
 
@@ -101,7 +104,7 @@ class AppState:
             and (settings.show_hidden or not settings.is_hidden(p))
         ]
         state = cls(directory=path, images=images)
-        state.sort(SortKey.DATE_OLDEST)
+        state.sort(DEFAULT_SORT)
         return state
 
     @classmethod
@@ -113,7 +116,7 @@ class AppState:
         ]
         directory = valid[0].parent if valid else Path.cwd()
         state = cls(directory=directory, images=valid)
-        state.sort(SortKey.DATE_OLDEST)
+        state.sort(DEFAULT_SORT)
         return state
 
     def sort(self, key: SortKey) -> None:

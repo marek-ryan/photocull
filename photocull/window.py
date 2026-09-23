@@ -28,7 +28,7 @@ from .loader import ImageLoader
 from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
 from .share import to_clipboard
-from .state import AppState, Mark, SortKey
+from .state import DEFAULT_SORT, AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
 
 
@@ -2425,7 +2425,7 @@ class MainWindow(QMainWindow):
         src = settings.toggle_date_source()
         key = self.state.sort_key
         if key not in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST):
-            key = SortKey.DATE_OLDEST   # otherwise the chord looks like a dead key
+            key = DEFAULT_SORT   # otherwise the chord looks like a dead key
         self._resort(key)
         label = "EXIF capture time" if src == "capture" else "file mtime"
         self._flash(f"Date sort: {label}", 2500)
