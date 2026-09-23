@@ -316,7 +316,9 @@ class HelpOverlay(_BaseOverlay):
         ("SELECT & FILE OPS", [
             ("Space",        "toggle selection A"),
             ("a",            "select all / none (A)"),
-            ("y",            "copy image to clipboard"),
+            ("y",            "menu of the y options"),
+            ("yy",           "copy image to clipboard"),
+            ("yn / yp",      "copy file name / full path"),
             ("Ctrl+Space / e (grid)", "whole row into A / B"),
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
@@ -965,6 +967,15 @@ class MainWindow(QMainWindow):
             ("g", "group by day", "on" if settings.group_by_date else "off"),
             ("b", "lookalike runs", "on" if settings.group_similar else "off"),
             ("f", "find duplicates", ""),
+        ])
+
+    def _start_yank_chord(self) -> None:
+        self._chord_prefix = "y"
+        self._chord_timer.start()
+        self._chord_menu.show_menu("y", [
+            ("y", "image", ""),
+            ("n", "file name", ""),
+            ("p", "full path", ""),
         ])
 
     def _toggle_hidden(self) -> None:
@@ -1826,6 +1837,14 @@ class MainWindow(QMainWindow):
         self._pending_sel = None
         self._sel_picker.show_for("yank", active, self.state,
                                   focus_label=f"This photo   {path.name}" if path else None)
+
+    def _yank_text(self, slot: int, full_path: bool) -> None:
+        path = self._current_path(slot)
+        if path is None:
+            return
+        text = str(path) if full_path else path.name
+        QApplication.clipboard().setText(text)
+        self._flash(f"Copied {text}", 3000)
 
     def _on_yank_focus(self) -> None:
         self._pending_op = None
@@ -2710,6 +2729,24 @@ class MainWindow(QMainWindow):
                 self.keyPressEvent(event)
             return
 
+        # y chords
+        if self._chord_prefix == "y":
+            self._chord_timer.stop()
+            self._chord_prefix = None
+            self._chord_menu.hide()
+            if key == Qt.Key.Key_Escape:
+                return
+            if key == Qt.Key.Key_Y and not ctrl and not shift:
+                self._yank(slot)
+            elif key == Qt.Key.Key_N and not ctrl and not shift:
+                self._yank_text(slot, full_path=False)
+            elif key == Qt.Key.Key_P and not ctrl and not shift:
+                self._yank_text(slot, full_path=True)
+            else:
+                self._flash("chord cancelled", 1500)
+                self.keyPressEvent(event)
+            return
+
         if key == Qt.Key.Key_T and not ctrl and not shift:
             self._cycle_theme()
             return
@@ -2861,7 +2898,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_W:
             self._jump_group(slot, not shift)
         elif key == Qt.Key.Key_Y:
-            self._yank(slot)
+            self._start_yank_chord()
         elif key == Qt.Key.Key_N:
             self._jump_day(slot, not shift)
         elif key == Qt.Key.Key_Q:
@@ -2974,7 +3011,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_W:
             self._jump_group(slot, not shift)
         elif key == Qt.Key.Key_Y:
-            self._yank(slot)
+            self._start_yank_chord()
         elif key == Qt.Key.Key_N:
             self._jump_day(slot, not shift)
         elif key == Qt.Key.Key_Q:
