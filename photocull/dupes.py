@@ -126,8 +126,7 @@ def find(paths: list[Path], directory: Path,
         for other in candidates[i + 1:]:
             if dims[other] != dims[first] or root(first) == root(other):
                 continue
-            a, b = similar.hash_of(first), similar.hash_of(other)
-            if bin(a ^ b).count("1") > NEAR_DISTANCE:
+            if similar.distance(similar.hash_of(first), similar.hash_of(other)) > NEAR_DISTANCE:
                 continue
             pa, pb = thumb(first), thumb(other)
             if pa is None or pb is None or pa[0] != pb[0]:

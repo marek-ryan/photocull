@@ -1,8 +1,11 @@
 """Perceptual fingerprints, used to group shots of the same thing.
 
-A dHash: shrink to 9x8 greyscale, compare each pixel with its right-hand
-neighbour, keep the 64 comparison bits. Two photos of the same scene differ in
-only a handful of bits. No model, no network — it is arithmetic on a thumbnail.
+A dHash in both directions: shrink to 9x8 greyscale and compare each pixel
+with its right-hand neighbour, then to 8x9 and compare with the one below.
+64 bits each. Two photos of the same scene differ in only a handful of bits
+in both halves. One direction alone is not enough: unrelated photos with the
+same left-right shading (a bright centre, dark edges) hash alike across but
+not down. No model, no network — it is arithmetic on a thumbnail.
 """
 
 import hashlib
@@ -19,7 +22,8 @@ from .loader import _disk_key
 _CACHE_DIR = paths.CACHE / "phash"
 
 HASH_W, HASH_H = 9, 8
-MAX_DISTANCE = 12       # bits out of 64 — same scene, different frame
+MAX_DISTANCE = 12       # bits out of 64, in each direction — same scene, different frame
+_HALF = (1 << 64) - 1
 
 # directory -> {filename: [mtime_ms, size, hash | None]}
 _LOADED: dict[Path, dict[str, list]] = {}
@@ -43,13 +47,17 @@ def _fingerprint(path: Path) -> tuple[bool, int | None]:
         return False, None
     try:
         with Image.open(source) as img:
-            img.draft("L", (HASH_W * 4, HASH_H * 4))   # let the JPEG decoder shrink
-            small = img.convert("L").resize((HASH_W, HASH_H), Image.Resampling.BILINEAR)
-            px = small.load()
+            img.draft("L", (HASH_W * 4, HASH_W * 4))   # let the JPEG decoder shrink
+            grey = img.convert("L")
+            across = grey.resize((HASH_W, HASH_H), Image.Resampling.BILINEAR).load()
+            down = grey.resize((HASH_H, HASH_W), Image.Resampling.BILINEAR).load()
             bits = 0
             for y in range(HASH_H):
                 for x in range(HASH_W - 1):
-                    bits = (bits << 1) | int(px[x, y] > px[x + 1, y])
+                    bits = (bits << 1) | int(across[x, y] > across[x + 1, y])
+            for y in range(HASH_W - 1):
+                for x in range(HASH_H):
+                    bits = (bits << 1) | int(down[x, y] > down[x, y + 1])
         return True, bits
     except Exception:
         return False, None
@@ -63,7 +71,7 @@ def load_dir(directory: Path, paths: list[Path]) -> None:
     stored: dict[str, list] = {}
     try:
         data = json.loads(_cache_file(directory).read_text())
-        if data.get("v") == 1:
+        if data.get("v") == 2:   # v1 held the across hash only
             stored = data.get("files", {})
     except Exception:
         pass
@@ -97,7 +105,7 @@ def _write(directory: Path, entries: dict[str, list]) -> None:
         _CACHE_DIR.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(_CACHE_DIR))
         with os.fdopen(fd, "w") as fh:
-            json.dump({"v": 1, "files": entries}, fh)
+            json.dump({"v": 2, "files": entries}, fh)
         os.replace(tmp, _cache_file(directory))
     except Exception:
         pass
@@ -108,13 +116,22 @@ def hash_of(path: Path) -> int | None:
     return entry[2] if entry else None
 
 
+def _halves(bits: int) -> tuple[int, int]:
+    return bits >> 64, bits & _HALF
+
+
 def informative(bits: int | None) -> bool:
     """A flat image — a blank wall, a black frame — hashes to almost all zeros
-    or all ones and would match every other flat image. Refuse to compare those."""
+    or all ones and would match every other flat image. Refuse to compare those.
+    Both directions have to carry detail."""
     if bits is None:
         return False
-    ones = bin(bits).count("1")
-    return 8 <= ones <= 56
+    return all(8 <= bin(half).count("1") <= 56 for half in _halves(bits))
+
+
+def distance(a: int, b: int) -> int:
+    """How many bits two fingerprints differ by, in the worse direction."""
+    return max(bin(x ^ y).count("1") for x, y in zip(_halves(a), _halves(b)))
 
 
 def alike(a: Path, b: Path) -> bool:
@@ -122,7 +139,7 @@ def alike(a: Path, b: Path) -> bool:
     ha, hb = hash_of(a), hash_of(b)
     if not informative(ha) or not informative(hb):
         return False
-    return bin(ha ^ hb).count("1") <= MAX_DISTANCE
+    return distance(ha, hb) <= MAX_DISTANCE
 
 
 def thumb_pixels(path: Path) -> tuple[tuple[int, int], bytes] | None:
