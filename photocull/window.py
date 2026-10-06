@@ -285,8 +285,8 @@ class HelpOverlay(_BaseOverlay):
 
     _SECTIONS = [
         ("NAVIGATE", [
-            ("j · h · ←",   "prev image"),
-            ("k · l · →",   "next image"),
+            ("j · h",        "prev image"),
+            ("k · l",        "next image"),
             ("gg",           "first image"),
             ("n / N",        "next / prev day"),
             ("w / W",        "next / prev lookalike run"),
@@ -383,6 +383,7 @@ class HelpOverlay(_BaseOverlay):
         self.move(x, y)
         self._input.clear()
         self._populate("")
+        self._scroll.verticalScrollBar().setValue(0)
         self.show()
         self.raise_()
         if search:
@@ -460,11 +461,25 @@ class HelpOverlay(_BaseOverlay):
         self._grid.setContentsMargins(14, 14, 14, 14)
         self._grid.setSpacing(10)
 
+        # On a short window the sheet scrolls; squeezed, the tallest card
+        # clipped its key labels.
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setWidget(self._body)
+        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet(f"""
+            QScrollArea{{border:none;background:{self._BG};}}
+            QScrollBar:vertical{{background:#181818;width:6px;border:none;}}
+            QScrollBar::handle:vertical{{background:#333;border-radius:3px;min-height:20px;}}
+            QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}
+        """)
+
         root.addWidget(header)
         root.addWidget(sep)
         root.addWidget(search_bar)
         root.addWidget(sep2)
-        root.addWidget(self._body, stretch=1)
+        root.addWidget(self._scroll, stretch=1)
 
     # ── search ────────────────────────────────────────────────────────────────
 
@@ -595,6 +610,12 @@ class HelpOverlay(_BaseOverlay):
             return
         if key == Qt.Key.Key_Slash:
             self._focus_search()
+            return
+        step = {Qt.Key.Key_J: 60, Qt.Key.Key_Down: 60,
+                Qt.Key.Key_K: -60, Qt.Key.Key_Up: -60}.get(key)
+        if step:
+            bar = self._scroll.verticalScrollBar()
+            bar.setValue(bar.value() + step)
             return
         super().keyPressEvent(event)
 
