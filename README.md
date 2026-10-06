@@ -78,7 +78,7 @@ pipx install git+https://github.com/marek-ryan/photocull
 photocull ~/Pictures/some-folder
 ```
 
-To try it on the demo folder from the screenshots, from a clone:
+To try it on the demo folder from the screenshots, from a clone. The script only writes into a new or empty folder and never deletes anything:
 
 ```sh
 python scripts/build_demo.py demo     # downloads 30 Unsplash photos

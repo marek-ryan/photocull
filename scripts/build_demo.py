@@ -8,10 +8,12 @@ something to find. A few side folders give the browser something to show.
     python scripts/build_demo.py demo
     photocull "demo/Pictures/Trip 2025"
 
+It only ever writes into a folder that is new or empty, and never deletes or
+overwrites anything, so pointing it at a real folder by mistake does nothing.
 Photographer credits for every photo land in demo/.sources.json.
 """
 
-import io
+import argparse
 import json
 import os
 import shutil
@@ -103,12 +105,12 @@ def save(img: Image.Image, path: Path, shot: datetime) -> None:
     os.utime(path, (ts, ts))
 
 
-def main(home: Path) -> None:
-    cache = home / ".download-cache"
+def build(home: Path, cache: Path) -> None:
+    if home.exists() and (not home.is_dir() or any(home.iterdir())):
+        sys.exit(f"{home} already exists and is not an empty folder. Nothing was written; give a new one.")
+    home.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
     trip = home / "Pictures" / "Trip 2025"
-    if trip.exists():
-        shutil.rmtree(trip)
     trip.mkdir(parents=True)
 
     sources = {}
@@ -133,8 +135,6 @@ def main(home: Path) -> None:
 
     for folder, ids in SIDE_FOLDERS.items():
         target = home / folder
-        if target.exists():
-            shutil.rmtree(target)
         target.mkdir(parents=True)
         for i, pid in enumerate(ids):
             small = fetch(pid, cache).resize((1200, 800), Image.Resampling.LANCZOS)
@@ -149,5 +149,15 @@ def main(home: Path) -> None:
     print(f"{len(list(trip.iterdir()))} files in {trip}")
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build a folder of stock photos to try photocull on.")
+    parser.add_argument("target", type=Path, help="a new or empty folder")
+    parser.add_argument("--cache", type=Path,
+                        help="keep downloads here between builds (default: inside target)")
+    args = parser.parse_args()
+    home = args.target.resolve()
+    build(home, (args.cache or home / ".download-cache").resolve())
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main()
