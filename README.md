@@ -1,42 +1,108 @@
 # photocull
 
-Keyboard-centric photo culling tool. Browse folders, mark keepers/rejects/alternates, move or copy selections to output directories.
+Keyboard-driven photo culler. Open a folder straight off a camera or phone, reject the bad shots, sort the keepers into up to three selections, then move, copy or trash each set without touching the mouse.
 
-## Requirements
+![Grid view of a three-day trip: one band per day, burst runs tinted with a x4 / x3 badge, rejects dimmed with DEL, keepers badged A, B and C](images/grid.jpg)
 
-- Python 3.11+
-- PyQt6
-- `pillow-heif` (HEIC support)
-- `send2trash`
+No catalog and no import step. It works on the folder as it is, and nothing leaves the folder until I confirm it.
 
-## Installation
+## The culling workflow
 
-**Binary:**
+### 1. Open a folder
+
+- `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo, no argument opens the folder browser.
+- Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
+- `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
+- Launching it again with a path hands the path to the window already open instead of starting a second one.
+- JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
+
+### 2. Find the bursts and the copies
+
+- Enter opens the grid, one band per shooting day (`zg` turns the bands off). `n` / `N` jump between days.
+- Runs of near-identical neighbors get a tint and an `xN` badge (`zb` toggles it). `w` / `W` jump from run to run.
+- `zf` finds duplicate copies, byte-identical or the same picture re-encoded, keeps one of each set and delete-marks the rest after a y/n prompt.
+- In the 36-photo demo folder above, the grid picks out both bursts (4 and 3 frames), and `zf` finds the one copy, `IMG_4716 (1).JPG`. That pair is the `x2` run.
+
+### 3. Compare
+
+![Four-up compare of a four-frame burst: two frames marked DELETE, the keeper in selection A](images/compare.jpg)
+
+- `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, Tab or Shift+hjkl moves the focus.
+- `+` / `-` zoom the active panel up to 12x, arrows pan, `0` resets.
+- `p` is preview mode: the grid on the left, the photo under the cursor large on the right. `f` hides the grid.
+
+![Preview mode: grid on the left, the selected burst frame on the right](images/preview.jpg)
+
+### 4. Mark
+
+- `x` puts a delete mark on a photo. Nothing is deleted until Ctrl+D, and that asks first.
+- Space, `e` and `r` put a photo in selection A, B or C. A photo sits in one selection at a time.
+- In the grid Ctrl+X, Ctrl+Space and Ctrl+E put the whole row on delete, A or B.
+- `zd` turns on dynamic marking: every mark also steps to the next photo.
+- `v` narrows the folder to one selection in a 2-up view, for a second pass over the keepers.
+- Marks and selections are saved per folder and come back the next time it is opened (`zm` turns this off).
+
+### 5. Act on it
+
+![Picking a move destination in the three-pane browser](images/browser.png)
+
+- `m` / `c` move or copy a selection. A ranger-style three-pane browser picks the destination: h/l for parent and child, `n` makes a folder, `m{c}` sets a bookmark and `'{c}` jumps to it.
+- `d` trashes a selection, Ctrl+D trashes everything marked `x`. Both go through the desktop trash (Send2Trash) on a worker thread, never a plain delete.
+- Ctrl+U / Ctrl+R undo and redo the last 5 moves, copies and rotations. Trashing clears the history, since the trash has no restore call to undo it with.
+- `R` rotates 90 degrees clockwise on disk, lossless through jpegtran for JPEGs when it is installed.
+- `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
+
+`?` shows all 64 bindings and `/` searches them.
+
+![Keyboard shortcut sheet](images/help.png)
+
+## How it works
+
+- 7,391 lines of Python over 19 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
+- Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. An edited file invalidates its own cache entries.
+- Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
+- Lookalike runs use a dHash in both directions: the cached thumbnail shrunk to 9x8 grayscale with each pixel compared to its right neighbor, then to 8x9 with each pixel compared to the one below. Adjacent shots within 12 bits in both halves form a run, and near-flat frames (a blank wall, a black frame) are never compared. No model and no network, just arithmetic on a thumbnail.
+- The second direction is there because one is not enough. Smooth, vignetted shots share the same left-right shading, and across the 435 pairs of unrelated photos in the demo folder the horizontal hash alone put 15 inside the cutoff. With both directions none pass, while burst frames still sit 1 to 3 bits apart.
+- Duplicates are byte-identical when size and the SHA-1 of the first and last 64 KB match. A re-encoded copy has to pass three checks: dHash within 4 bits both ways, the same dimensions, and a mean thumbnail difference of at most 3 out of 255. Union-find merges the pairs into sets. The keeper is a real file over a symlink, one I have not marked, then the largest, then the shortest name.
+- Marks are saved to `~/.local/share/photocull/sessions.json` (or under `$XDG_DATA_HOME`) with each file's mtime and size, so a photo edited elsewhere drops its stale mark instead of carrying it. Writes are atomic with fsync, and two windows on the same folder merge their marks rather than the last one winning.
+- Rotation folds any existing EXIF orientation into the pixels and resets the tag, so every viewer shows the same thing.
+- Trash, move, copy, undo and quit all go through a y/n prompt that defaults to no. A stray Enter or Esc does nothing.
+
+## Run it
+
+Python 3.11+. Developed on Linux under Wayland.
 
 ```sh
-pipx install .
-# or
-pip install -e .
+pipx install git+https://github.com/marek-ryan/photocull
+photocull ~/Pictures/some-folder
 ```
 
-**Launcher / Rofi integration:**
+To try it on the demo folder from the screenshots, from a clone:
 
 ```sh
-./scripts/install-desktop.sh
+python scripts/build_demo.py demo     # downloads 30 Unsplash photos
+photocull "demo/Pictures/Trip 2025"
 ```
 
-Resolves the `photocull` binary from `PATH` and installs a `.desktop` entry to `$XDG_DATA_HOME/applications/` (default: `~/.local/share/applications/`).
+Tests: `pip install -e '.[test]'`, then `pytest`. 37 tests cover the folder state, saved sessions, EXIF dates, lookalike runs, duplicate finding and rotation, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
 
-**Set as default image handler (optional):**
+Optional:
+
+- `jpegtran` (libjpeg-turbo) for lossless JPEG rotation. Without it JPEG rotation re-encodes at quality 95.
+- `./scripts/install-desktop.sh` adds a `.desktop` entry and icon so photocull shows up in app launchers. To make it the default image viewer:
 
 ```sh
 xdg-mime default photocull.desktop image/jpeg image/heic image/heif image/png image/webp
 ```
 
-## Usage
+## Limits
 
-```sh
-photocull [directory]
-```
+- Linux only so far. The single-instance handoff uses a Unix socket, and it has only been run under Wayland.
+- Runs only join neighbors in the current sort order, so a burst split by another photo shows as two runs.
 
-Open a folder of JPEGs or HEICs. Use keyboard shortcuts to mark images, then move or copy selections to an output folder. Press `?` inside the app for the full keybind reference.
+## Stack
+
+Python, PyQt6, Pillow, pillow-heif, Send2Trash. jpegtran optional.
+
+Screenshot photos are from [Unsplash](https://unsplash.com/license) via [Lorem Picsum](https://picsum.photos), used under the Unsplash License. The burst frames and the duplicate were made from those photos for the demo. `scripts/build_demo.py` rebuilds the folder and writes each photographer's name to `demo/.sources.json`.
