@@ -13,10 +13,10 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import paths
 from .loader import _disk_key
 
-_CACHE_DIR = Path.home() / ".cache" / "photocull" / "phash"
-_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+_CACHE_DIR = paths.CACHE / "phash"
 
 HASH_W, HASH_H = 9, 8
 MAX_DISTANCE = 12       # bits out of 64 — same scene, different frame
@@ -94,6 +94,7 @@ def load_dir(directory: Path, paths: list[Path]) -> None:
 
 def _write(directory: Path, entries: dict[str, list]) -> None:
     try:
+        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(_CACHE_DIR))
         with os.fdopen(fd, "w") as fh:
             json.dump({"v": 1, "files": entries}, fh)

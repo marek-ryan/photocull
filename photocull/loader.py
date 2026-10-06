@@ -8,6 +8,8 @@ from PIL import Image, ImageOps
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 
+from . import paths
+
 try:
     from pillow_heif import register_heif_opener
     register_heif_opener()
@@ -20,8 +22,7 @@ FULL_MAX_SIZE  = (2560, 2560)   # sufficient for culling + zoom; avoids 12MP in 
 FULL_CACHE_MAX = 12
 
 # Persistent thumbnail cache — keyed by path+mtime, auto-invalidates on edit
-_DISK_CACHE = Path.home() / ".cache" / "photocull" / "thumbs"
-_DISK_CACHE.mkdir(parents=True, exist_ok=True)
+_DISK_CACHE = paths.CACHE / "thumbs"
 
 
 def _stamp(path: Path) -> tuple:

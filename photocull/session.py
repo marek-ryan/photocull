@@ -12,12 +12,10 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import paths
 from .state import Mark
 
-_FILE = (
-    Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    / "photocull" / "sessions.json"
-)
+_FILE = paths.DATA / "sessions.json"
 
 MAX_DIRS = 60
 

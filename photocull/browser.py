@@ -2,7 +2,6 @@
 File browser for directory navigation and move/copy destination picking.
 """
 import json
-import os
 import shutil
 from pathlib import Path
 
@@ -14,7 +13,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .state import SUPPORTED_EXTS
-from . import settings, theme
+from . import paths, settings, theme
 
 
 # ── Shared browser state ──────────────────────────────────────────────────────
@@ -22,10 +21,7 @@ from . import settings, theme
 _MARKS: dict[str, Path] = {}   # char → absolute directory path
 _PREV_DIR: Path | None = None  # last directory before most recent navigation
 
-_MARKS_FILE = (
-    Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    / "photocull" / "marks.json"
-)
+_MARKS_FILE = paths.DATA / "marks.json"
 
 
 def _load_marks() -> None:

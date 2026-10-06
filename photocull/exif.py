@@ -13,8 +13,9 @@ from pathlib import Path
 
 from PIL import Image
 
-_CACHE_DIR = Path.home() / ".cache" / "photocull" / "exif"
-_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+from . import paths
+
+_CACHE_DIR = paths.CACHE / "exif"
 
 # PNG/BMP omitted on purpose: getexif() on them forces a full decode.
 _EXIF_EXTS = {".jpg", ".jpeg", ".heic", ".heif", ".tif", ".tiff", ".webp"}
@@ -92,6 +93,7 @@ def load_dir(directory: Path, paths: list[Path]) -> None:
 
 def _write(directory: Path, entries: dict[str, list]) -> None:
     try:
+        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(_CACHE_DIR))
         with os.fdopen(fd, "w") as fh:
             json.dump({"v": 1, "files": entries}, fh)

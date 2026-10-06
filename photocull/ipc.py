@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal
 
-SOCKET_PATH = Path.home() / ".cache" / "photocull" / "photocull.sock"
+from .paths import SOCKET as SOCKET_PATH
 
 
 def try_send(path: Path) -> bool:
@@ -53,10 +53,18 @@ class IPCServer(QObject):
             finally:
                 probe.close()
 
-        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._server.setblocking(False)
-        self._server.bind(str(SOCKET_PATH))
-        self._server.listen(5)
+        # A path over the AF_UNIX limit (about 107 bytes) or a read-only dir
+        # makes bind fail. Handoffs are a convenience, so carry on without.
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            SOCKET_PATH.parent.mkdir(parents=True, exist_ok=True)
+            server.bind(str(SOCKET_PATH))
+            server.listen(5)
+        except OSError:
+            server.close()
+            return
+        server.setblocking(False)
+        self._server = server
 
         self._notifier = QSocketNotifier(
             self._server.fileno(),
