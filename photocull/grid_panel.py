@@ -451,17 +451,18 @@ class GridPanel(QWidget):
             p.setPen(pen)
             p.drawRect(self.rect().adjusted(1, 1, -2, -2))
 
-        # Hint line at bottom right
-        p.setPen(_HINT_FG)
+        # Hint line at bottom right. It lands on top of whatever row is partly
+        # in view, so it gets a backing to stay readable over a thumbnail.
         font = QFont()
         font.setPointSize(8)
         p.setFont(font)
         hint = f"{self._sel + 1}/{n}  hjkl navigate · Enter select · Esc cancel"
-        p.drawText(
-            self.rect().adjusted(0, 0, -8, -6),
-            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight,
-            hint,
-        )
+        fm = p.fontMetrics()
+        w, h = fm.horizontalAdvance(hint) + 12, fm.height() + 4
+        box = QRect(self.width() - w - 6, self.height() - h - 4, w, h)
+        p.fillRect(box, QColor(10, 10, 10, 215))
+        p.setPen(_HINT_FG)
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, hint)
 
     # ── events ────────────────────────────────────────────────────────────────
 
