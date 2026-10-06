@@ -277,6 +277,7 @@ class HelpOverlay(_BaseOverlay):
     _KEY_FG     = "#78bce0"
     _DESC_FG    = "#6a6a7a"
     _CLOSE_FG   = "#484858"
+    _COLS       = 4
 
     _SECTIONS = [
         ("NAVIGATE", [
@@ -452,9 +453,15 @@ class HelpOverlay(_BaseOverlay):
 
         self._body = QWidget()
         self._body.setStyleSheet(f"background:{self._BG};")
-        self._grid = QGridLayout(self._body)
-        self._grid.setContentsMargins(14, 14, 14, 14)
-        self._grid.setSpacing(10)
+        lanes = QHBoxLayout(self._body)
+        lanes.setContentsMargins(14, 14, 14, 14)
+        lanes.setSpacing(10)
+        self._lanes: list[QVBoxLayout] = []
+        for _ in range(self._COLS):
+            lane = QVBoxLayout()
+            lane.setSpacing(10)
+            lanes.addLayout(lane, stretch=1)
+            self._lanes.append(lane)
 
         # On a short window the sheet scrolls; squeezed, the tallest card
         # clipped its key labels.
@@ -498,15 +505,14 @@ class HelpOverlay(_BaseOverlay):
         return keep(self._SECTIONS,
                     lambda e: q in e[0].lower() or q in e[1].lower())
 
-    _COLS = 4
-
     def _populate(self, query: str) -> None:
-        while self._grid.count():
-            item = self._grid.takeAt(0)
-            w = item.widget()
-            if w:
-                w.setParent(None)  # type: ignore[call-overload]
-                w.deleteLater()
+        for lane in self._lanes:
+            while lane.count():
+                item = lane.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.setParent(None)  # type: ignore[call-overload]
+                    w.deleteLater()
 
         sections = self._filtered(query)
         shown = sum(len(items) for _, items in sections)
@@ -521,25 +527,21 @@ class HelpOverlay(_BaseOverlay):
                 color:{self._CLOSE_FG};font-family:monospace;font-size:13px;
                 font-style:italic;background:transparent;
             """)
-            self._grid.addWidget(empty, 0, 0, Qt.AlignmentFlag.AlignTop)
-            self._set_stretch(0, filtering=True)
+            self._lanes[0].addWidget(empty)
+            for lane in self._lanes:
+                lane.addStretch(1)
             return
 
-        for i, (sec_title, items) in enumerate(sections):
-            self._grid.addWidget(self._make_section(sec_title, items),
-                                 i // self._COLS, i % self._COLS)
-        self._set_stretch(len(sections), filtering=bool(query.strip()))
-
-    def _set_stretch(self, n_sections: int, filtering: bool) -> None:
-        """Unfiltered, section cards fill the sheet as they always have.
-        Filtered, they keep their natural height and stay pinned to the top."""
-        rows = -(-n_sections // self._COLS)
-        for c in range(self._COLS):
-            self._grid.setColumnStretch(c, 1)
-        for r in range(self._grid.rowCount() + 1):
-            self._grid.setRowStretch(r, 0 if filtering else int(r < rows))
-        if filtering:
-            self._grid.setRowStretch(rows, 1)
+        # Each card goes to the shortest lane so far. In a plain grid the
+        # tallest card set the height of its whole row and the last card sat
+        # alone on a third one, which no longer fit a 1000 px window.
+        heights = [0] * self._COLS
+        for sec_title, items in sections:
+            lane = heights.index(min(heights))
+            self._lanes[lane].addWidget(self._make_section(sec_title, items))
+            heights[lane] += len(items) + 2   # the title and padding take about two rows
+        for lane in self._lanes:
+            lane.addStretch(1)
 
     def _make_section(self, title: str, items: list) -> QWidget:
         outer = QWidget()
