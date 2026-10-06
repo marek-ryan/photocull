@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser
+from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker
 from . import settings, theme
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
 from .grid_panel import GridPanel
@@ -1717,35 +1717,43 @@ class MainWindow(QMainWindow):
             f"Move {n} selected image{'s' if n != 1 else ''} to trash?",
         ):
             return
-        from send2trash import send2trash
-        deleted, failed = 0, []
-        for path in list(paths):
-            try:
-                send2trash(str(path))
-                deleted += 1
-            except Exception:
-                if path.exists() or not path.parent.is_dir():
-                    failed.append(path)
-                else:
-                    deleted += 1   # already gone — not a ghost to keep listed
-        if deleted:
+        self._start_trash(paths, lambda failed: self._finish_selection_trash(paths, failed))
+
+    def _start_trash(self, paths: list, on_done) -> None:
+        """Trash on a worker: a few hundred files on a slow card would freeze
+        the window. The busy flag keeps move and copy off the same files."""
+        self._ops_busy = True
+        st = self.state
+        worker = TrashWorker(list(paths))
+        worker.signals.done.connect(
+            lambda _n, failed: self._on_trash_done(st, paths, failed, on_done)
+        )
+        self._flash(f"Trashing {len(paths)} image(s)…", 60000)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_trash_done(self, st, paths: list, failed: list, on_done) -> None:
+        self._ops_busy = False
+        if len(failed) < len(paths):
             self._history.clear()   # send2trash has no restore — undo stops here
+        if st.directory != self.state.directory:
+            n = len(paths) - len(failed)
+            self._flash(f"Finished trashing {n} image(s) in the previous folder.", 5000)
+            return
+        on_done(failed)
+
+    def _finish_selection_trash(self, paths: list, failed: list) -> None:
         saved = self._save_panel_paths()
-        for path in paths:
-            if path not in failed:
-                self.loader.invalidate(path)
-        gone = {p.name for p in paths if p not in failed}
-        self.state.remove_images(set(paths) - set(failed))
-        self._save_session(dropped=gone)
-        for path in paths:
-            if path not in failed and self.state.selections.get(path) is mark:
-                self.state.selections.pop(path, None)
+        gone = [p for p in paths if p not in failed]
+        for path in gone:
+            self.loader.invalidate(path)
+        self.state.remove_images(set(gone))
+        self._save_session(dropped={p.name for p in gone})
         self._restore_panel_positions(saved)
         self._clamp_grid_selections()
         self.thumb_bar.rebuild()
         self._refresh_all()
         self._exit_focus_if_empty()
-        msg = f"Deleted {deleted} image{'s' if deleted != 1 else ''}."
+        msg = f"Deleted {len(gone)} image{'s' if len(gone) != 1 else ''}."
         if failed:
             msg += f" {len(failed)} failed."
         self._flash(msg, 5000)
@@ -2590,18 +2598,19 @@ class MainWindow(QMainWindow):
             self._flash("No images marked for deletion.", 3000)
             return
         if self._ask("Confirm deletion", f"Move {count} image(s) to trash?"):
-            saved = self._save_panel_paths()
-            marked = set(self.state.marks)
-            deleted, failed = self.state.execute_delete()
-            if deleted:
-                self._history.clear()   # send2trash has no restore — undo stops here
-            gone = {p.name for p in marked if p not in failed}
-            self._rebuild_after_delete(saved)
-            self._save_session(dropped=gone)
-            msg = f"Deleted {deleted} image(s)."
-            if failed:
-                msg += f" {len(failed)} could not be trashed — still marked."
-            self._flash(msg, 6000)
+            marked = [p for p, m in self.state.marks.items() if m == Mark.DELETE]
+            self._start_trash(marked, lambda failed: self._finish_marked_trash(marked, failed))
+
+    def _finish_marked_trash(self, marked: list, failed: list) -> None:
+        saved = self._save_panel_paths()
+        gone = {p for p in marked if p not in failed}
+        self.state.remove_images(gone)   # what failed stays marked
+        self._rebuild_after_delete(saved)
+        self._save_session(dropped={p.name for p in gone})
+        msg = f"Deleted {len(gone)} image(s)."
+        if failed:
+            msg += f" {len(failed)} could not be trashed — still marked."
+        self._flash(msg, 6000)
 
     def _ask(self, title: str, text: str, detail: str = "") -> bool:
         """Yes/no confirm answered with y or n. Defaults to no, so a stray

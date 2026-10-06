@@ -6,6 +6,20 @@ from send2trash import send2trash
 
 from . import exif, settings
 
+def trash(paths) -> list[Path]:
+    """Send files to the trash and return the ones that could not be trashed.
+    A file already gone is not a failure; a whole directory that disappeared
+    (card pulled, unmounted) very much is."""
+    failed = []
+    for path in paths:
+        try:
+            send2trash(str(path))
+        except Exception:
+            if path.exists() or not path.parent.is_dir():
+                failed.append(path)
+    return failed
+
+
 SUPPORTED_EXTS = {
     ".jpg", ".jpeg", ".png", ".tiff", ".tif",
     ".webp", ".bmp", ".heic", ".heif",
@@ -203,15 +217,7 @@ class AppState:
         their mark and their place in the list — a read-only card or a mount
         with no trash must not look like a successful cull."""
         to_delete = {p for p, m in self.marks.items() if m == Mark.DELETE}
-        failed = []
-        for path in to_delete:
-            try:
-                send2trash(str(path))
-            except Exception:
-                # A file already gone is not a failure; a whole directory that
-                # disappeared (card pulled, unmounted) very much is.
-                if path.exists() or not path.parent.is_dir():
-                    failed.append(path)
+        failed = trash(to_delete)
         ok = to_delete - set(failed)
         self.remove_images(ok)
         self.marks = {p: Mark.DELETE for p in failed}

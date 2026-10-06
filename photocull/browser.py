@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .state import SUPPORTED_EXTS
+from .state import SUPPORTED_EXTS, trash
 from . import paths, settings, theme
 
 
@@ -77,6 +77,19 @@ class FileOpWorker(QRunnable):
             except Exception:
                 failed.append(src)
         self.signals.done.emit(done, failed)
+
+
+class TrashWorker(QRunnable):
+    """Sends files to the trash in a thread pool."""
+
+    def __init__(self, paths: list[Path]):
+        super().__init__()
+        self.signals = _FileOpSignals()
+        self._paths = paths
+
+    def run(self) -> None:
+        failed = trash(self._paths)
+        self.signals.done.emit(len(self._paths) - len(failed), failed)
 
 
 # ── Single-pane file browser (sidebar) ───────────────────────────────────────
