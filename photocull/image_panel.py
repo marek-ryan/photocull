@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
@@ -141,7 +141,6 @@ class ImagePanel(QWidget):
             p.restore()
 
             if self._path and self.state.is_delete(self._path):
-                from PyQt6.QtCore import QRect
                 img_rect = QRect(int(tx), int(ty), int(dw), int(dh))
                 p.fillRect(img_rect.intersected(rect), _DELETE_TINT)
                 font = QFont()

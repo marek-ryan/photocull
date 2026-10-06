@@ -8,6 +8,7 @@ file pickers take the URL; a terminal takes the text.
 import io
 from pathlib import Path
 
+from PIL import Image
 from PyQt6.QtCore import QMimeData, QUrl
 from PyQt6.QtGui import QGuiApplication
 
@@ -35,7 +36,6 @@ def _image_payload(path: Path):
     try:
         if mime:
             return (mime, path.read_bytes()), ""
-        from PIL import Image
         with Image.open(path) as img:
             buf = io.BytesIO()
             img.convert("RGB").save(buf, "JPEG", quality=92)

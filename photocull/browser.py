@@ -571,7 +571,7 @@ class FileBrowserWidget(QWidget):
                 )
                 pl = QLabel(str(path))
                 pl.setStyleSheet(
-                    f"color:#ffffff;font:11px 'JetBrains Mono';background:transparent;"
+                    "color:#ffffff;font:11px 'JetBrains Mono';background:transparent;"
                     if is_cur else
                     f"color:{self._DIR};font:11px 'JetBrains Mono';background:transparent;"
                 )

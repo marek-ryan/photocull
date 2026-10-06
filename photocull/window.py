@@ -1,6 +1,9 @@
+import dataclasses
 import os
 from pathlib import Path
 
+from PIL import Image
+from PIL.ExifTags import TAGS
 from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTime, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
@@ -56,14 +59,6 @@ def _read_metadata(path: Path) -> list[tuple[str, str]]:
         pass
 
     try:
-        try:
-            from pillow_heif import register_heif_opener
-            register_heif_opener()
-        except ImportError:
-            pass
-        from PIL import Image
-        from PIL.ExifTags import TAGS
-
         tag_ids = {name: tid for tid, name in TAGS.items()}
 
         def get(name):
@@ -790,7 +785,7 @@ class SelectionPickerOverlay(_BaseOverlay):
 
             desc_lbl = QLabel(f"Selection {name}   {cnt} image{'s' if cnt != 1 else ''}")
             desc_lbl.setStyleSheet(
-                f"color:#e0e0e0;font:13px monospace;background:transparent;"
+                "color:#e0e0e0;font:13px monospace;background:transparent;"
             )
 
             rl.addWidget(key_lbl)
@@ -2155,7 +2150,6 @@ class MainWindow(QMainWindow):
         self.thumb_bar.rebuild()
         self._refresh_all()
 
-        import dataclasses
         if ok:
             (self._history.push_undo if forward else self._history.push_redo)(
                 dataclasses.replace(rec, items=list(ok)))

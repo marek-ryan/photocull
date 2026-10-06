@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+from send2trash import send2trash
 
 from .state import Mark
 
@@ -95,7 +96,6 @@ class HistoryWorker(QRunnable):
         self._op = op   # "move" | "copy" | "trash"
 
     def run(self) -> None:
-        from send2trash import send2trash
         ok, failed = [], []
         for item, frm, to in self._pairs:
             try:

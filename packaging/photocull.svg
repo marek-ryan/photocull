@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 256 256">
+  <defs>
+    <g id="photo">
+      <rect width="80" height="80" rx="10" fill="#4191eb"/>
+      <circle cx="58" cy="22" r="8" fill="#dce9fb"/>
+      <path d="M6 70 L28 40 L42 56 L52 46 L74 70 Z" fill="#dce9fb"/>
+    </g>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="#16181d"/>
+  <use xlink:href="#photo" x="40" y="40"/>
+  <use xlink:href="#photo" x="136" y="40"/>
+  <use xlink:href="#photo" x="40" y="136"/>
+  <rect x="139" y="139" width="74" height="74" rx="8" fill="#2a1d21" stroke="#e5534b" stroke-width="6"/>
+  <path d="M158 158 L194 194 M194 158 L158 194" stroke="#e5534b" stroke-width="10" stroke-linecap="round"/>
+</svg>
