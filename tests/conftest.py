@@ -1,0 +1,76 @@
+"""Shared fixtures. Every cache and data dir points at a throwaway folder
+before photocull is imported, since its paths are fixed at import time."""
+
+import os
+import random
+import tempfile
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+
+_ROOT = Path(tempfile.mkdtemp(prefix="photocull-tests-"))
+for var, sub in (
+    ("XDG_CACHE_HOME", "cache"),
+    ("XDG_DATA_HOME", "data"),
+    ("XDG_CONFIG_HOME", "config"),
+    ("XDG_RUNTIME_DIR", "run"),
+):
+    os.environ[var] = str(_ROOT / sub)
+
+from photocull import loader  # noqa: E402
+
+EXIF_IFD = 0x8769
+DATETIME_ORIGINAL = 0x9003
+ORIENTATION = 0x0112
+
+
+def scene(seed: int, size: tuple[int, int] = (640, 480)) -> Image.Image:
+    """A photo-like test image: soft overlapping shapes placed by the seed."""
+    rng = random.Random(seed)
+    img = Image.new("RGB", size, tuple(rng.randrange(40, 200) for _ in range(3)))
+    draw = ImageDraw.Draw(img)
+    w, h = size
+    for _ in range(14):
+        x, y = rng.randrange(w), rng.randrange(h)
+        r = rng.randrange(30, 160)
+        colour = tuple(rng.randrange(256) for _ in range(3))
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=colour)
+    return img.filter(ImageFilter.GaussianBlur(6))
+
+
+def next_frame(img: Image.Image, shift: int = 6, brightness: float = 1.04) -> Image.Image:
+    """The next shot of a burst: framing nudged sideways, exposure a touch off."""
+    w, h = img.size
+    moved = img.crop((shift, 0, w, h)).resize((w, h))
+    return ImageEnhance.Brightness(moved).enhance(brightness)
+
+
+def save_photo(img: Image.Image, path: Path, *, taken: str | None = None,
+               orientation: int | None = None, quality: int = 90) -> Path:
+    exif = Image.Exif()
+    if taken:
+        exif.get_ifd(EXIF_IFD)[DATETIME_ORIGINAL] = taken
+    if orientation:
+        exif[ORIENTATION] = orientation
+    if path.suffix.lower() in (".jpg", ".jpeg"):
+        img.save(path, "JPEG", quality=quality, exif=exif.tobytes())
+    else:
+        img.save(path)
+    return path
+
+
+def cache_thumb(path: Path) -> None:
+    """Write the thumbnail the loader would, which is what fingerprints read."""
+    target = loader._disk_key(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(path) as img:
+        img.thumbnail(loader.THUMB_SIZE, Image.Resampling.LANCZOS)
+        img.convert("RGB").save(target, "JPEG", quality=82)
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    path = tmp_path / "photos"
+    path.mkdir()
+    return path

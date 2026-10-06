@@ -6,6 +6,7 @@ from send2trash import send2trash
 
 from . import exif, settings
 
+
 def trash(paths) -> list[Path]:
     """Send files to the trash and return the ones that could not be trashed.
     A file already gone is not a failure; a whole directory that disappeared

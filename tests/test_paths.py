@@ -1,0 +1,27 @@
+import importlib
+from pathlib import Path
+
+from photocull import paths
+
+
+def test_xdg_dirs_are_honoured(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "d"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "r"))
+    reloaded = importlib.reload(paths)
+    assert reloaded.CACHE == tmp_path / "c" / "photocull"
+    assert reloaded.DATA == tmp_path / "d" / "photocull"
+    assert reloaded.SOCKET == tmp_path / "r" / "photocull.sock"
+
+
+def test_a_relative_xdg_value_is_ignored(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    reloaded = importlib.reload(paths)
+    assert reloaded.CACHE == Path(tmp_path) / ".cache" / "photocull"
+    assert reloaded.SOCKET == reloaded.CACHE / "photocull.sock"
+
+
+def teardown_module():
+    importlib.reload(paths)

@@ -17,6 +17,9 @@ dependencies = [
     "send2trash>=1.8.0",
 ]
 
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
 [project.urls]
 Homepage = "https://github.com/marek-ryan/photocull"
 
@@ -26,3 +29,6 @@ photocull = "photocull.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["photocull*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
