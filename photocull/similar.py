@@ -1,10 +1,10 @@
 """Perceptual fingerprints, used to group shots of the same thing.
 
-A dHash in both directions: shrink to 9x8 greyscale and compare each pixel
+A dHash in both directions: shrink to 9x8 grayscale and compare each pixel
 with its right-hand neighbour, then to 8x9 and compare with the one below.
 64 bits each. Two photos of the same scene differ in only a handful of bits
 in both halves. One direction alone is not enough: unrelated photos with the
-same left-right shading (a bright centre, dark edges) hash alike across but
+same left-right shading (a bright center, dark edges) hash alike across but
 not down. No model, no network — it is arithmetic on a thumbnail.
 """
 
@@ -48,9 +48,9 @@ def _fingerprint(path: Path) -> tuple[bool, int | None]:
     try:
         with Image.open(source) as img:
             img.draft("L", (HASH_W * 4, HASH_W * 4))   # let the JPEG decoder shrink
-            grey = img.convert("L")
-            across = grey.resize((HASH_W, HASH_H), Image.Resampling.BILINEAR).load()
-            down = grey.resize((HASH_H, HASH_W), Image.Resampling.BILINEAR).load()
+            gray = img.convert("L")
+            across = gray.resize((HASH_W, HASH_H), Image.Resampling.BILINEAR).load()
+            down = gray.resize((HASH_H, HASH_W), Image.Resampling.BILINEAR).load()
             bits = 0
             for y in range(HASH_H):
                 for x in range(HASH_W - 1):
@@ -143,14 +143,14 @@ def alike(a: Path, b: Path) -> bool:
 
 
 def thumb_pixels(path: Path) -> tuple[tuple[int, int], bytes] | None:
-    """The cached thumbnail as greyscale bytes, for an exact visual compare."""
+    """The cached thumbnail as grayscale bytes, for an exact visual compare."""
     source = _disk_key(path)
     if not source.exists():
         return None
     try:
         with Image.open(source) as img:
-            grey = img.convert("L")
-            return grey.size, grey.tobytes()
+            gray = img.convert("L")
+            return gray.size, gray.tobytes()
     except Exception:
         return None
 

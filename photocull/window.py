@@ -700,7 +700,7 @@ class ChordOverlay(_BaseOverlay):
 class SelectionPickerOverlay(_BaseOverlay):
     picked = pyqtSignal(object)  # emits Mark
     picked_focus = pyqtSignal()  # the focused photo rather than a selection
-    cancelled = pyqtSignal()     # dismissed without choosing
+    canceled = pyqtSignal()     # dismissed without choosing
 
     _DISMISS = (Qt.Key.Key_Escape,)  # Space/e/r are selection keys here, not dismiss
 
@@ -846,7 +846,7 @@ class SelectionPickerOverlay(_BaseOverlay):
 
     def _dismiss(self) -> None:
         if not getattr(self, "_picked", False):
-            self.cancelled.emit()
+            self.canceled.emit()
         super()._dismiss()
 
     def paintEvent(self, _event) -> None:
@@ -935,7 +935,7 @@ class MainWindow(QMainWindow):
         self._sel_picker = SelectionPickerOverlay(self)
         self._sel_picker.picked.connect(self._on_sel_picked)
         self._sel_picker.picked_focus.connect(self._on_yank_focus)
-        self._sel_picker.cancelled.connect(self._cancel_pick_mode)
+        self._sel_picker.canceled.connect(self._cancel_pick_mode)
         self._info_overlays: list[InfoOverlay] = [
             InfoOverlay(self._stacks[i]) for i in range(4)
         ]
@@ -2751,7 +2751,7 @@ class MainWindow(QMainWindow):
             elif key == Qt.Key.Key_F and not ctrl and not shift:
                 self._find_duplicates()
             else:
-                self._flash("chord cancelled", 1500)
+                self._flash("chord canceled", 1500)
                 self.keyPressEvent(event)
             return
 
@@ -2769,7 +2769,7 @@ class MainWindow(QMainWindow):
             elif key == Qt.Key.Key_P and not ctrl and not shift:
                 self._yank_text(slot, full_path=True)
             else:
-                self._flash("chord cancelled", 1500)
+                self._flash("chord canceled", 1500)
                 self.keyPressEvent(event)
             return
 
