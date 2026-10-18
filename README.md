@@ -10,7 +10,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ### 1. Open a folder
 
-- `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo, no argument opens the folder browser.
+- `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo and no argument opens the folder browser.
 - Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
 - `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
 - Launching it again with a path hands the path to the window already open instead of starting a second one.
@@ -27,8 +27,8 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ![Four-up compare of a four-frame burst: two frames marked DELETE, the keeper in selection A](images/compare.jpg)
 
-- `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, Tab or Shift+hjkl moves the focus.
-- `+` / `-` zoom the active panel up to 12x, arrows pan, `0` resets.
+- `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, and Tab or Shift+hjkl moves the focus.
+- `+` / `-` zoom the active panel up to 12x, arrows pan and `0` resets.
 - `p` is preview mode: the grid on the left, the photo under the cursor large on the right. `f` hides the grid.
 
 ![Preview mode: grid on the left, the selected burst frame on the right](images/preview.jpg)
@@ -47,7 +47,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 ![Picking a move destination in the three-pane browser](images/browser.png)
 
 - `m` / `c` move or copy a selection. A ranger-style three-pane browser picks the destination: h/l for parent and child, `n` makes a folder, `m{c}` sets a bookmark and `'{c}` jumps to it.
-- `d` trashes a selection, Ctrl+D trashes everything marked `x`. Both go through the desktop trash (Send2Trash) on a worker thread, never a plain delete.
+- `d` trashes a selection and Ctrl+D trashes everything marked `x`. Both go through the desktop trash (Send2Trash) on a worker thread, never a plain delete.
 - Ctrl+U / Ctrl+R undo and redo the last 5 moves, copies and rotations. Trashing clears the history, since the trash has no restore call to undo it with.
 - `R` rotates 90 degrees clockwise on disk, lossless through jpegtran for JPEGs when it is installed.
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
@@ -78,7 +78,7 @@ pipx install git+https://github.com/marek-ryan/photocull
 photocull ~/Pictures/some-folder
 ```
 
-To try it on the demo folder from the screenshots, from a clone. The script only writes into a new or empty folder and never deletes anything:
+To try it on the demo folder from the screenshots, run this from a clone. The script only writes into a new or empty folder and never deletes anything:
 
 ```sh
 python scripts/build_demo.py demo     # downloads 30 Unsplash photos
