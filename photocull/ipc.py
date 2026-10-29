@@ -1,6 +1,7 @@
 """Single-instance IPC via Unix domain socket.
 
-Client side: try_send(path) — connect, send JSON, exit.
+Client side: try_send(path) — connect, send JSON, exit. No path only raises
+the running window.
 Server side: IPCServer — listens with QSocketNotifier (non-blocking, Qt event loop).
 """
 
@@ -13,13 +14,14 @@ from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal
 from .paths import SOCKET as SOCKET_PATH
 
 
-def try_send(path: Path) -> bool:
+def try_send(path: Path | None) -> bool:
     """Send an open request to a running instance. Returns True if delivered."""
+    request = {"action": "open", "path": str(path)} if path else {"action": "raise"}
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(0.5)
         sock.connect(str(SOCKET_PATH))
-        msg = json.dumps({"action": "open", "path": str(path)}) + "\n"
+        msg = json.dumps(request) + "\n"
         sock.sendall(msg.encode())
         sock.close()
         return True
@@ -29,6 +31,7 @@ def try_send(path: Path) -> bool:
 
 class IPCServer(QObject):
     open_path = pyqtSignal(str)  # emitted with absolute path string
+    raise_window = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -122,6 +125,8 @@ class IPCServer(QObject):
                 msg = json.loads(line.decode())
                 if msg.get("action") == "open" and "path" in msg:
                     self.open_path.emit(msg["path"])
+                elif msg.get("action") == "raise":
+                    self.raise_window.emit()
             except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
 

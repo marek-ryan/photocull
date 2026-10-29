@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import sys
 from pathlib import Path
 
@@ -30,16 +31,29 @@ def _resolve(args: list[str]) -> tuple[Path, Path | None]:
     return Path.cwd(), None
 
 
+def _reopen_dir(stored: str) -> Path | None:
+    """The last folder opened, or its nearest readable parent when it has gone.
+    The parent must sit inside home: an unmounted card would otherwise land on
+    an empty /run/media."""
+    if not os.path.isabs(stored):
+        return None
+    last = Path(stored)
+    for path in (last, *last.parents):
+        if path.is_dir() and os.access(path, os.R_OK | os.X_OK):
+            return path if path == last or path.is_relative_to(Path.home()) else None
+    return None
+
+
 def main():
     if len(sys.argv) >= 2:
         directory, focus_file = _resolve(sys.argv[1:])
-
-        # ── try to hand off to a running instance ────────────────────────────
-        target = focus_file or directory
-        if try_send(target):
-            sys.exit(0)
     else:
         directory, focus_file = None, None
+
+    # ── try to hand off to a running instance ────────────────────────────────
+    # Without a path it only raises that window, so two never share a folder
+    if try_send(focus_file or directory):
+        sys.exit(0)
 
     app = QApplication(sys.argv)
     app.setOrganizationName("photocull")
@@ -56,9 +70,16 @@ def main():
         initial_idx = 0
         if focus_file and focus_file in state.images:
             initial_idx = state.images.index(focus_file)
+        _settings.set_last_dir(directory)
     else:
-        # No args — open with browser overlay
-        state = AppState(directory=Path.home(), images=[], marks={})
+        # No args — reopen the last folder. The browser overlay opens instead
+        # when it holds no images, at its parent when it has gone, or at home
+        # on a first run.
+        last = _reopen_dir(_settings.last_dir)
+        if last is not None and last == Path(_settings.last_dir):
+            state = AppState.from_directory(last)
+        else:
+            state = AppState(directory=last or Path.home(), images=[], marks={})
         initial_idx = 0
 
     loader = ImageLoader()
@@ -67,6 +88,7 @@ def main():
     ipc = IPCServer()
     ipc.start()
     ipc.open_path.connect(window.load_path_str)
+    ipc.raise_window.connect(window.bring_forward)
     app.aboutToQuit.connect(ipc.stop)
 
     window.show()

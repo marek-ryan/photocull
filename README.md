@@ -10,10 +10,10 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ### 1. Open a folder
 
-- `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo and no argument opens the folder browser.
+- `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo and no argument reopens the last folder I had open. The folder browser opens instead when that folder has no photos or has gone, and in my home folder on a first run.
 - Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
 - `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
-- Launching it again with a path hands the path to the window already open instead of starting a second one.
+- Launching it again hands the path to the window already open instead of starting a second one. Without a path it just brings that window forward.
 - JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
 
 ### 2. Find the bursts and the copies
@@ -85,7 +85,7 @@ python scripts/build_demo.py demo     # downloads 30 Unsplash photos
 photocull "demo/Pictures/Trip 2025"
 ```
 
-Tests: `pip install -e '.[test]'`, then `pytest`. 37 tests cover the folder state, saved sessions, EXIF dates, lookalike runs, duplicate finding and rotation, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
+Tests: `pip install -e '.[test]'`, then `pytest`. 42 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding and rotation, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
 
 Optional:
 

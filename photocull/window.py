@@ -1290,13 +1290,14 @@ class MainWindow(QMainWindow):
                 self.thumb_bar.scroll_to(idx)
                 self._sync_thumb_selection()
                 self._update_status()
-                self._raise()
+                self.bring_forward()
                 return
 
         if not os.access(directory, os.R_OK | os.X_OK):
             self._flash(f"Cannot read {directory}", 4000)
-            self._raise()
+            self.bring_forward()
             return
+        settings.set_last_dir(directory)
 
         # Different directory — full reload
         self._exit_all_modes()
@@ -1330,7 +1331,7 @@ class MainWindow(QMainWindow):
         self._update_status()
         self._restore_session()
         self._prefetch_visible()
-        self._raise()
+        self.bring_forward()
 
     def _exit_all_modes(self) -> None:
         self._preview_mode = False
@@ -1341,7 +1342,7 @@ class MainWindow(QMainWindow):
             self._slot_mode[slot] = "image"
             self._stacks[slot].setCurrentIndex(0)
 
-    def _raise(self) -> None:
+    def bring_forward(self) -> None:
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.raise_()
         self.activateWindow()
@@ -3052,6 +3053,10 @@ class MainWindow(QMainWindow):
             history_pool().waitForDone(30000)
             self._ops_busy = False
         self._save_session()
+        if self.state.images:
+            # Last window closed wins. A browser-only window leaves it alone,
+            # so an unmounted card's folder still reopens once it is back.
+            settings.set_last_dir(self.state.directory)
         count = self.state.delete_count()
         if not count:
             event.accept()
