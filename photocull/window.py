@@ -324,6 +324,7 @@ class HelpOverlay(_BaseOverlay):
             ("c",            "copy selection"),
             ("d",            "trash selection"),
             ("u",            "clear selection"),
+            ("⇧ u",          "clear all selections"),
             ("Esc",          "clear all selections"),
         ]),
         ("DRAG OUT (MOUSE)", [
@@ -3004,7 +3005,10 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_V:
             self._toggle_focus()
         elif key == Qt.Key.Key_U:
-            self._start_op("clear")
+            if shift:
+                self._confirm_clear_selection()
+            else:
+                self._start_op("clear")
         elif key == Qt.Key.Key_S:
             self._cycle_sort()
         elif key == Qt.Key.Key_M:
@@ -3080,7 +3084,10 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_D:
             self._start_op("delete")
         elif key == Qt.Key.Key_U:
-            self._start_op("clear")
+            if shift:
+                self._confirm_clear_selection()
+            else:
+                self._start_op("clear")
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._enter_grid(slot)
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
