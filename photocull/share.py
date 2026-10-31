@@ -1,8 +1,9 @@
-"""Put images on the clipboard so they can be pasted into another app.
+"""Hand images to another app, through the clipboard or a drag.
 
-One clipboard entry carries three flavours: the original file bytes, a file URL
+A clipboard entry carries three flavors: the original file bytes, a file URL
 and the plain path. Chat apps take the bytes and send the photo untouched;
-file pickers take the URL; a terminal takes the text.
+file pickers take the URL; a terminal takes the text. A drag carries only the
+URL and the path: a browser offered the bytes may upload a nameless image.png.
 """
 
 import io
@@ -24,7 +25,7 @@ MAX_INLINE = 40 * 1024 * 1024   # don't push a huge file through the clipboard
 
 
 def _image_payload(path: Path):
-    """(mime, bytes) for the image flavour plus why it is missing, if it is.
+    """(mime, bytes) for the image flavor plus why it is missing, if it is.
     Transcodes what chat apps will not take."""
     unreadable = "could not be read"
     try:
@@ -44,6 +45,14 @@ def _image_payload(path: Path):
         return None, unreadable
 
 
+def build_mime(paths: list[Path]) -> QMimeData:
+    """File URLs plus the plain paths, one per line."""
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    mime.setText("\n".join(str(p) for p in paths))
+    return mime
+
+
 def to_clipboard(paths: list[Path]) -> str:
     """Copy paths to the clipboard. Returns a message for the status bar."""
     asked = len(paths)
@@ -52,9 +61,7 @@ def to_clipboard(paths: list[Path]) -> str:
         return "Nothing to copy — the file is no longer there."
     lost = asked - len(paths)
 
-    mime = QMimeData()
-    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
-    mime.setText("\n".join(str(p) for p in paths))
+    mime = build_mime(paths)
 
     if asked == 1:
         payload, why = _image_payload(paths[0])

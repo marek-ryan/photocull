@@ -51,14 +51,15 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Ctrl+U / Ctrl+R undo and redo the last 5 moves, copies and rotations. Trashing clears the history, since the trash has no restore call to undo it with.
 - `R` rotates 90 degrees clockwise on disk, lossless through jpegtran for JPEGs when it is installed.
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
+- Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
-`?` shows all 64 bindings and `/` searches them.
+`?` shows all 68 bindings and `/` searches them.
 
 ![Keyboard shortcut sheet](images/help.png)
 
 ## How it works
 
-- 7,391 lines of Python over 19 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- 7,746 lines of Python over 20 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
 - Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
 - Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. An edited file invalidates its own cache entries.
 - Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
@@ -67,6 +68,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Duplicates are byte-identical when size and the SHA-1 of the first and last 64 KB match. A re-encoded copy has to pass three checks: dHash within 4 bits both ways, the same dimensions, and a mean thumbnail difference of at most 3 out of 255. Union-find merges the pairs into sets. The keeper is a real file over a symlink, one I have not marked, then the largest, then the shortest name.
 - Marks are saved to `~/.local/share/photocull/sessions.json` (or under `$XDG_DATA_HOME`) with each file's mtime and size, so a photo edited elsewhere drops its stale mark instead of carrying it. Writes are atomic with fsync, and two windows on the same folder merge their marks rather than the last one winning.
 - Rotation folds any existing EXIF orientation into the pixels and resets the tag, so every viewer shows the same thing.
+- A drag carries file URLs and plain paths but no image bytes, so a browser uploads the file itself rather than a nameless copy. Hyprland passes no copy or move result back to the app, and Thunar turns any drag that allows a move into one on the same disk, so only Shift+drag offers it. The app then watches the folder and drops each dragged file once it is gone, however long the move takes.
 - Trash, move, copy, undo and quit all go through a y/n prompt that defaults to no. A stray Enter or Esc does nothing.
 
 ## Run it
@@ -85,7 +87,7 @@ python scripts/build_demo.py demo     # downloads 30 Unsplash photos
 photocull "demo/Pictures/Trip 2025"
 ```
 
-Tests: `pip install -e '.[test]'`, then `pytest`. 42 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding and rotation, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
+Tests: `pip install -e '.[test]'`, then `pytest`. 55 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
 
 Optional:
 

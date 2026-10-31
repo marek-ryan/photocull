@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QSize, pyqtSignal
+from PyQt6.QtCore import Qt, QPoint, QSize, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QHBoxLayout, QScrollArea, QWidget
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QScrollArea, QWidget
 
 from .loader import ImageLoader, _stamp
 from .state import AppState, Mark
@@ -32,6 +32,7 @@ _FILE_SEL_BORDER_FIXED = {
 
 class _ThumbCell(QWidget):
     clicked = pyqtSignal(int)
+    drag_wanted = pyqtSignal(object, object)   # path, keyboard modifiers
 
     def __init__(self, idx: int, path: Path, state: AppState, parent=None):
         super().__init__(parent)
@@ -41,6 +42,7 @@ class _ThumbCell(QWidget):
         self._pixmap: QPixmap | None = None
         self._selected = False
         self._sel_mark: Mark | None = None
+        self._press: QPoint | None = None
         self.setFixedSize(CELL_W, CELL_H)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -118,12 +120,26 @@ class _ThumbCell(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self._press = event.pos()
             self.clicked.emit(self.idx)
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            if (event.pos() - self._press).manhattanLength() >= QApplication.startDragDistance():
+                self._press = None
+                self.drag_wanted.emit(self.path, event.modifiers())
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._press = None
+        super().mouseReleaseEvent(event)
 
 
 class ThumbBar(QScrollArea):
     image_selected = pyqtSignal(int)
+    drag_wanted = pyqtSignal(object, object)
 
     def __init__(self, state: AppState, loader: ImageLoader, parent=None):
         super().__init__(parent)
@@ -157,6 +173,7 @@ class ThumbBar(QScrollArea):
         for idx, path in enumerate(self.state.images):
             cell = _ThumbCell(idx, path, self.state)
             cell.clicked.connect(self.image_selected.emit)
+            cell.drag_wanted.connect(self.drag_wanted.emit)
             self._layout.addWidget(cell)
             self._cells.append(cell)
             # A rebuild keeps the pixmaps the old cells held, so a delete or a

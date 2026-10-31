@@ -122,3 +122,23 @@ def test_a_failed_delete_stays_marked(folder, shots, monkeypatch):
     assert (trashed, failed) == (1, [keep])
     assert keep in st.images and lose not in st.images
     assert st.marks == {keep: Mark.DELETE}
+
+
+def test_a_drag_takes_the_whole_selection_in_display_order(folder, shots):
+    st = AppState.from_directory(folder)
+    a, b, c, d = st.images
+    for path in (c, a, b):
+        st.toggle_select(path, Mark.SELECT_A)
+    st.toggle_select(d, Mark.SELECT_B)
+    assert st.drag_set(b) == [a, b, c]
+    st.enter_focus(Mark.SELECT_A)
+    assert st.drag_set(c) == [a, b, c]
+
+
+def test_ctrl_drag_and_unselected_photos_go_alone(folder, shots):
+    st = AppState.from_directory(folder)
+    a, b, _, d = st.images
+    st.toggle_select(a, Mark.SELECT_A)
+    st.toggle_select(b, Mark.SELECT_A)
+    assert st.drag_set(a, alone=True) == [a]
+    assert st.drag_set(d) == [d]

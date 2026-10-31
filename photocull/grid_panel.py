@@ -2,7 +2,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QRect, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-from PyQt6.QtWidgets import QSizePolicy, QWidget
+from PyQt6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .loader import ImageLoader
 from .state import AppState, Mark
@@ -42,6 +42,7 @@ class GridPanel(QWidget):
     panel_clicked = pyqtSignal()
     image_confirmed = pyqtSignal(int)   # image index — confirmed selection
     selection_changed = pyqtSignal(int) # image index — fires on every navigation step
+    drag_wanted = pyqtSignal(object, object)   # path, keyboard modifiers
 
     def __init__(self, state: AppState, loader: ImageLoader, parent=None):
         super().__init__(parent)
@@ -50,6 +51,7 @@ class GridPanel(QWidget):
         self._sel = 0
         self._scroll_row = 0
         self._active = False
+        self._press: tuple | None = None   # (pos, path) of a left press that may become a drag
         self._file_marks: dict[Path, Mark] = {}
         # Rows are either ("h", label) or ("i", [image indices]); with grouping
         # off it is one plain run of image rows.
@@ -186,10 +188,15 @@ class GridPanel(QWidget):
                 band ^= 1
             self._day_band[r] = band
         self.refresh_groups()
+        if self._scroll_row >= len(rows):
+            # The list got shorter (trashed, dragged away) under a view
+            # scrolled near its end, which would now paint nothing.
+            self._scroll_row = 0
+            self._ensure_visible()
 
     def refresh_groups(self) -> None:
         """Runs of consecutive shots that look alike. Cheap: one 64-bit compare
-        per neighbouring pair, over fingerprints taken from cached thumbnails."""
+        per neighboring pair, over fingerprints taken from cached thumbnails."""
         images = self.state.images
         if not settings.group_similar or not images:
             self._groups = {}
@@ -486,7 +493,21 @@ class GridPanel(QWidget):
             idx = self._idx_at(event.pos())
             if idx is not None:
                 self.set_selection(idx)
+            self._press = (event.pos(), self.state.images[idx]) if idx is not None else None
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press and event.buttons() & Qt.MouseButton.LeftButton:
+            pos, path = self._press
+            if (event.pos() - pos).manhattanLength() >= QApplication.startDragDistance():
+                self._press = None
+                self.drag_wanted.emit(path, event.modifiers())
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._press = None
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

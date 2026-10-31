@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 from PIL.ExifTags import TAGS
 from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTime, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QKeyEvent, QPainter, QPen
+from PyQt6.QtGui import QColor, QDrag, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QGridLayout,
@@ -24,13 +24,14 @@ from PyQt6.QtWidgets import (
 
 from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker
 from . import settings, theme
+from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
 from .grid_panel import GridPanel
 from .image_panel import ImagePanel
 from .loader import ImageLoader
 from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
-from .share import to_clipboard
+from .share import build_mime, to_clipboard
 from .state import DEFAULT_SORT, AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
 
@@ -324,6 +325,12 @@ class HelpOverlay(_BaseOverlay):
             ("d",            "trash selection"),
             ("u",            "clear selection"),
             ("Esc",          "clear all selections"),
+        ]),
+        ("DRAG OUT (MOUSE)", [
+            ("drag",         "copy photo, or its whole selection"),
+            ("Ctrl+drag",    "just this photo"),
+            ("⇧ drag",       "allow a move (Thunar)"),
+            ("hold, drag",   "drag the file when zoomed in"),
         ]),
         ("UNDO", [
             ("Ctrl+U",       "undo move / copy / rotate"),
@@ -915,6 +922,14 @@ class MainWindow(QMainWindow):
         self._flash_until = None
         self._history = History()
         self._ops_busy = False
+        self._dragging = False
+        self._leave_watch = LeaveWatch(self)
+        self._leave_watch.left.connect(self._on_dragged_away)
+        self._gone: set[Path] = set()   # moved away by a drop, view not refreshed yet
+        self._gone_timer = QTimer(self)
+        self._gone_timer.setSingleShot(True)
+        self._gone_timer.setInterval(500)
+        self._gone_timer.timeout.connect(self._drop_gone)
         self._session_carried: dict = {}
         self._session_carried_dir: Path | None = None
         self._pending_yank: Path | None = None
@@ -1146,9 +1161,15 @@ class MainWindow(QMainWindow):
             self._grid_panels[i].panel_clicked.connect(lambda _=None, s=i: self._set_active(s))
             self._grid_panels[i].image_confirmed.connect(lambda idx, s=i: self._confirm_grid(s, idx))
             self._grid_panels[i].selection_changed.connect(lambda idx, s=i: self._on_grid_selection_changed(s, idx))
+            self._img_panels[i].drag_wanted.connect(
+                lambda path, mods, s=i: self._drag_out(self._img_panels[s], path, mods))
+            self._grid_panels[i].drag_wanted.connect(
+                lambda path, mods, s=i: self._drag_out(self._grid_panels[s], path, mods))
 
         self.thumb_bar = ThumbBar(self.state, self.loader)
         self.thumb_bar.image_selected.connect(self._on_thumb_clicked)
+        self.thumb_bar.drag_wanted.connect(
+            lambda path, mods: self._drag_out(self.thumb_bar, path, mods))
         layout.addWidget(self.thumb_bar)
 
         self._status = QStatusBar()
@@ -1263,9 +1284,9 @@ class MainWindow(QMainWindow):
         self._close_browser()   # else keys keep going to a detached browser
         if self._pending_op or self._sidebar_pick_mode:
             self._cancel_pick_mode()
-        if QApplication.activeModalWidget() is not None:
-            # A confirm is open; swapping state now would run it against the
-            # wrong folder. Queue and drain once the dialog closes.
+        if QApplication.activeModalWidget() is not None or self._dragging:
+            # A confirm or a drag is open; swapping state now would run it
+            # against the wrong folder. Queue and drain once it closes.
             self._ipc_pending = path
             return
         self._session_timer.stop()
@@ -1298,6 +1319,8 @@ class MainWindow(QMainWindow):
             self.bring_forward()
             return
         settings.set_last_dir(directory)
+        self._leave_watch.clear()
+        self._gone.clear()
 
         # Different directory — full reload
         self._exit_all_modes()
@@ -1740,8 +1763,17 @@ class MainWindow(QMainWindow):
         on_done(failed)
 
     def _finish_selection_trash(self, paths: list, failed: list) -> None:
-        saved = self._save_panel_paths()
         gone = [p for p in paths if p not in failed]
+        self._files_left(gone)
+        msg = f"Deleted {len(gone)} image{'s' if len(gone) != 1 else ''}."
+        if failed:
+            msg += f" {len(failed)} failed."
+        self._flash(msg, 5000)
+
+    def _files_left(self, gone: list) -> None:
+        """Drop files that left the folder from the view, the marks and the
+        session, keeping every panel on the photo it showed."""
+        saved = self._save_panel_paths()
         for path in gone:
             self.loader.invalidate(path)
         self.state.remove_images(set(gone))
@@ -1751,10 +1783,77 @@ class MainWindow(QMainWindow):
         self.thumb_bar.rebuild()
         self._refresh_all()
         self._exit_focus_if_empty()
-        msg = f"Deleted {len(gone)} image{'s' if len(gone) != 1 else ''}."
-        if failed:
-            msg += f" {len(failed)} failed."
-        self._flash(msg, 5000)
+
+    # ── drag out ──────────────────────────────────────────────────────────────
+
+    def _drag_out(self, source: QWidget, path: Path, mods) -> None:
+        """Drag the photo, or the whole selection it is in, into another app.
+        Runs inside the source's mouse handler: Wayland starts a drag only
+        on the serial of a press still held, so there is no keyboard drag."""
+        if self._dragging or path not in self.state.images:
+            return
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
+        alone = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        move = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        paths = [p for p in self.state.drag_set(path, alone) if p.exists()]
+        if not paths:
+            self._flash("Nothing to drag — the file is no longer there.", 3000)
+            return
+        mark = None if alone else self.state.selections.get(path)
+        drag = QDrag(source)
+        drag.setMimeData(build_mime(paths))
+        drag.setPixmap(drag_pixmap([self.loader.get_thumbnail(p) for p in paths[:3]],
+                                   len(paths), mark, source.devicePixelRatioF()))
+        drag.setHotSpot(QPoint(12, 12))
+        n = len(paths)
+        self._flash(f"Dragging {n} image{'s' if n != 1 else ''}{' to move' if move else ''}",
+                    60000)
+        # Hyprland reports no drop action back, and Thunar makes any drag that
+        # allows a move into one on the same disk. So move is offered only
+        # when asked for, and found out afterwards from which files are gone.
+        actions = Qt.DropAction.CopyAction
+        if move:
+            actions |= Qt.DropAction.MoveAction
+        self._dragging = True
+        self._leave_watch.pause()
+        try:
+            drag.exec(actions, Qt.DropAction.CopyAction)
+        finally:
+            self._dragging = False
+            if move:
+                self._leave_watch.watch(paths)
+            self._leave_watch.resume()
+        self._flash_until = None
+        self._update_status()
+        if self._ipc_pending is not None:
+            pending, self._ipc_pending = self._ipc_pending, None
+            QTimer.singleShot(0, lambda: self.load_path(pending))
+
+    def _on_dragged_away(self, gone: list) -> None:
+        self._gone.update(gone)
+        self._drop_gone()
+
+    def _drop_gone(self) -> None:
+        # Wait out anything working on the list: a confirm, a file op of the
+        # app's own (its worker removing a watched file is not a drop), a drag
+        # whose source widget the rebuild would delete, or the overlay browser,
+        # which a focus set going empty would detach.
+        if (QApplication.activeModalWidget() is not None or self._ops_busy
+                or self._dragging or self._browser_active):
+            self._gone_timer.start()
+            return
+        shown = set(self.state.full_images if self.state.full_images is not None
+                    else self.state.images)
+        gone = [p for p in self._gone if p in shown and not p.exists()]
+        self._gone.clear()
+        if not gone:
+            return
+        self._history.clear()   # undo can't bring them back, so it stops here
+        self._files_left(gone)
+        n = len(gone)
+        self._flash(f"Moved {n} image{'s' if n != 1 else ''} out of the folder.", 5000)
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,

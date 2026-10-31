@@ -178,6 +178,15 @@ class AppState:
     def get_selection(self, mark: Mark) -> list[Path]:
         return [p for p, m in self.selections.items() if m == mark]
 
+    def drag_set(self, path: Path, alone: bool = False) -> list[Path]:
+        """What a drag from this photo carries: the whole selection it is in,
+        in display order, or the photo by itself."""
+        mark = None if alone else self.selections.get(path)
+        if mark is None:
+            return [path]
+        shown = self.full_images if self.full_images is not None else self.images
+        return [p for p in shown if self.selections.get(p) is mark]
+
     def active_selections(self) -> list[Mark]:
         seen = set(self.selections.values())
         return [m for m in (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C) if m in seen]

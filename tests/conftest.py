@@ -17,6 +17,7 @@ for var, sub in (
     ("XDG_RUNTIME_DIR", "run"),
 ):
     os.environ[var] = str(_ROOT / sub)
+os.environ["QT_QPA_PLATFORM"] = "offscreen"   # widget tests never open a window
 
 from photocull import loader  # noqa: E402
 
@@ -34,8 +35,8 @@ def scene(seed: int, size: tuple[int, int] = (640, 480)) -> Image.Image:
     for _ in range(14):
         x, y = rng.randrange(w), rng.randrange(h)
         r = rng.randrange(30, 160)
-        colour = tuple(rng.randrange(256) for _ in range(3))
-        draw.ellipse((x - r, y - r, x + r, y + r), fill=colour)
+        color = tuple(rng.randrange(256) for _ in range(3))
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=color)
     return img.filter(ImageFilter.GaussianBlur(6))
 
 
@@ -74,3 +75,9 @@ def folder(tmp_path: Path) -> Path:
     path = tmp_path / "photos"
     path.mkdir()
     return path
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    from PyQt6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])

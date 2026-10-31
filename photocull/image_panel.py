@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, QRect, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QSizePolicy, QWidget
+from PyQt6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .state import AppState, Mark
 from . import theme
@@ -24,10 +24,12 @@ _SEL_BADGE_FIXED = {
 _ZOOM_MIN  = 1.0
 _ZOOM_MAX  = 12.0
 _ZOOM_STEP = 1.3
+_HOLD_MS   = 400   # press and hold this long when zoomed to drag the file instead
 
 
 class ImagePanel(QWidget):
     panel_clicked = pyqtSignal()
+    drag_wanted = pyqtSignal(object, object)   # path, keyboard modifiers
 
     def __init__(self, state: AppState, parent=None):
         super().__init__(parent)
@@ -41,12 +43,22 @@ class ImagePanel(QWidget):
         self._pan_y: float = 0.0
         self._drag_start: QPoint | None = None
         self._drag_pan: tuple[float, float] = (0.0, 0.0)
+        # A left press drags the file at fit, where there is nothing to pan.
+        # Zoomed in it pans, unless held still for _HOLD_MS first.
+        self._press: tuple[QPoint, Path] | None = None
+        self._file_drag = False
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.setInterval(_HOLD_MS)
+        self._hold.timeout.connect(self._hold_done)
         self.setMinimumSize(160, 120)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     # ── public API ────────────────────────────────────────────────────────────
 
     def set_image(self, path: Path | None, pixmap: QPixmap | None) -> None:
+        self._hold.stop()          # the zoom a held press was panning is gone
+        self._drag_start = None
         self._path = path
         self._pixmap = pixmap
         self._zoom = 1.0
@@ -221,14 +233,30 @@ class ImagePanel(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.panel_clicked.emit()
+            self._press = (event.pos(), self._path) if self._path else None
+            self._file_drag = False
             if self._zoom > 1.0:
                 self._drag_start = event.pos()
                 self._drag_pan = (self._pan_x, self._pan_y)
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                self._hold.start()
+            else:
+                self._file_drag = True
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        moved = (self._press is not None and
+                 (event.pos() - self._press[0]).manhattanLength() >= QApplication.startDragDistance())
+        if self._file_drag:
+            if moved and event.buttons() & Qt.MouseButton.LeftButton:
+                path = self._press[1]
+                self._end_press()   # the drag eats the release
+                if path == self._path:   # not if the photo changed under the press
+                    self.drag_wanted.emit(path, event.modifiers())
+            return
         if self._drag_start is not None and self._zoom > 1.0:
+            if moved:
+                self._hold.stop()
             delta = event.pos() - self._drag_start
             self._pan_x = self._drag_pan[0] + delta.x()
             self._pan_y = self._drag_pan[1] + delta.y()
@@ -236,7 +264,22 @@ class ImagePanel(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._drag_start is not None:
-            self._drag_start = None
-            self._update_cursor()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._end_press()
         super().mouseReleaseEvent(event)
+
+    def _hold_done(self) -> None:
+        if self._drag_start is None or self._press is None:
+            return
+        self._pan_x, self._pan_y = self._drag_pan   # drop the jitter of the hold
+        self._drag_start = None
+        self._file_drag = True
+        self.setCursor(Qt.CursorShape.DragCopyCursor)
+        self.update()
+
+    def _end_press(self) -> None:
+        self._hold.stop()
+        self._press = None
+        self._drag_start = None
+        self._file_drag = False
+        self._update_cursor()
