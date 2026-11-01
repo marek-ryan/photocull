@@ -1852,16 +1852,12 @@ class MainWindow(QMainWindow):
     def _files_left(self, gone: list) -> None:
         """Drop files that left the folder from the view, the marks and the
         session, keeping every panel on the photo it showed."""
-        saved = self._save_panel_paths()
+        saved, before = self._save_panel_paths(), list(self.state.images)
         for path in gone:
             self.loader.invalidate(path)
         self.state.remove_images(set(gone))
         self._save_session(dropped={p.name for p in gone})
-        self._restore_panel_positions(saved)
-        self._clamp_grid_selections()
-        self.thumb_bar.rebuild()
-        self._refresh_all()
-        self._exit_focus_if_empty()
+        self._rebuild_after_removal(saved, before)
 
     # ── drag out ──────────────────────────────────────────────────────────────
 
@@ -1955,13 +1951,9 @@ class MainWindow(QMainWindow):
                 dest=self._op_dest, mark=mark, marked=marked,
             ))
         if op == "move":
-            saved = self._save_panel_paths()
+            saved, before = self._save_panel_paths(), list(self.state.images)
             self.state.remove_images(set(moved))
-            self._restore_panel_positions(saved)
-            self._clamp_grid_selections()
-            self.thumb_bar.rebuild()
-            self._refresh_all()
-            self._exit_focus_if_empty()
+            self._rebuild_after_removal(saved, before)
         for path in (paths or self.state.get_selection(mark)):
             if path not in failed and self.state.selections.get(path) is mark:
                 self.state.selections.pop(path, None)
@@ -2779,11 +2771,8 @@ class MainWindow(QMainWindow):
             self._start_trash(marked, lambda failed: self._finish_marked_trash(marked, failed))
 
     def _finish_marked_trash(self, marked: list, failed: list) -> None:
-        saved = self._save_panel_paths()
-        gone = {p for p in marked if p not in failed}
-        self.state.remove_images(gone)   # what failed stays marked
-        self._rebuild_after_delete(saved)
-        self._save_session(dropped={p.name for p in gone})
+        gone = [p for p in marked if p not in failed]
+        self._files_left(gone)   # what failed stays marked
         msg = f"Deleted {len(gone)} image(s)."
         if failed:
             msg += f" {len(failed)} could not be trashed — still marked."
@@ -2846,16 +2835,24 @@ class MainWindow(QMainWindow):
             else:
                 self.panel_imgs[slot] = None
 
-    def _rebuild_after_delete(self, saved: list) -> None:
+    def _rebuild_after_removal(self, saved: list, before: list) -> None:
+        """Refresh every view after photos left the list. Open grids stay open."""
         self._restore_panel_positions(saved)
-        for slot in range(4):
-            if self._slot_mode[slot] == "grid":
-                self._exit_grid(slot)
-        self._clamp_grid_selections()
         self.thumb_bar.rebuild()
+        self._keep_grid_cursors(before)
         self._refresh_all()
         self._exit_focus_if_empty()
         self._update_status()
+
+    def _keep_grid_cursors(self, before: list) -> None:
+        """Keep each grid cursor on its photo, or on the next one still there
+        when its own photo went."""
+        now = set(self.state.images)
+        last = max(len(self.state.images) - 1, 0)
+        for slot, gp in enumerate(self._grid_panels):
+            gp._sel = min(sum(p in now for p in before[:gp.selection]), last)
+            if slot < self.mode and self._slot_mode[slot] == "grid":
+                gp.set_selection(gp.selection)   # scrolls it into view; preview follows
 
     # ── keyboard ──────────────────────────────────────────────────────────────
 
@@ -3276,7 +3273,7 @@ class MainWindow(QMainWindow):
             return
         if clicked is yes:
             marked = set(self.state.marks)
-            saved = self._save_panel_paths()
+            saved, before = self._save_panel_paths(), list(self.state.images)
             trashed, failed = self.state.execute_delete()
             for path in marked:
                 if path not in failed:
@@ -3284,7 +3281,7 @@ class MainWindow(QMainWindow):
             self._save_session(dropped={p.name for p in marked if p not in failed})
             if failed:
                 # Staying open means the view has to match the disk again.
-                self._rebuild_after_delete(saved)
+                self._rebuild_after_removal(saved, before)
                 self._flash(f"{len(failed)} could not be trashed — still marked.", 6000)
                 event.ignore()
                 return
