@@ -1096,9 +1096,11 @@ class MainWindow(QMainWindow):
         restored = self._restore_session()
         self._update_status()
 
-        # Refresh browser overlay if open.
+        # Re-list whichever browser is open.
         if self._browser_active:
             self._embedded_browser.set_directory(self._embedded_browser._current)
+        if self._sidebar.isVisible():
+            self._sidebar.set_directory(self._sidebar._current)
 
         if not restored:
             self._flash(f"Hidden files: {label}", 2000)

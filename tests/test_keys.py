@@ -88,6 +88,7 @@ def shown(win, folder):
 
 @pytest.mark.parametrize("where", ["sidebar", "overlay"])
 def test_ctrl_h_in_a_browser_toggles_hidden_files(shown, folder, where):
+    (folder / ".trips").mkdir()
     if where == "sidebar":
         shown._open_sidebar()
         browser = shown._sidebar
@@ -95,11 +96,13 @@ def test_ctrl_h_in_a_browser_toggles_hidden_files(shown, folder, where):
         shown._open_overlay("open")
         browser = shown._embedded_browser
     QApplication.processEvents()
+    listed = lambda: any(p.name == ".trips" for p, _ in browser._entries)
     hidden = settings.show_hidden
     send(browser, Qt.Key.Key_H, CTRL)
     assert settings.show_hidden != hidden and browser._current == folder
+    assert listed() != hidden and browser.isVisible()
     send(browser, Qt.Key.Key_H, CTRL)
-    assert settings.show_hidden == hidden
+    assert settings.show_hidden == hidden and listed() == hidden
 
 
 def test_ctrl_h_and_l_step_in_and_out_of_the_sidebar(shown):
