@@ -208,3 +208,15 @@ def test_a_saved_grid_cursor_moves_on_when_its_photo_goes(window, tmp_path):
     press(win, Qt.Key.Key_V, SHIFT)
     after = full[full.index("1-0.jpg") + 1]
     assert win.state.images[win._grid_panels[0].selection].name == after
+
+
+def test_trashing_the_run_and_a_photo_before_it_still_lands_after_it(window, tmp_path):
+    win = window([[scene(1)], [scene(4)], burst(7, 3), [scene(2)], [scene(3)]])
+    full = [p.name for p in win.state.images]   # newest first: 4-0, 3-0, 2-2 ... 0-0
+    show(win, "2-1.jpg")
+    press(win, Qt.Key.Key_V, SHIFT)
+    gone = [p for p in win.state.full_images if p.name.startswith("2-") or p.name == "4-0.jpg"]
+    for path in gone:
+        path.rename(tmp_path / path.name)
+    win._files_left(gone)
+    assert not win.state.focused and shown(win, 0) == full[full.index("2-0.jpg") + 1]
