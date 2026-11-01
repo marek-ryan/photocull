@@ -27,7 +27,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ![Four-up compare of a four-frame burst: two frames marked DELETE, the keeper in selection A](images/compare.jpg)
 
-- `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, and Tab or Shift+hjkl moves the focus.
+- `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, and Ctrl+hjkl, Tab or Shift+hjkl moves the focus.
 - Shift+V on a burst frame narrows the view to that run: two shots side by side, three or more in four panels. Shift+V or Esc goes back. It works with the `zb` tint off too.
 - `+` / `-` zoom the active panel up to 12x, arrows pan and `0` resets.
 - `p` is preview mode: the grid on the left, the photo under the cursor large on the right. `f` hides the grid.
@@ -54,7 +54,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
 - Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
-`?` shows all 70 bindings and `/` searches them.
+`?` shows all 72 bindings and `/` searches them.
 
 ![Keyboard shortcut sheet](images/help.png)
 
@@ -88,7 +88,7 @@ python scripts/build_demo.py demo     # downloads 30 Unsplash photos
 photocull "demo/Pictures/Trip 2025"
 ```
 
-Tests: `pip install -e '.[test]'`, then `pytest`. 80 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
+Tests: `pip install -e '.[test]'`, then `pytest`. 83 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, panel keys, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
 
 Optional:
 

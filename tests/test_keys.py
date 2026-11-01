@@ -2,12 +2,13 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 
-from photocull import session
+from photocull import session, settings
 from photocull.state import Mark
 
 from conftest import save_photo, scene
 
 SHIFT = Qt.KeyboardModifier.ShiftModifier
+CTRL = Qt.KeyboardModifier.ControlModifier
 
 
 def press(win, key, mods=Qt.KeyboardModifier.NoModifier, text=""):
@@ -41,3 +42,31 @@ def test_plain_u_still_asks_which_selection(win):
     press(win, Qt.Key.Key_U, text="u")
     assert len(win.state.selections) == 3
     assert win._pending_op == "clear"
+
+
+def test_ctrl_hjkl_moves_between_the_four_panels(win):
+    press(win, Qt.Key.Key_4, text="4")
+    win._set_active(0)
+    seen = []
+    for key in (Qt.Key.Key_L, Qt.Key.Key_J, Qt.Key.Key_H, Qt.Key.Key_K):
+        press(win, key, CTRL)
+        seen.append(win.active_panel)
+    assert seen == [1, 3, 2, 0]
+
+
+def test_ctrl_l_leaves_a_grid_without_moving_its_cursor(win):
+    press(win, Qt.Key.Key_2, text="2")
+    win._set_active(0)
+    win._enter_grid(0)
+    win._grid_panels[0].set_selection(1)
+    press(win, Qt.Key.Key_L, CTRL)
+    assert win.active_panel == 1 and win._grid_panels[0].selection == 1
+    press(win, Qt.Key.Key_H, CTRL)
+    assert win.active_panel == 0
+
+
+def test_ctrl_h_over_the_panels_leaves_hidden_files_alone(win):
+    shown = settings.show_hidden
+    press(win, Qt.Key.Key_2, text="2")
+    press(win, Qt.Key.Key_H, CTRL)
+    assert win.active_panel == 0 and settings.show_hidden == shown

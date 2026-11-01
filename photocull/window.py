@@ -290,6 +290,7 @@ class HelpOverlay(_BaseOverlay):
             ("G",            "last image"),
         ]),
         ("PANELS & LAYOUT", [
+            ("Ctrl+hjkl",    "move between panels"),
             ("⇧ h / l",      "left / right panel (image)"),
             ("⇧ h / l (grid)", "row start / end"),
             ("⇧ j / k",      "down / up panel"),
@@ -356,12 +357,13 @@ class HelpOverlay(_BaseOverlay):
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
             ("/",            "filter entries"),
+            ("Ctrl+H",       "toggle hidden files"),
         ]),
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
             ("z",            "menu of the z options"),
-            ("ctrl+h / zh",  "toggle hidden files"),
+            ("zh",           "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
             ("zg",           "group grid by date"),
@@ -2886,8 +2888,9 @@ class MainWindow(QMainWindow):
                 self._pending_op = None  # dismissed without picking
             return
 
-        if key == Qt.Key.Key_H and ctrl and not shift:
-            self._toggle_hidden()
+        if key == Qt.Key.Key_H and ctrl and not shift and (
+                self._browser_active or self._sidebar_has_focus()):
+            self._toggle_hidden()   # over the panels Ctrl+H moves focus left
             return
 
         if key == Qt.Key.Key_Z and not ctrl and not shift and not self._browser_active:
@@ -2961,14 +2964,19 @@ class MainWindow(QMainWindow):
             self._show_chord_menu()
             return
 
+        if ctrl and not shift and key in (Qt.Key.Key_H, Qt.Key.Key_J,
+                                          Qt.Key.Key_K, Qt.Key.Key_L):
+            self._focus_toward(key)
+            return
+
         if self._slot_mode[slot] == "grid":
             self._handle_grid_key(slot, key, shift)
         else:
             self._handle_image_key(slot, key, shift)
 
-    def _shift_move_panel(self, key: int) -> None:
-        """Move active panel focus with Shift+hjkl."""
-        if self.mode == 1:
+    def _focus_toward(self, key: int) -> None:
+        """Move panel focus with Ctrl+hjkl or Shift+hjkl."""
+        if self.mode == 1 or self._preview_fullscreen:
             return
         if self.mode == 2:
             if key == Qt.Key.Key_H:
@@ -3019,12 +3027,12 @@ class MainWindow(QMainWindow):
                 gp.move(1, 0)
         elif key == Qt.Key.Key_J:
             if shift and not self._preview_mode:
-                self._shift_move_panel(key)
+                self._focus_toward(key)
             else:
                 gp.move(0, 1)
         elif key == Qt.Key.Key_K:
             if shift and not self._preview_mode:
-                self._shift_move_panel(key)
+                self._focus_toward(key)
             else:
                 gp.move(0, -1)
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -3133,24 +3141,24 @@ class MainWindow(QMainWindow):
 
         if key == Qt.Key.Key_J:
             if shift:
-                self._shift_move_panel(key)
+                self._focus_toward(key)
             else:
                 self._move_panel(slot, -1)
         elif key == Qt.Key.Key_K:
             if shift:
-                self._shift_move_panel(key)
+                self._focus_toward(key)
             else:
                 self._move_panel(slot, 1)
         elif key == Qt.Key.Key_L:
             if shift:
-                self._shift_move_panel(key)
+                self._focus_toward(key)
             else:
                 self._move_panel(slot, 1)
         elif key == Qt.Key.Key_Right:
             self._img_panels[slot].pan(-80, 0)
         elif key == Qt.Key.Key_H:
             if shift:
-                self._shift_move_panel(key)
+                self._focus_toward(key)
             else:
                 self._move_panel(slot, -1)
         elif key == Qt.Key.Key_Left:
