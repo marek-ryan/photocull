@@ -3,9 +3,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 
 from photocull import session
-from photocull.loader import ImageLoader
-from photocull.state import AppState, Mark
-from photocull.window import MainWindow
+from photocull.state import Mark
 
 from conftest import save_photo, scene
 
@@ -17,16 +15,15 @@ def press(win, key, mods=Qt.KeyboardModifier.NoModifier, text=""):
 
 
 @pytest.fixture
-def win(qapp, folder, monkeypatch):
+def win(open_window, folder, monkeypatch):
     for i in range(3):
         save_photo(scene(i), folder / f"IMG_{i}.jpg")
     session.forget(folder)
-    w = MainWindow(AppState.from_directory(folder), ImageLoader())
+    w = open_window(folder)
     monkeypatch.setattr(w, "_ask", lambda *_: True)
     for path, mark in zip(w.state.images, (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C)):
         w.state.toggle_select(path, mark)
-    yield w
-    w.deleteLater()
+    return w
 
 
 def test_shift_u_clears_every_selection(win):

@@ -28,6 +28,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 ![Four-up compare of a four-frame burst: two frames marked DELETE, the keeper in selection A](images/compare.jpg)
 
 - `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, and Tab or Shift+hjkl moves the focus.
+- Shift+V on a burst frame narrows the view to that run: two shots side by side, three or more in four panels. Shift+V or Esc goes back. It works with the `zb` tint off too.
 - `+` / `-` zoom the active panel up to 12x, arrows pan and `0` resets.
 - `p` is preview mode: the grid on the left, the photo under the cursor large on the right. `f` hides the grid.
 
@@ -53,13 +54,13 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
 - Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
-`?` shows all 69 bindings and `/` searches them.
+`?` shows all 70 bindings and `/` searches them.
 
 ![Keyboard shortcut sheet](images/help.png)
 
 ## How it works
 
-- 7,753 lines of Python over 20 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- 7,860 lines of Python over 20 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
 - Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
 - Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. An edited file invalidates its own cache entries.
 - Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
@@ -87,7 +88,7 @@ python scripts/build_demo.py demo     # downloads 30 Unsplash photos
 photocull "demo/Pictures/Trip 2025"
 ```
 
-Tests: `pip install -e '.[test]'`, then `pytest`. 58 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
+Tests: `pip install -e '.[test]'`, then `pytest`. 74 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
 
 Optional:
 

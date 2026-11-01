@@ -1,7 +1,7 @@
 """Perceptual fingerprints, used to group shots of the same thing.
 
 A dHash in both directions: shrink to 9x8 grayscale and compare each pixel
-with its right-hand neighbour, then to 8x9 and compare with the one below.
+with its right-hand neighbor, then to 8x9 and compare with the one below.
 64 bits each. Two photos of the same scene differ in only a handful of bits
 in both halves. One direction alone is not enough: unrelated photos with the
 same left-right shading (a bright center, dark edges) hash alike across but
@@ -140,6 +140,20 @@ def alike(a: Path, b: Path) -> bool:
     if not informative(ha) or not informative(hb):
         return False
     return distance(ha, hb) <= MAX_DISTANCE
+
+
+def runs(images: list[Path], days: list | None = None) -> list[tuple[int, int]]:
+    """(first, last) index of each run of two or more consecutive lookalikes.
+    With days given, a run never crosses from one day into the next."""
+    found, start = [], 0
+    for i in range(1, len(images) + 1):
+        if (i < len(images) and (days is None or days[i] == days[i - 1])
+                and alike(images[i - 1], images[i])):
+            continue
+        if i - 1 > start:
+            found.append((start, i - 1))
+        start = i
+    return found
 
 
 def thumb_pixels(path: Path) -> tuple[tuple[int, int], bytes] | None:

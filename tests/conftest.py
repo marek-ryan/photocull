@@ -47,6 +47,14 @@ def next_frame(img: Image.Image, shift: int = 6, brightness: float = 1.04) -> Im
     return ImageEnhance.Brightness(moved).enhance(brightness)
 
 
+def burst(seed: int, n: int) -> list[Image.Image]:
+    """n frames of one burst, each a step on from the last."""
+    frames = [scene(seed)]
+    while len(frames) < n:
+        frames.append(next_frame(frames[-1]))
+    return frames
+
+
 def save_photo(img: Image.Image, path: Path, *, taken: str | None = None,
                orientation: int | None = None, quality: int = 90) -> Path:
     exif = Image.Exif()
@@ -81,3 +89,25 @@ def folder(tmp_path: Path) -> Path:
 def qapp():
     from PyQt6.QtWidgets import QApplication
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def open_window(qapp):
+    """Opens a MainWindow on a folder. Teardown waits for its decode threads:
+    a loader freed under a running worker crashes the process."""
+    from photocull.loader import ImageLoader
+    from photocull.state import AppState
+    from photocull.window import MainWindow
+    made = []
+
+    def open_(folder: Path):
+        win = MainWindow(AppState.from_directory(folder), ImageLoader())
+        made.append(win)
+        return win
+
+    yield open_
+    for win in made:
+        win._leave_watch.clear()
+        win.loader._thumb_pool.waitForDone(10000)
+        win.loader._full_pool.waitForDone(10000)
+        win.deleteLater()

@@ -104,6 +104,7 @@ class AppState:
     selections: dict[Path, Mark] = field(default_factory=dict)  # SELECT_A/B/C only
     sort_key: SortKey = DEFAULT_SORT
     focus_mark: Mark | None = None                # selection currently isolated
+    focus_run: bool = False                       # or a run of lookalikes
     full_images: list[Path] | None = None         # whole list, stashed while focused
 
     @classmethod
@@ -209,18 +210,33 @@ class AppState:
     def clear_all_selections(self) -> None:
         self.selections.clear()
 
+    @property
+    def focused(self) -> bool:
+        return self.focus_mark is not None or self.focus_run
+
     def enter_focus(self, mark: Mark) -> None:
         """Restrict images to one selection, stashing the full list."""
         if self.full_images is None:
             self.full_images = list(self.images)
         self.focus_mark = mark
+        self.focus_run = False
         self.images = [p for p in self.full_images if self.selections.get(p) == mark]
+
+    def enter_run(self, run: list[Path]) -> None:
+        """Restrict images to one run of lookalikes, stashing the full list."""
+        if self.full_images is None:
+            self.full_images = list(self.images)
+        self.focus_mark = None
+        self.focus_run = True
+        keep = set(run)
+        self.images = [p for p in self.full_images if p in keep]
 
     def exit_focus(self) -> None:
         if self.full_images is not None:
             self.images = self.full_images
             self.full_images = None
         self.focus_mark = None
+        self.focus_run = False
 
     def execute_delete(self) -> tuple[int, list]:
         """Returns (trashed, failed). Files that could not be trashed keep both

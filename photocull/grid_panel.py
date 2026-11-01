@@ -211,20 +211,9 @@ class GridPanel(QWidget):
 
         groups: dict[int, tuple[int, int, int]] = {}
         days = [exif.day_of(p) for p in images] if settings.group_by_date else None
-        gid, run = 0, [0]
-        for i in range(1, len(images)):
-            same_day = days is None or days[i] == days[i - 1]
-            if same_day and similar.alike(images[i - 1], images[i]):
-                run.append(i)
-                continue
-            if len(run) > 1:
-                for rank, idx in enumerate(run):
-                    groups[idx] = (gid, len(run), rank)
-                gid += 1
-            run = [i]
-        if len(run) > 1:
-            for rank, idx in enumerate(run):
-                groups[idx] = (gid, len(run), rank)
+        for gid, (first, last) in enumerate(similar.runs(images, days)):
+            for idx in range(first, last + 1):
+                groups[idx] = (gid, last - first + 1, idx - first)
         self._groups = groups
 
     def group_bounds(self, idx: int) -> tuple[int, int] | None:

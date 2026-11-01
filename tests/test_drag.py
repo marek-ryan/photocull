@@ -9,9 +9,7 @@ from photocull import session, window as window_module
 from photocull.drag import LeaveWatch
 from photocull.history import OpRecord
 from photocull.image_panel import ImagePanel
-from photocull.loader import ImageLoader
 from photocull.state import AppState, Mark
-from photocull.window import MainWindow
 
 from conftest import save_photo, scene
 
@@ -62,13 +60,10 @@ def photos(folder):
 
 
 @pytest.fixture
-def win(qapp, photos, monkeypatch):
+def win(open_window, photos, monkeypatch):
     monkeypatch.setattr(window_module, "QDrag", FakeDrag)
     monkeypatch.setattr(FakeDrag, "during", None)
-    w = MainWindow(AppState.from_directory(photos), ImageLoader())
-    yield w
-    w._leave_watch.clear()
-    w.deleteLater()
+    return open_window(photos)
 
 
 def dragged(drag) -> list:

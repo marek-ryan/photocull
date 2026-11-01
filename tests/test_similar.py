@@ -4,7 +4,7 @@ from PIL import Image
 
 from photocull import similar
 
-from conftest import cache_thumb, next_frame, save_photo, scene
+from conftest import burst, cache_thumb, next_frame, save_photo, scene
 
 
 def fingerprinted(folder: Path, images: dict[str, Image.Image]) -> list[Path]:
@@ -53,8 +53,8 @@ def test_matching_left_right_shading_alone_is_not_a_match(folder):
 
 
 def test_a_flat_frame_is_never_compared(folder):
-    grey = Image.new("RGB", (640, 480), (128, 128, 128))
-    a, b = fingerprinted(folder, {"1.jpg": grey, "2.jpg": grey.copy()})
+    gray = Image.new("RGB", (640, 480), (128, 128, 128))
+    a, b = fingerprinted(folder, {"1.jpg": gray, "2.jpg": gray.copy()})
     assert not similar.informative(similar.hash_of(a))
     assert not similar.alike(a, b)
 
@@ -70,3 +70,14 @@ def test_no_thumbnail_means_no_fingerprint_yet(folder):
     similar.forget(folder)
     similar.load_dir(folder, [photo])
     assert similar.hash_of(photo) is None
+
+
+def test_runs_are_consecutive_lookalikes_of_two_or_more(folder):
+    shots = [*burst(7, 3), scene(1), *burst(9, 2), scene(2)]
+    paths = fingerprinted(folder, {f"{i}.jpg": img for i, img in enumerate(shots)})
+    assert similar.runs(paths) == [(0, 2), (4, 5)]
+
+
+def test_a_run_stops_at_the_end_of_a_day(folder):
+    paths = fingerprinted(folder, {f"{i}.jpg": img for i, img in enumerate(burst(7, 4))})
+    assert similar.runs(paths, days=["sat", "sat", "sun", "sun"]) == [(0, 1), (2, 3)]

@@ -320,12 +320,13 @@ class HelpOverlay(_BaseOverlay):
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
             ("v",            "focus selection (2-up)"),
+            ("⇧ v",          "focus lookalike run (side by side)"),
             ("m",            "move selection"),
             ("c",            "copy selection"),
             ("d",            "trash selection"),
             ("u",            "clear selection"),
             ("⇧ u",          "clear all selections"),
-            ("Esc",          "clear all selections"),
+            ("Esc",          "leave run / clear all selections"),
         ]),
         ("DRAG OUT (MOUSE)", [
             ("drag",         "copy photo, or its whole selection"),
@@ -890,6 +891,17 @@ class SelectionPickerOverlay(_BaseOverlay):
             super().keyPressEvent(event)
 
 
+@dataclasses.dataclass
+class _FocusReturn:
+    """The layout a focus goes back to when it ends."""
+    mode: int
+    active: int
+    paths: list                         # what each panel showed
+    run_start: int | None = None        # a run: where it sat in the full list
+    grids: dict = dataclasses.field(default_factory=dict)   # grid slot -> cursor photo
+    preview: bool = False
+
+
 class MainWindow(QMainWindow):
     def __init__(self, state: AppState, loader: ImageLoader, initial_idx: int = 0):
         super().__init__()
@@ -914,7 +926,7 @@ class MainWindow(QMainWindow):
         self._pending_sel: Mark | None = None # selection chosen for pending op
         self._sidebar_pick_mode = False
         self._browser_active = False
-        self._focus_return: tuple | None = None  # layout to restore when focus ends
+        self._focus_return: _FocusReturn | None = None
         self._chord_prefix: str | None = None
         self._chord_timer = QTimer(self)
         self._chord_timer.setSingleShot(True)
@@ -1031,6 +1043,7 @@ class MainWindow(QMainWindow):
         old_selections = dict(self.state.selections)
         old_sort = self.state.sort_key
         old_focus = self.state.focus_mark
+        old_run = list(self.state.images) if self.state.focus_run else None
 
         self.state = AppState.from_directory(self.state.directory)
         keep = set(self.state.images)
@@ -1046,6 +1059,10 @@ class MainWindow(QMainWindow):
         self.state.sort(old_sort)
         if old_focus is not None:
             self.state.enter_focus(old_focus)
+            if not self.state.images:
+                self.state.exit_focus()
+        elif old_run is not None:
+            self.state.enter_run([p for p in old_run if p in keep])
             if not self.state.images:
                 self.state.exit_focus()
 
@@ -1601,7 +1618,7 @@ class MainWindow(QMainWindow):
     # ── focus mode ────────────────────────────────────────────────────────────
 
     def _toggle_focus(self) -> None:
-        if self.state.focus_mark is not None:
+        if self.state.focused:
             self._exit_focus()
             return
         active = self.state.active_selections()
@@ -1618,7 +1635,7 @@ class MainWindow(QMainWindow):
         if self._preview_mode:
             self._exit_preview_mode()
         self._exit_all_modes()
-        prev_layout = (self.mode, self.active_panel, self._save_panel_paths())
+        prev_layout = _FocusReturn(self.mode, self.active_panel, self._save_panel_paths())
         self.state.enter_focus(mark)
         n = len(self.state.images)
         if not n:
@@ -1636,6 +1653,53 @@ class MainWindow(QMainWindow):
         self._prefetch_visible()
         self._update_status()
 
+    def _toggle_run_focus(self, slot: int) -> None:
+        """Narrow the view to the run of lookalikes the current photo is in."""
+        if self.state.focused:
+            self._exit_focus()
+            return
+        path = self._current_path(slot)
+        if path is None:
+            return
+        images = self.state.images
+        similar.load_dir(self.state.directory, images)
+        self._ensure_exif()
+        days = [exif.day_of(p) for p in images] if settings.group_by_date else None
+        if similar.hash_of(path) is None:
+            # Fingerprints come from thumbnails; a fresh folder may not have them yet.
+            self._flash("No thumbnail for this photo yet, so no run to show.", 2500)
+            return
+        idx = images.index(path)
+        bounds = next(((a, b) for a, b in similar.runs(images, days) if a <= idx <= b), None)
+        if bounds is None:
+            self._flash("This photo is not in a lookalike run.", 2500)
+            return
+        run = images[bounds[0]:bounds[1] + 1]
+        preview = self._preview_mode
+        grids = {} if preview else {
+            s: images[min(self._grid_panels[s].selection, len(images) - 1)]
+            for s in range(self.mode) if self._slot_mode[s] == "grid"}
+        if preview:
+            self._exit_preview_mode()
+        self._exit_all_modes()
+        self._focus_return = _FocusReturn(self.mode, self.active_panel, self._save_panel_paths(),
+                                          run_start=bounds[0], grids=grids, preview=preview)
+        self.state.enter_run(run)
+        # Two shots side by side, more in quad; a bigger run pages through the
+        # active panel, with the photo you were on in view.
+        n = len(run)
+        pos = run.index(path)
+        first = min(pos, max(0, n - 4))
+        self.mode = 2 if n == 2 else 4
+        self.panel_imgs = [first + s if first + s < n else None for s in range(4)]
+        self.active_panel = pos - first
+        self._apply_mode()
+        self._clamp_grid_selections()
+        self.thumb_bar.rebuild()
+        self._refresh_all()
+        self._prefetch_visible()
+        self._update_status()
+
     def _exit_focus(self) -> None:
         if self._preview_mode:
             self._exit_preview_mode()
@@ -1644,27 +1708,41 @@ class MainWindow(QMainWindow):
         viewed = saved[self.active_panel]
         self.state.exit_focus()
 
-        prev_mode, prev_active, prev_paths = self._focus_return or (
-            self.mode, self.active_panel, saved)
+        back = self._focus_return or _FocusReturn(self.mode, self.active_panel, saved)
         self._focus_return = None
-        self.mode = prev_mode
-        self.active_panel = prev_active
+        self.mode = back.mode
+        self.active_panel = back.active
         self._apply_mode()
-        # Panels used during focus keep their image, the rest go back to what
-        # they held before; the active panel lands on the last image viewed.
-        merged = [saved[s] or prev_paths[s] for s in range(4)]
+        # Panels used during a selection focus keep their image and the rest go
+        # back to what they held before. A run filled every panel itself, so
+        # they all go back. The active panel lands on the last image viewed.
+        if back.run_start is None:
+            merged = [saved[s] or back.paths[s] for s in range(4)]
+        else:
+            merged = list(back.paths)
         if viewed is not None:
-            merged[prev_active] = viewed
+            merged[back.active] = viewed
         self._restore_panel_positions(merged)
+        n = len(self.state.images)
+        if back.run_start is not None and n and merged[back.active] not in self.state.images:
+            # The whole run went (trashed, moved): land where it was, not at the top.
+            self.panel_imgs[back.active] = min(back.run_start, n - 1)
         self._fill_empty_panels()
         self._clamp_grid_selections()
         self.thumb_bar.rebuild()
         self._refresh_all()
+        if back.preview:
+            self._enter_preview_mode()
+        for slot, path in back.grids.items():   # a run opened from the grid goes back to it
+            if slot < self.mode:
+                self._enter_grid(slot)
+                if slot != back.active and path in self.state.images:
+                    self._grid_panels[slot].set_selection(self.state.images.index(path))
         self._prefetch_visible()
         self._update_status()
 
     def _exit_focus_if_empty(self) -> None:
-        if self.state.focus_mark is not None and not self.state.images:
+        if self.state.focused and not self.state.images:
             self._exit_focus()
             self._flash("Focus set empty — back to all images.", 4000)
 
@@ -2231,7 +2309,7 @@ class MainWindow(QMainWindow):
             self.loader.invalidate(it.src)
             self.loader.invalidate(it.dst)
 
-        if self.state.focus_mark is not None:
+        if self.state.focused:
             self._exit_focus()
 
         saved = self._save_panel_paths()
@@ -2438,6 +2516,8 @@ class MainWindow(QMainWindow):
         _sel_labels = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
         if self.state.focus_mark is not None:
             parts.append(f"FOCUS {_sel_labels[self.state.focus_mark]}  v exit")
+        elif self.state.focus_run:
+            parts.append(f"RUN {len(self.state.images)} shots  ⇧V exit")
         if settings.dynamic_select:
             parts.append("dyn")
         if not settings.persist_marks:
@@ -3003,7 +3083,10 @@ class MainWindow(QMainWindow):
             else:
                 self._toggle_selection(Mark.SELECT_C)
         elif key == Qt.Key.Key_V:
-            self._toggle_focus()
+            if shift:
+                self._toggle_run_focus(slot)
+            else:
+                self._toggle_focus()
         elif key == Qt.Key.Key_U:
             if shift:
                 self._confirm_clear_selection()
@@ -3123,7 +3206,10 @@ class MainWindow(QMainWindow):
             else:
                 self._toggle_selection(Mark.SELECT_C)
         elif key == Qt.Key.Key_V:
-            self._toggle_focus()
+            if shift:
+                self._toggle_run_focus(slot)
+            else:
+                self._toggle_focus()
         elif key == Qt.Key.Key_M:
             self._start_op("move")
         elif key == Qt.Key.Key_C:
@@ -3135,7 +3221,9 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_I:
             self._show_image_info()
         elif key == Qt.Key.Key_Escape:
-            if self.state.active_selections():
+            if self.state.focus_run:
+                self._exit_focus()
+            elif self.state.active_selections():
                 self._confirm_clear_selection()
         elif key == Qt.Key.Key_Question:
             self._help_overlay.show_centered()
