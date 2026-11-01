@@ -290,7 +290,7 @@ class HelpOverlay(_BaseOverlay):
             ("G",            "last image"),
         ]),
         ("PANELS & LAYOUT", [
-            ("Ctrl+hjkl",    "move between panels"),
+            ("Ctrl+hjkl",    "move between panels, sidebar"),
             ("⇧ h / l",      "left / right panel (image)"),
             ("⇧ h / l (grid)", "row start / end"),
             ("⇧ j / k",      "down / up panel"),
@@ -2975,7 +2975,15 @@ class MainWindow(QMainWindow):
             self._handle_image_key(slot, key, shift)
 
     def _focus_toward(self, key: int) -> None:
-        """Move panel focus with Ctrl+hjkl or Shift+hjkl."""
+        """Move panel focus with Ctrl+hjkl or Shift+hjkl. An open sidebar is
+        one more pane, left of the panels."""
+        if self._sidebar_has_focus():
+            if key == Qt.Key.Key_L and not self._sidebar_pick_mode:
+                self.setFocus()
+            return
+        if key == Qt.Key.Key_H and self._sidebar.isVisible() and self.active_panel % 2 == 0:
+            self._sidebar.setFocus()
+            return
         if self.mode == 1 or self._preview_fullscreen:
             return
         if self.mode == 2:

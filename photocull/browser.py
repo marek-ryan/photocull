@@ -484,6 +484,11 @@ class FileBrowserWidget(QWidget):
                     self._apply_filter()
             return
 
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in (
+                Qt.Key.Key_H, Qt.Key.Key_J, Qt.Key.Key_K, Qt.Key.Key_L):
+            event.ignore()   # the window's: hidden files on h, pane focus on the rest
+            return
+
         if key in (Qt.Key.Key_J, Qt.Key.Key_Down):
             if self._filtered:
                 old = self._cursor
@@ -1204,6 +1209,10 @@ class ThreePaneBrowser(QWidget):
                     self._ftxt.setText(self._filter_text)
                     self._apply_filter()
                     self._rebuild_center()
+            return
+
+        if key == Qt.Key.Key_H and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.ignore()   # the window toggles hidden files
             return
 
         if key in (Qt.Key.Key_J, Qt.Key.Key_Down):

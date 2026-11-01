@@ -1,6 +1,7 @@
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtWidgets import QApplication
 
 from photocull import session, settings
 from photocull.state import Mark
@@ -70,3 +71,42 @@ def test_ctrl_h_over_the_panels_leaves_hidden_files_alone(win):
     press(win, Qt.Key.Key_2, text="2")
     press(win, Qt.Key.Key_H, CTRL)
     assert win.active_panel == 0 and settings.show_hidden == shown
+
+
+def send(widget, key, mods=Qt.KeyboardModifier.NoModifier):
+    """Delivers a key the way Qt does, so a widget that ignores it passes it up."""
+    QApplication.sendEvent(widget, QKeyEvent(QKeyEvent.Type.KeyPress, key, mods))
+
+
+@pytest.fixture
+def shown(win, folder):
+    win.show()
+    win.activateWindow()
+    QApplication.processEvents()
+    return win
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_ctrl_h_in_a_browser_toggles_hidden_files(shown, folder, where):
+    if where == "sidebar":
+        shown._open_sidebar()
+        browser = shown._sidebar
+    else:
+        shown._open_overlay("open")
+        browser = shown._embedded_browser
+    QApplication.processEvents()
+    hidden = settings.show_hidden
+    send(browser, Qt.Key.Key_H, CTRL)
+    assert settings.show_hidden != hidden and browser._current == folder
+    send(browser, Qt.Key.Key_H, CTRL)
+    assert settings.show_hidden == hidden
+
+
+def test_ctrl_h_and_l_step_in_and_out_of_the_sidebar(shown):
+    shown._open_sidebar()
+    shown.setFocus()
+    QApplication.processEvents()
+    press(shown, Qt.Key.Key_H, CTRL)
+    assert shown._sidebar_has_focus()
+    send(shown._sidebar, Qt.Key.Key_L, CTRL)
+    assert not shown._sidebar_has_focus() and shown._sidebar.isVisible()
