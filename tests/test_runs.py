@@ -190,3 +190,21 @@ def test_v_focus_round_trip_keeps_its_layout(window):
     press(win, Qt.Key.Key_V)
     assert not win.state.focused and win.mode == 2 and win.active_panel == 1
     assert [shown(win, 0), shown(win, 1)] == during
+
+
+def test_a_saved_grid_cursor_moves_on_when_its_photo_goes(window, tmp_path):
+    win = window([[scene(1)], [scene(2)], burst(7, 3), [scene(3)]])
+    full = [p.name for p in win.state.images]   # newest first: 3-0, 2-2 ... 0-0
+    press(win, Qt.Key.Key_2)
+    show(win, "3-0.jpg", 0)
+    for slot, name in ((0, "1-0.jpg"), (1, "2-1.jpg")):
+        win._enter_grid(slot)
+        win._grid_panels[slot].set_selection(index(win, name))
+    win.active_panel = 1
+    press(win, Qt.Key.Key_V, SHIFT)
+    gone = [p for p in win.state.full_images if p.name == "1-0.jpg"]   # outside the run
+    gone[0].rename(tmp_path / gone[0].name)
+    win._files_left(gone)
+    press(win, Qt.Key.Key_V, SHIFT)
+    after = full[full.index("1-0.jpg") + 1]
+    assert win.state.images[win._grid_panels[0].selection].name == after

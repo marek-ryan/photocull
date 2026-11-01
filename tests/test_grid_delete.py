@@ -12,6 +12,7 @@ from photocull.state import Mark
 from conftest import save_photo, scene
 
 CTRL = Qt.KeyboardModifier.ControlModifier
+NONE = Qt.KeyboardModifier.NoModifier
 
 
 @pytest.fixture
@@ -88,3 +89,31 @@ def test_moving_a_selection_out_keeps_the_grid_cursor(win, tmp_path):
     win._op_dest = tmp_path
     win._on_file_op_done(2, [], "move", Mark.SELECT_A, moved, set(), win.state)
     assert win._slot_mode[0] == "grid" and cursor(win) == shots[4]
+
+
+def test_a_panel_whose_photo_went_moves_to_the_next_one(win):
+    shots = list(win.state.images)
+    win._exit_grid(0)
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_2, NONE))
+    win.panel_imgs[1] = 5
+    ctrl_d(win, [shots[1], shots[2], shots[5]])
+    assert win.state.images[win.panel_imgs[1]] == shots[6]
+
+
+def test_the_strip_keeps_its_place_in_preview(open_window, folder, monkeypatch):
+    for i in range(40):
+        save_photo(scene(i, (160, 120)), folder / f"IMG_{i:02}.jpg")
+    session.forget(folder)
+    w = open_window(folder)
+    monkeypatch.setattr(w, "_ask", lambda *_: True)
+    monkeypatch.setattr(state, "send2trash", lambda p: Path(p).unlink())
+    w.resize(1200, 800)
+    w.show()
+    w._enter_preview_mode()
+    w._grid_panels[0].set_selection(30)
+    QApplication.processEvents()
+    bar = w.thumb_bar.horizontalScrollBar()
+    assert bar.value() > 0
+    ctrl_d(w, [w.state.images[2]])
+    QApplication.processEvents()
+    assert bar.value() > 0

@@ -904,6 +904,12 @@ class _FocusReturn:
     preview: bool = False
 
 
+def _landing(before: list, kept: set, i: int) -> int:
+    """Where position i in before lands once only the kept photos are left:
+    on the same photo, or on the next one kept when it went."""
+    return min(sum(p in kept for p in before[:i]), max(len(kept) - 1, 0))
+
+
 class MainWindow(QMainWindow):
     def __init__(self, state: AppState, loader: ImageLoader, initial_idx: int = 0):
         super().__init__()
@@ -1743,6 +1749,27 @@ class MainWindow(QMainWindow):
         self._prefetch_visible()
         self._update_status()
 
+    def _remap_focus_return(self, gone) -> None:
+        """Move what a focus goes back to off photos about to leave the list."""
+        back, full = self._focus_return, self.state.full_images
+        if back is None or full is None:
+            return
+        gone = set(gone)
+        kept = [p for p in full if p not in gone]
+        if not kept:
+            return
+        left, pos = set(kept), {p: i for i, p in enumerate(full)}
+
+        def land(path):
+            if path not in gone or path not in pos:
+                return path
+            return kept[_landing(full, left, pos[path])]
+
+        back.paths = [land(p) for p in back.paths]
+        back.grids = {slot: land(p) for slot, p in back.grids.items()}
+        if back.run_start is not None:
+            back.run_start = _landing(full, left, back.run_start)
+
     def _exit_focus_if_empty(self) -> None:
         if self.state.focused and not self.state.images:
             self._exit_focus()
@@ -1857,6 +1884,7 @@ class MainWindow(QMainWindow):
         saved, before = self._save_panel_paths(), list(self.state.images)
         for path in gone:
             self.loader.invalidate(path)
+        self._remap_focus_return(gone)
         self.state.remove_images(set(gone))
         self._save_session(dropped={p.name for p in gone})
         self._rebuild_after_removal(saved, before)
@@ -1954,6 +1982,7 @@ class MainWindow(QMainWindow):
             ))
         if op == "move":
             saved, before = self._save_panel_paths(), list(self.state.images)
+            self._remap_focus_return(moved)
             self.state.remove_images(set(moved))
             self._rebuild_after_removal(saved, before)
         for path in (paths or self.state.get_selection(mark)):
@@ -2821,8 +2850,10 @@ class MainWindow(QMainWindow):
             for s in range(4)
         ]
 
-    def _restore_panel_positions(self, saved: list) -> None:
-        """Re-resolve panel indices by saved path after state.images changes."""
+    def _restore_panel_positions(self, saved: list, before: list | None = None) -> None:
+        """Re-resolve panel indices by saved path after state.images changes.
+        With the list as it was before a removal, a panel whose photo went
+        moves to the next one left."""
         path_to_idx = {p: i for i, p in enumerate(self.state.images)}
         n = len(self.state.images)
         for slot in range(4):
@@ -2832,14 +2863,15 @@ class MainWindow(QMainWindow):
             elif sp in path_to_idx:
                 self.panel_imgs[slot] = path_to_idx[sp]
             elif n > 0:
-                old = self.panel_imgs[slot]
-                self.panel_imgs[slot] = min(old if old is not None else 0, n - 1)
+                old = self.panel_imgs[slot] or 0
+                self.panel_imgs[slot] = (_landing(before, path_to_idx.keys(), old)
+                                         if before is not None else min(old, n - 1))
             else:
                 self.panel_imgs[slot] = None
 
     def _rebuild_after_removal(self, saved: list, before: list) -> None:
         """Refresh every view after photos left the list. Open grids stay open."""
-        self._restore_panel_positions(saved)
+        self._restore_panel_positions(saved, before)
         self.thumb_bar.rebuild()
         self._keep_grid_cursors(before)
         self._refresh_all()
@@ -2850,9 +2882,8 @@ class MainWindow(QMainWindow):
         """Keep each grid cursor on its photo, or on the next one still there
         when its own photo went."""
         now = set(self.state.images)
-        last = max(len(self.state.images) - 1, 0)
         for slot, gp in enumerate(self._grid_panels):
-            gp._sel = min(sum(p in now for p in before[:gp.selection]), last)
+            gp._sel = _landing(before, now, gp.selection)
             if slot < self.mode and self._slot_mode[slot] == "grid":
                 gp.set_selection(gp.selection)   # scrolls it into view; preview follows
 

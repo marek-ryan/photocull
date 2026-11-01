@@ -225,4 +225,6 @@ class ThumbBar(QScrollArea):
 
     def scroll_to(self, idx: int) -> None:
         if 0 <= idx < len(self._cells):
-            self.ensureWidgetVisible(self._cells[idx])
+            # Placed by index: cells from a rebuild just now have no position yet.
+            x = self._layout.contentsMargins().left() + idx * (CELL_W + self._layout.spacing())
+            self.ensureVisible(x + CELL_W // 2, 0, CELL_W // 2 + 50, 0)
