@@ -511,6 +511,16 @@ def test_overlay_preview_follows_the_found_folder(browser, tree):
     assert browser._right._rows == []
 
 
+def test_the_preview_waits_for_the_top_hit_to_change(browser, tree, monkeypatch):
+    find(browser, "al")
+    previews = []
+    monkeypatch.setattr(browser, "_preview", lambda: previews.append(len(browser._hits)))
+    type_keys(browser, "ph")
+    assert previews == [] and found(browser)[0] == "alpha/"
+    type_keys(browser, "x")
+    assert previews == [0]
+
+
 @sidebar_only
 def test_sidebar_elides_long_paths_from_the_left(browser, tree):
     deep = tree / "gamma" / "inner" / "a-folder-name-far-too-long-for-the-sidebar"

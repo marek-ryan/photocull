@@ -802,7 +802,8 @@ class _BrowserBase(QWidget):
         """Keep holds the cursor on its hit while the walk adds more."""
         if not self._finding:
             return
-        held = self._hits[self._hit].path if keep and self._hits else None
+        shown = self._hits[self._hit].path if self._hits else None
+        held = shown if keep else None
         self._search.sync()
         self._hits = self._search.top()
         self._hit = next((i for i, h in enumerate(self._hits) if h.path == held), 0)
@@ -815,8 +816,8 @@ class _BrowserBase(QWidget):
         self._list_pane().scroll_to(self._hit)
         count = f"{self._search.count:,}"
         self._sinfo.setText(f"{count}  searching…" if searching else count)
-        if held is None or not self._hits or self._hits[self._hit].path != held:
-            self._preview()
+        if not self._hits or self._hits[self._hit].path != shown:
+            self._preview()   # a pane's preview can cost a scan of each subfolder
 
     def _move_hit(self, step: int) -> None:
         hit = max(0, min(self._hit + step, len(self._hits) - 1))
