@@ -1456,7 +1456,7 @@ class _BrowserBase(QWidget):
         entry = self._hovered()
         if entry is None:
             self._select_current_tree()
-        elif entry.count == -1 or self._mode != "open":
+        elif not entry.is_dir or entry.count == -1 or self._mode != "open":
             self._select()
         else:
             # Opened even with no images of its own: its subfolders may have them.

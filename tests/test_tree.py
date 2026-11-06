@@ -120,6 +120,18 @@ def test_both_browsers_open_a_folder_with_its_subfolders(open_window, tree, whic
     assert not w.state.recursive and rels(w) == ["top.png"]
 
 
+@pytest.mark.parametrize("which", ["_sidebar", "_embedded_browser"])
+def test_a_browser_image_inside_the_open_tree_opens_in_the_tree(win, tree, which):
+    target = tree / "round-1" / "B-2-noon.png"
+    browser = getattr(win, which)
+    browser.set_directory(target.parent)
+    browser._hover(target)
+    browser.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return,
+                                    Qt.KeyboardModifier.NoModifier))
+    assert win.state.recursive and len(win.state.images) == 7
+    assert win.state.images[win.panel_imgs[0]] == target
+
+
 def headers(win, slot: int = 0) -> list[str]:
     gp = win._grid_panels[slot]
     gp._build_layout()

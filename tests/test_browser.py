@@ -1514,6 +1514,16 @@ def test_shift_enter_and_shift_e_pick_like_the_plain_keys(browser, tree):
     assert picked == [tree / "beta", tree] and not trees
 
 
+def test_shift_e_on_an_image_opens_it_like_e(browser, tree):
+    opened, trees = [], []
+    browser.directory_selected.connect(opened.append)
+    browser.tree_selected.connect(trees.append)
+    browser.set_directory(tree / "alpha")
+    hover(browser, tree / "alpha" / "IMG_1.jpg")
+    send(browser, Qt.Key.Key_E, "E", SHIFT)
+    assert opened == [tree / "alpha" / "IMG_1.jpg"] and not trees
+
+
 @sidebar_only
 def test_shift_e_on_the_up_row_goes_to_the_parent(browser, tree):
     trees = []
