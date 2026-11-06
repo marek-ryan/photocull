@@ -3301,6 +3301,7 @@ class MainWindow(QMainWindow):
             settings.set_last_dir(self.state.directory)
         count = self.state.delete_count()
         if not count:
+            self._stop_walks()
             event.accept()
             return
         box = QMessageBox(self)
@@ -3336,4 +3337,10 @@ class MainWindow(QMainWindow):
                 self._flash(f"{len(failed)} could not be trashed — still marked.", 6000)
                 event.ignore()
                 return
+        self._stop_walks()
         event.accept()
+
+    def _stop_walks(self) -> None:
+        # Only on an accepted close: a canceled quit keeps the find going.
+        for browser in (self._sidebar, self._embedded_browser):
+            browser.stop_walk()

@@ -465,6 +465,11 @@ class _BrowserBase(QWidget):
                 self._end_find()
             self._finder.stop()
 
+    def stop_walk(self) -> None:
+        """A walk still running when the interpreter tears down aborts the process."""
+        self._finder.stop()
+        self._finder.wait(5000)
+
     # ── subclass hooks ────────────────────────────────────────────────────────
 
     def _build_body(self) -> QWidget:

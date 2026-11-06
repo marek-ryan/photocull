@@ -622,6 +622,29 @@ def test_ctrl_h_while_finding_shows_hidden_files_and_finds_again(win, where):
     assert settings.show_hidden and browser._finding and found(browser) == [".edits/"]
 
 
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_closing_the_window_waits_out_a_running_walk(win, where, monkeypatch):
+    ended = threading.Event()
+
+    def walk(root, hidden, cancel):
+        yield [("trip", True)]
+        cancel.wait(5)
+        time.sleep(0.2)   # fd still being killed
+        ended.set()
+
+    monkeypatch.setattr(finder, "walk", walk)
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    send(browser, Qt.Key.Key_Slash, "/")
+    assert browser._finder.searching
+    win.close()
+    assert ended.is_set()
+
+
 def test_the_help_sheet_names_every_key_that_moves_in_the_results(qapp):
     row = next(k for _, rows in HelpOverlay._SECTIONS for k, what in rows if "find results" in what)
     tokens = {t.lower() for t in _key_tokens(row)}
