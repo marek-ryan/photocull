@@ -4,12 +4,13 @@ File browser for directory navigation and move/copy destination picking.
 import json
 import shutil
 from pathlib import Path
+from functools import lru_cache
 from typing import NamedTuple
 
-from PyQt6.QtCore import Qt, QObject, QRunnable, pyqtSignal
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtCore import Qt, QObject, QRect, QRectF, QRunnable, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QScrollArea,
+    QAbstractScrollArea, QHBoxLayout, QLabel, QScrollArea,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -119,6 +120,191 @@ def _image_count(path: Path) -> int:
         return 0
 
 
+# ── Painted folder list ───────────────────────────────────────────────────────
+
+class _Row(NamedTuple):
+    text: str
+    count: int = 0      # image count, drawn as a badge when > 0
+    kind: str = "dir"   # dir | up (the ../ row) | here (current dir) | summary
+
+
+_ALIGN = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+
+
+@lru_cache(maxsize=None)
+def _font(px: int) -> QFont:
+    font = QFont("JetBrains Mono")
+    font.setPixelSize(px)
+    return font
+
+
+@lru_cache(maxsize=None)
+def _metrics(px: int) -> QFontMetrics:
+    return QFontMetrics(_font(px))
+
+
+def _width(px: int, text: str) -> int:
+    return _metrics(px).boundingRect(0, 0, 2000, 2000, int(_ALIGN), text).width()
+
+
+class _FolderList(QAbstractScrollArea):
+    """
+    Folder rows painted straight onto the viewport, so a folder with thousands
+    of entries costs one widget. Text metrics follow QLabel's, so the rows line
+    up with the labels in the bars around them.
+    """
+
+    ROW_H = 28
+    _TOP = 2        # gap above the first row
+    _MARGIN = 50    # context kept around the cursor, as QScrollArea.ensureWidgetVisible
+
+    def __init__(self, gap: int, line: str, bar: tuple[int, int], cursor=None):
+        super().__init__()
+        self._gap = gap
+        self._line = line
+        self._cursor_bg = cursor   # () -> color of the cursor row, read at paint time
+        self._rows: list[_Row] = []
+        self._cursor = -1
+        self._note: tuple[str, int, int] | None = None   # text, px, padding
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.viewport().setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.verticalScrollBar().setSingleStep(20)
+        width, radius = bar
+        self.setStyleSheet(f"""
+            QAbstractScrollArea{{border:none;background:{theme.bg_browser};}}
+            QScrollBar:vertical{{background:#181818;width:{width}px;border:none;}}
+            QScrollBar::handle:vertical{{background:#333;border-radius:{radius}px;min-height:20px;}}
+            QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}
+        """)
+
+    def set_rows(self, rows: list[_Row], cursor: int = -1,
+                 note: tuple[str, int, int] | None = None) -> None:
+        """Note is shown in place of the rows when there are none."""
+        self._rows = rows
+        self._cursor = cursor
+        self._note = note
+        self._update_range()
+        self.viewport().update()
+
+    def set_cursor(self, index: int) -> None:
+        self._cursor = index
+        self.scroll_to(index)
+        self.viewport().update()
+
+    def scroll_to(self, index: int) -> None:
+        if not 0 <= index < len(self._rows):
+            return
+        bar = self.verticalScrollBar()
+        view = self.viewport().height()
+        top = self._TOP + index * self.ROW_H
+        bottom = top + self.ROW_H
+        if bar.value() <= top and bottom <= bar.value() + view:
+            return
+        if self.ROW_H + 2 * self._MARGIN > view:
+            bar.setValue(top + (self.ROW_H - 1) // 2 - view // 2)
+        elif bottom + self._MARGIN > bar.value() + view:
+            bar.setValue(bottom + self._MARGIN - view)
+        else:
+            bar.setValue(top - self._MARGIN)
+
+    def _content_height(self) -> int:
+        if self._rows:
+            return 2 * self._TOP + len(self._rows) * self.ROW_H
+        if self._note:
+            _, px, pad = self._note
+            return 2 * self._TOP + _metrics(px).height() + 1 + 2 * pad
+        return 0
+
+    def _update_range(self) -> None:
+        bar = self.verticalScrollBar()
+        view = self.viewport().height()
+        bar.setPageStep(view)
+        bar.setRange(0, max(0, self._content_height() - view))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_range()
+
+    # ── painting ──────────────────────────────────────────────────────────────
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self.viewport())
+        area = event.rect()
+        p.fillRect(area, QColor(theme.bg_browser))
+        width = self.viewport().width()
+        scroll = self.verticalScrollBar().value()
+        if not self._rows:
+            if self._note:
+                self._paint_note(p, self._TOP - scroll, width)
+            return
+        first = max(0, (area.top() + scroll - self._TOP) // self.ROW_H)
+        last = min(len(self._rows) - 1, (area.bottom() + scroll - self._TOP) // self.ROW_H)
+        for i in range(first, last + 1):
+            y = self._TOP + i * self.ROW_H - scroll
+            self._paint_row(p, self._rows[i], y, width, i == self._cursor)
+
+    def _paint_row(self, p: QPainter, row: _Row, y: int, width: int, under_cursor: bool) -> None:
+        if row.kind == "here":
+            bg = theme.bg_parent_sel
+        elif under_cursor and self._cursor_bg:
+            bg = self._cursor_bg()
+        else:
+            bg = theme.bg_browser
+        p.fillRect(0, y, width, self.ROW_H, QColor(bg))
+        p.fillRect(0, y + self.ROW_H - 1, width, 1, QColor(self._line))
+
+        if row.kind == "summary":
+            self._text(p, QRect(0, y, width, self.ROW_H), 13, theme.accent_hex, row.text)
+            return
+
+        lit = row.count > 0
+        if row.kind == "up":
+            glyph, glyph_c, text_c, x = "↑", theme.fg_dim_hex, theme.fg_dim_hex, 6
+        elif row.kind == "here":
+            glyph, glyph_c, text_c, x = "▶", theme.accent_hex, "#ffffff", 10
+        else:
+            glyph, x = "▶", 10
+            glyph_c = theme.accent_hex if lit else theme.fg_dim_hex
+            text_c = theme.fg_dir_hex if lit else theme.fg_dim_hex
+        glyph_w = _width(10, glyph)
+        self._text(p, QRect(x, y, glyph_w, self.ROW_H), 10, glyph_c, glyph)
+        x += glyph_w + self._gap
+        right = width - 8
+        if lit:
+            right = self._paint_badge(p, right, y, str(row.count)) - self._gap
+        self._text(p, QRect(x, y, right - x, self.ROW_H), 14, text_c, row.text)
+
+    def _paint_badge(self, p: QPainter, right: int, y: int, text: str) -> int:
+        # QLabel's framed-text box: an x-width of indent in the size, half of
+        # it drawn before the text, then 1 px border and 4 px padding a side.
+        indent = _metrics(10).horizontalAdvance("x")
+        w = _width(10, text) + indent + 10
+        x = right - w
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QColor(theme.cnt_border))
+        p.setBrush(QColor(theme.cnt_bg))
+        p.drawRoundedRect(QRectF(x + 0.5, y + 0.5, w - 1, self.ROW_H - 1), 2.5, 2.5)
+        p.restore()
+        self._text(p, QRect(x + 5 + indent // 2, y + 2, w - 10 - indent // 2, self.ROW_H - 4),
+                   10, theme.accent_hex, text)
+        return x
+
+    def _paint_note(self, p: QPainter, y: int, width: int) -> None:
+        text, px, pad = self._note
+        # QLabel indents padded text by half an x
+        indent = _metrics(px).horizontalAdvance("x") // 2
+        rect = QRect(indent, y + pad, width - indent, _metrics(px).height() + 1)
+        self._text(p, rect, px, theme.fg_dim_hex, text)
+
+    @staticmethod
+    def _text(p: QPainter, rect: QRect, px: int, color: str, text: str) -> None:
+        p.setFont(_font(px))
+        p.setPen(QColor(color))
+        p.drawText(rect, _ALIGN, text)
+
+
 # ── Browser base ──────────────────────────────────────────────────────────────
 
 class _BrowserBase(QWidget):
@@ -218,7 +404,7 @@ class _BrowserBase(QWidget):
         """Redraw the cursor list after the filter changed."""
         self._render()
 
-    def _cursor_moved(self, old: int) -> None:
+    def _cursor_moved(self) -> None:
         raise NotImplementedError
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -454,7 +640,7 @@ class _BrowserBase(QWidget):
         old = self._cursor
         self._cursor = max(0, min(self._cursor + step, len(self._filtered) - 1))
         if self._cursor != old:
-            self._cursor_moved(old)
+            self._cursor_moved()
 
     def _go_parent(self) -> None:
         if self._current.parent != self._current:
@@ -618,23 +804,9 @@ class FileBrowserWidget(_BrowserBase):
               "'{c} jump  '' back  gh home  / filter  Esc close")
 
     def _build_body(self) -> QWidget:
-        self._rows: list[QWidget] = []
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setStyleSheet(f"""
-            QScrollArea{{border:none;background:{self._BG};}}
-            QScrollBar:vertical{{background:#181818;width:6px;border:none;}}
-            QScrollBar::handle:vertical{{background:#333;border-radius:3px;min-height:20px;}}
-            QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}
-        """)
-        self._list = QWidget()
-        self._list.setStyleSheet(f"background:{self._BG};")
-        self._vbox = QVBoxLayout(self._list)
-        self._vbox.setContentsMargins(0, 2, 0, 2)
-        self._vbox.setSpacing(0)
-        self._scroll.setWidget(self._list)
-        return self._scroll
+        self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
+                                 cursor=lambda: theme.bg_cursor)
+        return self._list
 
     def _leading_entries(self) -> list[Entry]:
         if self._current.parent != self._current:
@@ -642,86 +814,16 @@ class FileBrowserWidget(_BrowserBase):
         return []
 
     def _render(self) -> None:
-        while self._vbox.count():
-            item = self._vbox.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-        self._rows = []
+        rows = []
+        for i in self._filtered:
+            entry = self._entries[i]
+            rows.append(_Row("../", kind="up") if entry.count == -1
+                        else _Row(entry.path.name + "/", entry.count))
+        self._list.set_rows(rows, self._cursor)
+        self._list.scroll_to(self._cursor)
 
-        for disp_i, entry_i in enumerate(self._filtered):
-            entry = self._entries[entry_i]
-            path, cnt = entry.path, entry.count
-            is_parent = cnt == -1
-            sel = disp_i == self._cursor
-
-            row = QWidget()
-            row.setFixedHeight(28)
-            row.setStyleSheet(
-                f"background:{theme.bg_cursor if sel else self._BG};"
-                "border-bottom:1px solid #1e1e1e;"
-            )
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(6 if is_parent else 10, 0, 8, 0)
-            rl.setSpacing(5)
-
-            if is_parent:
-                il = QLabel("↑")
-                il.setStyleSheet(
-                    f"color:{self._DIM};font:10px 'JetBrains Mono';background:transparent;"
-                )
-                nl = QLabel("../")
-                nl.setStyleSheet(
-                    f"color:{self._DIM};font:14px 'JetBrains Mono';background:transparent;"
-                )
-                nl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                rl.addWidget(il)
-                rl.addWidget(nl, 1)
-            else:
-                has_imgs = cnt > 0
-                acc = theme.accent_hex if has_imgs else self._DIM
-                fg = self._DIR if has_imgs else self._DIM
-                il = QLabel("▶")
-                il.setStyleSheet(
-                    f"color:{acc};font:10px 'JetBrains Mono';background:transparent;"
-                )
-                nl = QLabel(path.name + "/")
-                nl.setStyleSheet(
-                    f"color:{fg};font:14px 'JetBrains Mono';background:transparent;"
-                )
-                nl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                rl.addWidget(il)
-                rl.addWidget(nl, 1)
-                if has_imgs:
-                    bl = QLabel(str(cnt))
-                    bl.setStyleSheet(
-                        f"color:{theme.accent_hex};background:{theme.cnt_bg};"
-                        f"border:1px solid {theme.cnt_border};border-radius:3px;"
-                        "font:10px 'JetBrains Mono';padding:1px 4px;"
-                    )
-                    rl.addWidget(bl)
-
-            self._rows.append(row)
-            self._vbox.addWidget(row)
-
-        self._vbox.addStretch()
-        self._scroll_to_cursor()
-
-    def _cursor_moved(self, old: int) -> None:
-        self._update_row_sel(old, False)
-        self._update_row_sel(self._cursor, True)
-        self._scroll_to_cursor()
-
-    def _update_row_sel(self, disp_i: int, selected: bool) -> None:
-        if 0 <= disp_i < len(self._rows):
-            bg = theme.bg_cursor if selected else self._BG
-            self._rows[disp_i].setStyleSheet(
-                f"background:{bg};border-bottom:1px solid #1e1e1e;"
-            )
-
-    def _scroll_to_cursor(self) -> None:
-        if self._filtered and self._cursor < len(self._rows):
-            self._scroll.ensureWidgetVisible(self._rows[self._cursor])
+    def _cursor_moved(self) -> None:
+        self._list.set_cursor(self._cursor)
 
 
 # ── 3-pane file browser (overlay) ────────────────────────────────────────────
@@ -735,112 +837,41 @@ class ThreePaneBrowser(_BrowserBase):
     Right pane:  preview of the hovered entry (image count + subdirs).
     """
 
-    _SEP  = theme.sep_hex
+    _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
     _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  m{c} mark  "
               "'{c} jump  '' back  gh home  / filter  Esc close")
 
-    _ROW_H = 28
+    _EMPTY = ("  empty", 14, 8)   # note text, px, padding
+    _ROOT = ("  /", 13, 6)
 
     def _build_body(self) -> QWidget:
-        self._center_rows: list[QWidget] = []
         cols = QWidget()
         cols.setStyleSheet(f"background:{self._BG};")
         cols_lay = QHBoxLayout(cols)
         cols_lay.setContentsMargins(0, 0, 0, 0)
         cols_lay.setSpacing(0)
 
-        self._left_scroll,   self._left_vbox   = self._make_pane()
-        self._center_scroll, self._center_vbox = self._make_pane()
-        self._right_scroll,  self._right_vbox  = self._make_pane()
-
-        cols_lay.addWidget(self._left_scroll,   1)
+        self._left = self._pane()
+        self._center = self._pane(cursor=lambda: theme.bg_cursor_3p)
+        self._right = self._pane()
+        cols_lay.addWidget(self._left,   1)
         cols_lay.addWidget(self._make_sep())
-        cols_lay.addWidget(self._center_scroll, 2)
+        cols_lay.addWidget(self._center, 2)
         cols_lay.addWidget(self._make_sep())
-        cols_lay.addWidget(self._right_scroll,  1)
+        cols_lay.addWidget(self._right,  1)
         return cols
 
-    def _make_pane(self) -> tuple[QScrollArea, QVBoxLayout]:
-        container = QWidget()
-        container.setStyleSheet(f"background:{self._BG};")
-        vbox = QVBoxLayout(container)
-        vbox.setContentsMargins(0, 2, 0, 2)
-        vbox.setSpacing(0)
-        sc = QScrollArea()
-        sc.setWidgetResizable(True)
-        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        sc.setStyleSheet(f"""
-            QScrollArea{{border:none;background:{self._BG};}}
-            QScrollBar:vertical{{background:#181818;width:5px;border:none;}}
-            QScrollBar::handle:vertical{{background:#333;border-radius:2px;min-height:20px;}}
-            QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}
-        """)
-        sc.setWidget(container)
-        return sc, vbox
+    @staticmethod
+    def _pane(cursor=None) -> _FolderList:
+        return _FolderList(gap=6, line="#1a1a1a", bar=(5, 2), cursor=cursor)
 
     def _make_sep(self) -> QWidget:
         w = QWidget()
         w.setFixedWidth(1)
         w.setStyleSheet(f"background:{self._SEP};")
         return w
-
-    # ── shared row builder ────────────────────────────────────────────────────
-
-    def _make_dir_row(
-        self,
-        name: str,
-        img_cnt: int,
-        bg: str,
-        bright: bool = False,
-        show_count: bool = True,
-    ) -> QWidget:
-        row = QWidget()
-        row.setFixedHeight(self._ROW_H)
-        row.setStyleSheet(f"background:{bg};border-bottom:1px solid #1a1a1a;")
-        rl = QHBoxLayout(row)
-        rl.setContentsMargins(10, 0, 8, 0)
-        rl.setSpacing(6)
-
-        if bright:
-            icon_c = theme.accent_hex
-            name_c = "#ffffff"
-        else:
-            icon_c = theme.accent_hex if img_cnt > 0 else self._DIM
-            name_c = self._DIR if img_cnt > 0 else self._DIM
-
-        il = QLabel("▶")
-        il.setStyleSheet(
-            f"color:{icon_c};font:10px 'JetBrains Mono';background:transparent;"
-        )
-        nl = QLabel(name + "/")
-        nl.setStyleSheet(
-            f"color:{name_c};font:14px 'JetBrains Mono';background:transparent;"
-        )
-        nl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        rl.addWidget(il)
-        rl.addWidget(nl, 1)
-
-        if show_count and img_cnt > 0:
-            bl = QLabel(str(img_cnt))
-            bl.setStyleSheet(
-                f"color:{theme.accent_hex};background:{theme.cnt_bg};"
-                f"border:1px solid {theme.cnt_border};border-radius:3px;"
-                "font:10px 'JetBrains Mono';padding:1px 4px;"
-            )
-            rl.addWidget(bl)
-
-        return row
-
-    @staticmethod
-    def _clear_vbox(vbox: QVBoxLayout) -> None:
-        while vbox.count():
-            item = vbox.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
 
     # ── pane rebuilding ───────────────────────────────────────────────────────
 
@@ -850,104 +881,44 @@ class ThreePaneBrowser(_BrowserBase):
         self._rebuild_right()
 
     def _render_list(self) -> None:
-        self._clear_vbox(self._center_vbox)
-        self._center_rows = []
+        rows = [_Row(self._entries[i].path.name + "/", self._entries[i].count)
+                for i in self._filtered]
+        self._center.set_rows(rows, self._cursor)
+        self._center.scroll_to(self._cursor)
 
-        for disp_i, entry_i in enumerate(self._filtered):
-            entry = self._entries[entry_i]
-            bg = theme.bg_cursor_3p if disp_i == self._cursor else self._BG
-            row = self._make_dir_row(entry.path.name, entry.count, bg)
-            self._center_rows.append(row)
-            self._center_vbox.addWidget(row)
-
-        self._center_vbox.addStretch()
-        if self._center_rows and self._cursor < len(self._center_rows):
-            self._center_scroll.ensureWidgetVisible(self._center_rows[self._cursor])
-
-    def _cursor_moved(self, old: int) -> None:
-        self._update_center_row(old, False)
-        self._update_center_row(self._cursor, True)
-        if self._cursor < len(self._center_rows):
-            self._center_scroll.ensureWidgetVisible(self._center_rows[self._cursor])
+    def _cursor_moved(self) -> None:
+        self._center.set_cursor(self._cursor)
         self._rebuild_right()
 
-    def _update_center_row(self, disp_i: int, selected: bool) -> None:
-        if 0 <= disp_i < len(self._center_rows):
-            bg = theme.bg_cursor_3p if selected else self._BG
-            self._center_rows[disp_i].setStyleSheet(
-                f"background:{bg};border-bottom:1px solid #1a1a1a;"
-            )
-
     def _rebuild_left(self) -> None:
-        self._clear_vbox(self._left_vbox)
         parent = self._current.parent
         if parent == self._current:
-            lbl = QLabel("  /")
-            lbl.setStyleSheet(
-                f"color:{self._DIM};font:13px 'JetBrains Mono';padding:6px 0;"
-            )
-            self._left_vbox.addWidget(lbl)
-            self._left_vbox.addStretch()
+            self._left.set_rows([], note=self._ROOT)
             return
-
         try:
             dirs = _subdirs(parent)
         except OSError:
-            self._left_vbox.addStretch()
-            return
-
-        cur_row = None
-        for d in dirs:
-            is_cur = d == self._current
-            bg = theme.bg_parent_sel if is_cur else self._BG
-            row = self._make_dir_row(d.name, 0, bg, bright=is_cur, show_count=False)
-            self._left_vbox.addWidget(row)
-            if is_cur:
-                cur_row = row
-
-        self._left_vbox.addStretch()
-        if cur_row:
-            self._left_scroll.ensureWidgetVisible(cur_row)
+            dirs = []
+        # The parent listing skips image counts, so its rows stay dim.
+        rows = [_Row(d.name + "/", kind="here" if d == self._current else "dir") for d in dirs]
+        self._left.set_rows(rows)
+        if self._current in dirs:
+            self._left.scroll_to(dirs.index(self._current))
 
     def _rebuild_right(self) -> None:
-        self._clear_vbox(self._right_vbox)
-
         entry = self._hovered()
         if entry is None:
-            lbl = QLabel("  empty")
-            lbl.setStyleSheet(
-                f"color:{self._DIM};font:14px 'JetBrains Mono';padding:8px 0;"
-            )
-            self._right_vbox.addWidget(lbl)
-            self._right_vbox.addStretch()
+            self._right.set_rows([], note=self._EMPTY)
             return
 
-        img_cnt = entry.count
-
+        rows = []
         # Image count summary (data already scanned, no extra I/O)
-        if img_cnt > 0:
-            lbl = QLabel(f"  {img_cnt} image{'s' if img_cnt != 1 else ''}")
-            lbl.setFixedHeight(self._ROW_H)
-            lbl.setStyleSheet(
-                f"color:{theme.accent_hex};font:13px 'JetBrains Mono';"
-                f"background:{self._BG};border-bottom:1px solid #1a1a1a;"
-            )
-            self._right_vbox.addWidget(lbl)
-
+        if entry.count > 0:
+            rows.append(_Row(f"  {entry.count} image{'s' if entry.count != 1 else ''}",
+                             kind="summary"))
         try:
             subdirs = _subdirs(entry.path)
         except OSError:
             subdirs = []
-
-        for d in subdirs[:30]:
-            row = self._make_dir_row(d.name, _image_count(d), self._BG)
-            self._right_vbox.addWidget(row)
-
-        if not subdirs and img_cnt == 0:
-            lbl = QLabel("  empty")
-            lbl.setStyleSheet(
-                f"color:{self._DIM};font:14px 'JetBrains Mono';padding:8px 0;"
-            )
-            self._right_vbox.addWidget(lbl)
-
-        self._right_vbox.addStretch()
+        rows += [_Row(d.name + "/", _image_count(d)) for d in subdirs[:30]]
+        self._right.set_rows(rows, note=self._EMPTY)

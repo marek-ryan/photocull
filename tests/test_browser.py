@@ -68,13 +68,17 @@ def settle():
         QApplication.processEvents()
 
 
-def cursor_on_screen(browser) -> bool:
+def painted(browser, color: str) -> bool:
     settle()
-    color = theme.bg_cursor if isinstance(browser, FileBrowserWidget) else theme.bg_cursor_3p
     want = QColor(color).rgb()
     img = browser.grab().toImage()
     return any(img.pixel(x, y) == want
                for y in range(img.height()) for x in range(0, img.width(), 7))
+
+
+def cursor_on_screen(browser) -> bool:
+    return painted(browser, theme.bg_cursor if isinstance(browser, FileBrowserWidget)
+                   else theme.bg_cursor_3p)
 
 
 @pytest.fixture
@@ -353,6 +357,31 @@ def test_the_cursor_stays_in_view(browser, tree):
     for _ in range(45):
         send(browser, Qt.Key.Key_K, "k")
     assert browser._cursor == 0 and cursor_on_screen(browser)
+
+
+def test_h_back_into_a_long_folder_shows_the_folder_it_left(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many" / "d39")
+    settle()
+    send(browser, Qt.Key.Key_H, "h")
+    assert hovered(browser) == tree / "many" / "d39" and cursor_on_screen(browser)
+
+
+@overlay_only
+def test_overlay_parent_pane_scrolls_to_the_current_folder(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many" / "d39")
+    assert painted(browser, theme.bg_parent_sel)
+
+
+def test_a_big_folder_does_not_cost_a_widget_per_row(browser, tree):
+    for i in range(500):
+        (tree / "big" / f"d{i:03d}").mkdir(parents=True)
+    browser.set_directory(tree / "big")
+    settle()
+    assert len(browser.findChildren(QWidget)) < 100
 
 
 def test_restyle_paints_the_cursor_in_the_new_accent(browser, monkeypatch):
