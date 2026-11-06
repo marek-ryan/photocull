@@ -1342,6 +1342,12 @@ class _BrowserBase(QWidget):
     def _found_more(self) -> None:
         if not self._finding:
             return
+        index = self._finder.index
+        if index is not None and index is not self._search.index:
+            # A walk again replaced the index: the same query over what is there now
+            query = self._search.query
+            self._search = Search(index, dirs_only=self._search.dirs_only)
+            self._search.set_query(query)
         if self._finder.searching:
             if not self._find_timer.isActive():
                 self._find_timer.start()

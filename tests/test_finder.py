@@ -267,13 +267,63 @@ def test_a_finder_streams_the_walk_into_its_index(qapp, files):
     assert set(zip(index.paths, index.dirs)) == VISIBLE
 
 
-def test_a_second_open_is_served_from_the_cache(qapp, files, monkeypatch):
+def test_a_second_open_is_served_from_the_cache_and_walked_again(qapp, files):
     f = Finder()
     first = f.open(files, False)
     settle(f)
     f.stop()
-    monkeypatch.setattr(finder, "walk", lambda *a: pytest.fail("walked again"))
-    assert Finder().open(files, False) is first
+    (files / "trips" / "round-5").mkdir()
+    shutil.rmtree(files / "src")
+    again = Finder()
+    done = []
+    again.finished.connect(lambda: done.append(True))
+    assert again.open(files, False) is first and not again.searching
+    settle(again)
+    fresh = again.index
+    assert fresh is not first and fresh.complete and done
+    assert set(zip(fresh.paths, fresh.dirs)) == VISIBLE - {("src", True)} | {("trips/round-5", True)}
+    assert finder._INDEXES[(files, False)] is fresh
+
+
+def test_each_open_of_a_walked_root_walks_it_again(qapp, files):
+    f = Finder()
+    f.open(files, False)
+    settle(f)
+    (files / "round-6").mkdir()
+    f.open(files, False)
+    settle(f)
+    assert "round-6" in f.index.paths
+
+
+def test_a_walk_again_already_running_is_not_started_twice(qapp, files, monkeypatch):
+    f = Finder()
+    f.open(files, False)
+    settle(f)
+    gate = threading.Event()
+    walks = []
+
+    def slow(root, hidden, cancel):
+        walks.append(root)
+        gate.wait(5)
+        yield [("a", True)]
+
+    monkeypatch.setattr(finder, "walk", slow)
+    cached = f.open(files, False)
+    assert f.open(files, False) is cached
+    gate.set()
+    settle(f)
+    assert walks == [files] and f.index.paths == ["a"]
+
+
+def test_a_stopped_walk_again_keeps_the_cached_index(qapp, files, monkeypatch):
+    f = Finder()
+    first = f.open(files, False)
+    settle(f)
+    monkeypatch.setattr(finder, "walk", lambda root, hidden, cancel: iter([[("a", True)]]))
+    f.open(files, False)
+    f.stop()
+    settle(f)
+    assert finder._INDEXES[(files, False)] is first and f.index is None
 
 
 def test_showing_hidden_files_walks_again(qapp, files):
@@ -493,12 +543,43 @@ def test_the_bar_says_searching_while_the_walk_runs(browser, tree, monkeypatch):
     assert found(browser) == ["alps/", "alpha/"] and browser._sinfo.text() == "2"
 
 
-def test_a_second_find_in_the_folder_needs_no_walk(browser, tree, monkeypatch):
-    find(browser, "al")
+def test_a_second_find_shows_the_cached_results_then_folds_in_the_changes(
+        browser, tree, monkeypatch):
+    find(browser, "round")
+    assert found(browser) == []
     send(browser, Qt.Key.Key_Escape)
-    monkeypatch.setattr(finder, "walk", lambda *a: pytest.fail("walked again"))
-    find(browser, "al")
-    assert found(browser) == ["alpha/", "alpha/IMG_0.jpg", "alpha/IMG_1.jpg"]
+    (tree / "alpha" / "round-5").mkdir()
+    (tree / "beta").rmdir()
+    gate = threading.Event()
+    real = finder.walk
+
+    def slow(root, hidden, cancel):
+        gate.wait(5)
+        yield from real(root, hidden, cancel)
+
+    monkeypatch.setattr(finder, "walk", slow)
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "bet")
+    assert found(browser) == ["beta/"]   # the cached index, at once
+    gate.set()
+    finish(browser)
+    assert found(browser) == [] and browser._stxt.text() == "bet"
+    for _ in range(3):
+        send(browser, Qt.Key.Key_Backspace)
+    type_keys(browser, "round")
+    assert found(browser) == ["alpha/round-5/"]
+
+
+def test_a_walk_again_keeps_the_cursor_on_its_hit(browser, tree):
+    find(browser, "a")
+    send(browser, Qt.Key.Key_Escape)
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "a")
+    send(browser, Qt.Key.Key_J, mods=CTRL)
+    held = browser._hits[browser._hit].path
+    (tree / "alpha" / "zz-new").mkdir()
+    finish(browser)
+    assert browser._hits[browser._hit].path == held
 
 
 def test_pick_mode_finds_folders_only_in_the_browser(browser, tree):
@@ -657,6 +738,8 @@ def test_ctrl_h_while_finding_shows_hidden_files_and_finds_again(win, where):
     send(browser if where == "sidebar" else win, Qt.Key.Key_H, mods=CTRL)
     finish(browser)
     assert settings.show_hidden and browser._finding and found(browser) == [".edits/"]
+    send(browser if where == "sidebar" else win, Qt.Key.Key_H, mods=CTRL)   # it is saved
+    assert not settings.show_hidden
 
 
 @pytest.mark.parametrize("where", ["sidebar", "overlay"])
