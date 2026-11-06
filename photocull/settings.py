@@ -9,6 +9,7 @@ persist_marks: bool = True    # remember marks/selections per directory
 group_by_date: bool = True    # date headers in the grid
 group_similar: bool = True    # highlight runs of near-identical shots
 last_dir: str = ""            # reopened when launched without a path
+live_refresh: bool = True     # files coming and going in the open folder show up on their own
 
 
 def is_hidden(path: Path) -> bool:
@@ -17,7 +18,7 @@ def is_hidden(path: Path) -> bool:
 
 def load_persisted() -> None:
     global show_hidden, dynamic_select, date_source, persist_marks, group_by_date
-    global group_similar, last_dir
+    global group_similar, last_dir, live_refresh
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
@@ -27,6 +28,7 @@ def load_persisted() -> None:
         group_by_date = s.value("group_by_date", True) not in (False, "false")
         group_similar = s.value("group_similar", True) not in (False, "false")
         last_dir = str(s.value("last_dir", "") or "")
+        live_refresh = s.value("live_refresh", True) not in (False, "false")
     except Exception:
         pass
 

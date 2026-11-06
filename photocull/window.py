@@ -1,10 +1,13 @@
 import dataclasses
 import os
+import time
 from pathlib import Path
 
 from PIL import Image
 from PIL.ExifTags import TAGS
-from PyQt6.QtCore import Qt, QPoint, QThreadPool, QTime, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    Qt, QFileSystemWatcher, QPoint, QThreadPool, QTime, QTimer, pyqtSignal,
+)
 from PyQt6.QtGui import QColor, QDrag, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
@@ -116,6 +119,30 @@ def _read_metadata(path: Path) -> list[tuple[str, str]]:
         pass
 
     return rows
+
+
+# ── live refresh ──────────────────────────────────────────────────────────────
+
+RELIST_MS = 400          # quiet time before a changed folder is listed again
+RELIST_MAX_WAIT = 2.0    # a folder that never goes quiet is still listed this often
+SETTLE_GIVE_UP = 5.0     # a new file that never decodes shows up after this long
+
+
+def _file_sig(path: Path) -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns) if st.st_size else None
+
+
+def _decodes(path: Path) -> bool:
+    try:
+        with Image.open(path) as img:
+            img.verify()   # walks a PNG to its end; a JPEG only gets its header read
+    except Exception:
+        return False
+    return True
 
 
 # ── base overlay (child widget — no separate Wayland surface) ─────────────────
@@ -951,6 +978,14 @@ class MainWindow(QMainWindow):
         self._gone_timer.setSingleShot(True)
         self._gone_timer.setInterval(500)
         self._gone_timer.timeout.connect(self._drop_gone)
+        self._folder_watch = QFileSystemWatcher(self)
+        self._folder_watch.directoryChanged.connect(self._on_folder_changed)
+        self._relist_timer = QTimer(self)
+        self._relist_timer.setSingleShot(True)
+        self._relist_timer.setInterval(RELIST_MS)
+        self._relist_timer.timeout.connect(self._relist)
+        self._relist_since: float | None = None
+        self._arriving: dict[Path, tuple] = {}   # new file -> (stat last seen, since when)
         self._session_carried: dict = {}
         self._session_carried_dir: Path | None = None
         self._pending_yank: Path | None = None
@@ -981,6 +1016,7 @@ class MainWindow(QMainWindow):
         self._update_status()
         self._restore_session()
         self._prefetch_visible()
+        self._watch_folder()
         if not state.images:
             QTimer.singleShot(150, lambda: self._open_overlay("open"))
 
@@ -1095,6 +1131,7 @@ class MainWindow(QMainWindow):
         self._refresh_all()
         restored = self._restore_session()
         self._update_status()
+        self._watch_folder()
 
         # Re-list whichever browser is open.
         if self._browser_active:
@@ -1382,6 +1419,7 @@ class MainWindow(QMainWindow):
         self._update_status()
         self._restore_session()
         self._prefetch_visible()
+        self._watch_folder()
         self.bring_forward()
 
     def _exit_all_modes(self) -> None:
@@ -1961,6 +1999,112 @@ class MainWindow(QMainWindow):
         self._files_left(gone)
         n = len(gone)
         self._flash(f"Moved {n} image{'s' if n != 1 else ''} out of the folder.", 5000)
+
+    # ── live refresh ──────────────────────────────────────────────────────────
+
+    def _watch_folder(self) -> None:
+        """Watch the open folder and every photo's own folder, so files that
+        come and go in a subfolder open are seen too."""
+        if not settings.live_refresh:
+            return
+        want = {str(self.state.directory)}
+        want.update(str(p.parent) for p in self.state.full_images or self.state.images)
+        have = set(self._folder_watch.directories())
+        if have - want:
+            self._folder_watch.removePaths(sorted(have - want))
+        if want - have:
+            self._folder_watch.addPaths(sorted(want - have))
+
+    def _on_folder_changed(self, _path: str = "") -> None:
+        now = time.monotonic()
+        if self._relist_since is None:
+            self._relist_since = now
+        # A folder that never goes quiet still gets listed every so often.
+        if now - self._relist_since < RELIST_MAX_WAIT or not self._relist_timer.isActive():
+            self._relist_timer.start()
+
+    def _relist_held(self) -> bool:
+        """Something works on the list right now: a confirm, a file op of the
+        app's own, a drag, the overlay browser or the selection picker."""
+        return (QApplication.activeModalWidget() is not None or self._ops_busy
+                or self._dragging or self._browser_active or self._sel_picker.isVisible())
+
+    def _relist(self) -> None:
+        """List the open folder again and fold in the files that came and went."""
+        if not settings.live_refresh:
+            return
+        if self._relist_held():
+            self._relist_timer.start()   # try again once it lets go
+            return
+        self._relist_since = None
+        directory = self.state.directory
+        if not os.access(directory, os.R_OK | os.X_OK):
+            return   # unmounted or gone: no sign that any photo left
+        self._leave_watch.check()   # what a drop moved away stays a drop
+        self._drop_gone()
+        listed = AppState.from_directory(directory).images
+        present = set(listed)
+        gone = [p for p in self.state.full_images or self.state.images
+                if p not in present and not p.exists()]
+        if gone:
+            n = len(gone)
+            self._flash(f"{n} image{'s' if n != 1 else ''} gone from the folder.", 3000)
+            self._files_left(gone)   # a focus left empty says so over this
+        known = set(self.state.full_images or self.state.images)
+        ready = self._settled([p for p in listed if p not in known])
+        if ready:
+            self._files_arrived(ready)
+        if gone or ready:
+            self._watch_folder()
+        if self._arriving:
+            self._relist_timer.start()   # look again at the ones still being written
+
+    def _settled(self, paths: list) -> list:
+        """The new files done being written: the same size and mtime as on the
+        last look, and decoding. One that never decodes shows up in the end,
+        as a reopen would list it."""
+        now = time.monotonic()
+        ready, arriving = [], {}
+        for path in paths:
+            sig = _file_sig(path)
+            seen = self._arriving.get(path)
+            if seen is None or seen[0] != sig:
+                arriving[path] = (sig, now)
+            elif (sig is not None and _decodes(path)) or now - seen[1] >= SETTLE_GIVE_UP:
+                ready.append(path)
+            else:
+                arriving[path] = seen
+        self._arriving = arriving
+        return ready
+
+    def _files_arrived(self, paths: list) -> None:
+        """Slot new files into the list. Panels, grid cursors and the strip
+        stay on the photo they show, and nothing in view reloads."""
+        saved, before = self._save_panel_paths(), list(self.state.images)
+        back, full = self._focus_return, self.state.full_images
+        run_from = (full[back.run_start] if back and back.run_start is not None
+                    and full and back.run_start < len(full) else None)
+        self.state.add_images(paths)
+        self._ensure_exif()
+        if run_from is not None:
+            back.run_start = self.state.full_images.index(run_from)
+        self._restore_panel_positions(saved)
+        at = {p: i for i, p in enumerate(self.state.images)}
+        for slot, gp in enumerate(self._grid_panels):
+            if gp.selection < len(before):
+                gp._sel = at[before[gp.selection]]
+            if slot < self.mode and self._slot_mode[slot] == "grid":
+                gp._ensure_visible()
+                gp.update()
+        self.thumb_bar.insert(paths)
+        empty = [s for s in range(self.mode) if self.panel_imgs[s] is None]
+        if empty and self.state.images:
+            self._fill_empty_panels()
+            for slot in empty:
+                self._refresh_panel(slot)
+            self._prefetch_visible()
+        self._sync_thumb_selection()
+        self._update_status()
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,

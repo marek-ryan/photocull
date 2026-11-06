@@ -1,0 +1,346 @@
+import io
+import time
+from pathlib import Path
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtWidgets import QApplication
+
+from photocull import session, settings, state, window as window_module
+from photocull.history import OpRecord
+from photocull.state import AppState, Mark
+from photocull.window import _FocusReturn
+
+from conftest import save_photo, scene
+
+TICK_MS = 30
+
+
+def wait_for(cond, secs: float = 3.0) -> bool:
+    deadline = time.monotonic() + secs
+    while not cond() and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    return bool(cond())
+
+
+def idle(secs: float) -> None:
+    wait_for(lambda: False, secs)
+
+
+def shot(folder: Path, name: str, minute: int, size=(640, 480)) -> Path:
+    return save_photo(scene(minute + 40, size), folder / name,
+                      taken=f"2025:06:14 09:{minute:02d}:00")
+
+
+@pytest.fixture
+def photos(folder):
+    for i in range(6):
+        shot(folder, f"IMG_{i}.jpg", i * 2)   # newest first: 5 4 3 2 1 0
+    session.forget(folder)
+    return folder
+
+
+@pytest.fixture
+def live(monkeypatch):
+    monkeypatch.setattr(settings, "live_refresh", True)
+    monkeypatch.setattr(settings, "persist_marks", True)
+    monkeypatch.setattr(window_module, "RELIST_MS", TICK_MS)
+
+
+@pytest.fixture
+def win(live, open_window, photos):
+    return open_window(photos)
+
+
+def reopened(folder: Path) -> list[Path]:
+    return AppState.from_directory(folder).images
+
+
+def strip(win) -> list[Path]:
+    cells = win.thumb_bar._cells
+    assert [c.idx for c in cells] == list(range(len(cells)))
+    return [c.path for c in cells]
+
+
+def test_a_new_photo_shows_up_in_sort_order(win, photos):
+    new = shot(photos, "IMG_new.jpg", 5)
+    assert wait_for(lambda: new in win.state.images)
+    assert win.state.images == reopened(photos)
+    assert win.state.images.index(new) == 3
+    assert strip(win) == win.state.images
+
+
+def test_a_batch_shows_up_together_and_strays_stay_out(win, photos):
+    new = [shot(photos, f"IMG_b{i}.jpg", m) for i, m in enumerate((1, 7, 30))]
+    (photos / "notes.txt").write_text("not a photo")
+    shot(photos, ".hidden.jpg", 31)
+    assert wait_for(lambda: all(p in win.state.images for p in new))
+    assert win.state.images == reopened(photos) and len(win.state.images) == 9
+    assert strip(win) == win.state.images
+
+
+def test_live_refresh_off_leaves_the_list_alone(monkeypatch, open_window, photos):
+    monkeypatch.setattr(window_module, "RELIST_MS", TICK_MS)
+    win = open_window(photos)
+    new = shot(photos, "IMG_new.jpg", 30)
+    assert not wait_for(lambda: new in win.state.images, 0.4)
+
+
+@pytest.mark.parametrize("mode", [1, 2, 4])
+def test_panels_stay_on_their_photo(win, photos, mode):
+    win._set_mode(mode)
+    for slot in range(mode):
+        win._jump_panel(slot, slot + 1)
+    shown = win._save_panel_paths()[:mode]
+    viewed = shown[win.active_panel]
+    assert wait_for(lambda: win.loader.get_full(viewed) is not None)   # its own reload is done
+    QApplication.processEvents()
+    win._img_panels[win.active_panel].zoom_in()
+    shot(photos, "IMG_top.jpg", 30)
+    shot(photos, "IMG_mid.jpg", 5)
+    assert wait_for(lambda: len(win.state.images) == 8)
+    assert win._save_panel_paths()[:mode] == shown
+    assert win.thumb_bar._cells[0].path.name == "IMG_top.jpg"
+    assert {c.path for c in win.thumb_bar._cells if c._selected} == set(shown)
+    assert win._img_panels[win.active_panel]._zoom > 1   # not reloaded under the user
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_the_grid_cursor_stays_on_its_photo(win, photos, preview):
+    if preview:
+        win._enter_preview_mode()
+    else:
+        win._enter_grid(0)
+    win._grid_panels[0].set_selection(2)
+    on = win.state.images[2]
+    shot(photos, "IMG_top.jpg", 30)
+    assert wait_for(lambda: len(win.state.images) == 7)
+    assert win._slot_mode[0] == "grid"
+    assert win.state.images[win._grid_panels[0].selection] == on
+    if preview:
+        assert win._current_path(1) == on
+
+
+def test_the_first_photo_in_an_empty_folder_fills_the_panel(live, open_window, folder):
+    win = open_window(folder)
+    new = shot(folder, "IMG_0.jpg", 0)
+    assert wait_for(lambda: win.state.images == [new])
+    assert win.panel_imgs[0] == 0 and win._img_panels[0].current_path == new
+
+
+def test_a_photo_deleted_outside_the_app_drops_out(win, photos):
+    st = win.state
+    a, b, c = st.images[:3]
+    st.toggle_delete(b)
+    st.toggle_select(b, Mark.SELECT_A)
+    st.toggle_select(c, Mark.SELECT_B)
+    win._save_session()
+    win._jump_panel(0, 1)
+    b.unlink()
+    assert wait_for(lambda: b not in st.images)
+    assert win._current_path(0) == c
+    assert not st.marks and st.selections == {c: Mark.SELECT_B}
+    assert strip(win) == st.images and len(st.images) == 5
+    again = AppState.from_directory(photos)
+    _, _, carried = session.restore(again)
+    assert again.selections == {c: Mark.SELECT_B} and b.name not in carried
+
+
+def test_a_folder_that_went_away_keeps_its_photos_and_marks(win, photos, tmp_path):
+    st = win.state
+    st.toggle_delete(st.images[0])
+    win._save_session()
+    photos.rename(tmp_path / "away")
+    win._folder_watch.directoryChanged.emit(str(photos))
+    idle(0.3)
+    (tmp_path / "away").rename(photos)
+    assert len(st.images) == 6 and len(st.marks) == 1
+    assert session.restore(AppState.from_directory(photos))[0] == 1
+
+
+@pytest.fixture
+def no_trash_dir(monkeypatch):
+    monkeypatch.setattr(state, "send2trash", lambda p: Path(p).unlink())
+
+
+def ops_done(win) -> None:
+    assert wait_for(lambda: not win._ops_busy, 10)
+
+
+@pytest.mark.parametrize("op", ["trash", "move"])
+def test_the_apps_own_ops_are_not_done_twice(win, photos, tmp_path, monkeypatch,
+                                             no_trash_dir, op):
+    st = win.state
+    gone = st.images[1:3]
+    monkeypatch.setattr(win, "_ask", lambda *_: True)
+    rebuilds, ticks = [], []
+    real = win._rebuild_after_removal
+    monkeypatch.setattr(win, "_rebuild_after_removal",
+                        lambda *a: (rebuilds.append(1), real(*a)))
+    win._relist_timer.timeout.connect(lambda: ticks.append(1))
+    if op == "trash":
+        for path in gone:
+            st.toggle_delete(path)
+        win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_D,
+                                    Qt.KeyboardModifier.ControlModifier))
+    else:
+        for path in gone:
+            st.toggle_select(path, Mark.SELECT_A)
+        dest = tmp_path / "keep"
+        dest.mkdir()
+        win._execute_file_op(dest, "move", Mark.SELECT_A)
+    ops_done(win)
+    seen = len(ticks)
+    idle(0.3)
+    assert len(ticks) > seen      # the watcher did run after the op
+    assert rebuilds == [1]
+    assert all(p not in st.images for p in gone) and len(st.images) == 4
+
+
+def test_a_drop_stays_a_drop_when_the_relist_gets_there_first(win, photos, tmp_path):
+    st = win.state
+    moved = st.images[0]
+    record = OpRecord(kind="rotate", degrees=90)
+    win._history.push(record)
+    win._gone.add(moved)           # reported while the overlay browser was up
+    win._browser_active = True
+    moved.rename(tmp_path / moved.name)
+    idle(0.1)
+    assert moved in st.images
+    win._browser_active = False
+    assert wait_for(lambda: moved not in st.images, 0.4)   # well before the drop's own timer
+    assert win._history.peek_undo() is None
+    assert "Moved 1 image" in win._status.currentMessage()
+
+
+@pytest.mark.parametrize("busy", ["ops", "drag", "browser", "picker", "confirm"])
+def test_changes_wait_until_nothing_holds_the_list(win, photos, busy, monkeypatch):
+    st = win.state
+    gone = st.images[-1]
+    if busy == "ops":
+        win._ops_busy = True
+    elif busy == "drag":
+        win._dragging = True
+    elif busy == "browser":
+        win._browser_active = True
+    elif busy == "picker":
+        monkeypatch.setattr(win._sel_picker, "isVisible", lambda: True)
+    else:
+        monkeypatch.setattr(QApplication, "activeModalWidget", staticmethod(lambda: win))
+    new = shot(photos, "IMG_new.jpg", 30)
+    gone.unlink()
+    assert not wait_for(lambda: new in st.images or gone not in st.images, 0.4)
+    win._ops_busy = win._dragging = win._browser_active = False
+    monkeypatch.undo()
+    assert wait_for(lambda: new in st.images and gone not in st.images)
+
+
+def test_a_burst_of_changes_lists_once(win, photos):
+    ticks = []
+    win._relist_timer.timeout.connect(lambda: ticks.append(1))
+    for _ in range(10):
+        win._folder_watch.directoryChanged.emit(str(photos))
+        idle(0.01)
+    idle(0.3)
+    assert len(ticks) == 1
+
+
+def test_a_steady_stream_of_changes_still_lists(win, photos, monkeypatch):
+    monkeypatch.setattr(window_module, "RELIST_MAX_WAIT", 0.1)
+    ticks = []
+    win._relist_timer.timeout.connect(lambda: ticks.append(1))
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:
+        win._folder_watch.directoryChanged.emit(str(photos))
+        idle(0.01)
+    assert len(ticks) >= 2
+
+
+def png_bytes(seed: int) -> bytes:
+    buf = io.BytesIO()
+    scene(seed).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_a_half_written_photo_waits_until_it_is_whole(win, photos):
+    data = png_bytes(9)
+    target = photos / "Screenshot.png"
+    target.write_bytes(data[:len(data) // 2])
+    assert not wait_for(lambda: target in win.state.images, 0.5)
+    target.write_bytes(data)
+    assert wait_for(lambda: target in win.state.images)
+
+
+def test_a_photo_still_growing_waits_until_it_stops(win, photos):
+    buf = io.BytesIO()
+    scene(9).save(buf, "JPEG", quality=90)
+    data = buf.getvalue()
+    target = photos / "IMG_slow.jpg"
+    chunks = [data[i:i + len(data) // 8] for i in range(0, len(data), len(data) // 8)]
+    target.write_bytes(chunks.pop(0))
+
+    def grow():   # the writer adds a chunk between every two looks
+        if chunks:
+            with target.open("ab") as fh:
+                fh.write(chunks.pop(0))
+
+    win._relist_timer.timeout.connect(grow)
+    win._folder_watch.directoryChanged.emit(str(photos))
+    seen_early = wait_for(lambda: target in win.state.images and chunks, 1.0)
+    assert not seen_early
+    assert wait_for(lambda: target in win.state.images)
+    assert target.stat().st_size == len(data)
+
+
+def test_a_photo_that_never_decodes_shows_up_in_the_end(win, photos, monkeypatch):
+    monkeypatch.setattr(window_module, "SETTLE_GIVE_UP", 0.3)
+    target = photos / "broken.png"
+    target.write_bytes(b"\x89PNG\r\n\x1a\n not really")
+    assert not wait_for(lambda: target in win.state.images, 0.15)
+    assert wait_for(lambda: target in win.state.images)   # as a reopen would list it
+
+
+def test_a_photo_arriving_during_a_focus_waits_in_the_full_list(win, photos):
+    st = win.state
+    picked = st.images[2:4]
+    for path in picked:
+        st.toggle_select(path, Mark.SELECT_A)
+    win._enter_focus(Mark.SELECT_A)
+    new = shot(photos, "IMG_new.jpg", 30)
+    assert wait_for(lambda: new in st.full_images)
+    assert st.images == picked and strip(win) == picked
+    win._exit_focus()
+    assert st.images[0] == new and strip(win) == st.images
+
+
+def test_a_run_focus_keeps_its_place_in_the_full_list(win, photos):
+    st = win.state
+    run = st.images[3:5]
+    win._focus_return = _FocusReturn(1, 0, win._save_panel_paths(), run_start=3)
+    st.enter_run(run)
+    win.thumb_bar.rebuild()
+    shot(photos, "IMG_new.jpg", 30)
+    assert wait_for(lambda: len(st.full_images) == 7)
+    assert st.full_images[win._focus_return.run_start] == run[0]
+
+
+def test_the_strip_does_not_slide_when_photos_land_before_its_view(live, open_window, folder):
+    for i in range(24):
+        shot(folder, f"IMG_{i:02d}.jpg", i, size=(160, 120))
+    session.forget(folder)
+    win = open_window(folder)
+    win.resize(1366, 768)
+    win.show()
+    QApplication.processEvents()
+    bar = win.thumb_bar.horizontalScrollBar()
+    bar.setValue(bar.maximum())
+    QApplication.processEvents()
+    pitch = win.thumb_bar._cells[1].x() - win.thumb_bar._cells[0].x()
+    before = bar.value()
+    shot(folder, "IMG_new.jpg", 50, size=(160, 120))
+    assert wait_for(lambda: len(win.state.images) == 25)
+    QApplication.processEvents()
+    assert bar.value() == before + pitch
+    win.hide()
