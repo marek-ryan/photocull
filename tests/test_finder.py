@@ -464,6 +464,17 @@ def test_hidden_folders_are_found_only_with_hidden_files_shown(browser, tree, mo
     assert ".secret" in listed(browser)
 
 
+def test_escape_after_a_hidden_toggle_mid_find_puts_the_cursor_back(browser, tree, monkeypatch):
+    hover(browser, tree / "gamma")
+    find(browser, "secret")
+    monkeypatch.setattr(settings, "show_hidden", True)
+    browser.set_directory(browser._current)
+    finish(browser)
+    assert found(browser) == [".secret/"]
+    send(browser, Qt.Key.Key_Escape)
+    assert hovered(browser) == tree / "gamma" and test_browser.cursor_on_screen(browser)
+
+
 def test_the_bar_says_searching_while_the_walk_runs(browser, tree, monkeypatch):
     gate = threading.Event()
 

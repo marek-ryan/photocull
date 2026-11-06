@@ -404,8 +404,11 @@ class _FolderList(QAbstractScrollArea):
         return self.verticalScrollBar().value(), self._shown
 
     def restore_view(self, view: tuple[int, int]) -> None:
-        value, self._shown = view
+        value, shown = view
         self.verticalScrollBar().setValue(value)
+        self._shown = -1
+        if shown >= 0:
+            self.scroll_to(shown)   # a relist may have moved its row
 
     def _content_height(self) -> int:
         if self._rows:
@@ -890,11 +893,40 @@ class _BrowserBase(QWidget):
     def set_directory(self, path: Path) -> None:
         if not path.is_dir():
             return
-        # The same folder again is a relist, e.g. after a hidden toggle: find again
-        query = self._search.query if self._finding and path == self._current else None
-        self._navigate(path)
-        if query is not None:
-            self._start_find(query)
+        # The same folder on screen is a relist, as after a hidden toggle. A
+        # browser pointed at it before it opens starts fresh at the top.
+        if path == self._current and self.isVisible():
+            self.relist()
+        else:
+            self._navigate(path)
+
+    def relist(self) -> None:
+        """
+        List the folder again, the cursor kept on its entry, or beside it when
+        that went. The filter, an open prompt and a find stay up.
+        """
+        here = self._current
+        while not here.is_dir() and here.parent != here:
+            here = here.parent
+        if here != self._current:
+            self._navigate(here)
+            return
+        old = self._cursor
+        entry = self._entries[self._filtered[old]].path if self._filtered else None
+        self._scan()
+        if entry is not None:
+            self._hover(entry)
+        if self._finding:
+            # Esc puts back the listing and its scroll as they were before the find
+            value, shown = self._list_view
+            self._list_view = value, self._cursor if shown == old else shown
+            if self._search.index.hidden != settings.show_hidden:
+                self._open_find(self._search.query)
+            return
+        view = self._list_pane().view()
+        self._render()
+        if view[1] == -1:
+            self._list_pane().restore_view(view)   # scrolled by hand: it stays put
 
     def restyle(self) -> None:
         self._update_header()
@@ -1244,9 +1276,12 @@ class _BrowserBase(QWidget):
         elif text and text.isprintable():
             self._set_find(self._search.query + text)
 
-    def _start_find(self, query: str = "") -> None:
-        self._finding = True
+    def _start_find(self) -> None:
         self._list_view = self._list_pane().view()
+        self._open_find("")
+
+    def _open_find(self, query: str) -> None:
+        self._finding = True
         index = self._finder.open(self._current, settings.show_hidden)
         self._search = Search(index, dirs_only=self._mode != "open")
         self._sbar.show()

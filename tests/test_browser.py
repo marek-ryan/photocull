@@ -667,6 +667,62 @@ def test_two_quotes_go_back_and_forth(browser, tree):
     assert browser._current == tree / "gamma" / "inner"
 
 
+def test_a_hidden_toggle_keeps_the_cursor_on_its_folder(browser, tree, monkeypatch):
+    (tree / ".h").mkdir()
+    hover(browser, tree / "gamma")
+    monkeypatch.setattr(settings, "show_hidden", True)
+    browser.set_directory(tree)   # what the window's hidden toggle does
+    assert ".h" in listed(browser)
+    assert hovered(browser) == tree / "gamma" and cursor_on_screen(browser)
+
+
+def test_a_relist_keeps_a_committed_filter(browser, tree):
+    filter_by(browser, "a")
+    send(browser, Qt.Key.Key_Return)
+    hover(browser, tree / "gamma")
+    browser.set_directory(tree)
+    assert browser._filter_text == "a" and listed(browser) == ["alpha", "beta", "gamma"]
+    assert hovered(browser) == tree / "gamma"
+
+
+def test_a_relist_keeps_an_open_prompt(browser, tree):
+    filter_by(browser, "al")
+    browser.set_directory(tree)
+    assert browser._filtering and browser._fbar.isVisible()
+    type_keys(browser, "p")
+    assert listed(browser) == ["alpha"]
+
+
+def test_a_relist_puts_the_cursor_beside_a_folder_that_went(browser, tree):
+    hover(browser, tree / "beta")
+    (tree / "beta").rmdir()
+    browser.set_directory(tree)
+    assert listed(browser) == ["alpha", "gamma"]
+    assert hovered(browser) == tree / "gamma"
+
+
+def test_a_relist_keeps_a_list_scrolled_by_hand(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many")
+    settle()
+    bar = pane(browser).verticalScrollBar()
+    wheel(pane(browser), 3)
+    scrolled = bar.value()
+    (tree / "many" / "d99").mkdir()
+    browser.set_directory(tree / "many")
+    settle()
+    assert bar.value() == scrolled and "d99" in listed(browser)
+
+
+def test_a_browser_opened_again_on_its_folder_starts_at_the_top(browser, tree):
+    hover(browser, tree / "gamma")
+    browser.hide()
+    browser.set_directory(tree)   # the window points it at the open folder, then shows it
+    browser.show()
+    assert browser._cursor == 0
+
+
 def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
     browser.set_directory(tree / "alpha")
     browser.set_directory(tree / "gamma")
@@ -1449,6 +1505,25 @@ def test_zh_in_the_overlay_toggles_hidden_files(win, folder, monkeypatch, depth)
     type_keys(browser, "zh")
     assert not settings.show_hidden and ".trips" not in listed(browser)
     assert depth["max"] == 1
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_a_hidden_toggle_in_the_window_keeps_the_browser_cursor(win, folder, monkeypatch, where):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    for name in (".h", "b", "d"):
+        (folder / name).mkdir()
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    hover(browser, folder / "d")
+    send(browser, Qt.Key.Key_H, mods=CTRL)
+    assert settings.show_hidden and ".h" in listed(browser)
+    assert hovered(browser) == folder / "d"
+    send(browser, Qt.Key.Key_H, mods=CTRL)   # back off, as it is saved
+    assert not settings.show_hidden and hovered(browser) == folder / "d"
 
 
 @pytest.mark.parametrize("key, text", [
