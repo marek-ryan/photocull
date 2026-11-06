@@ -847,13 +847,6 @@ class _BrowserBase(QWidget):
         if self._finding:
             self._show_found(keep=True)
 
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        if not event.spontaneous():
-            if self._finding:
-                self._end_find()
-            self._finder.stop()
-
     def stop_walk(self) -> None:
         """A walk still running when the interpreter tears down aborts the process."""
         self._finder.stop()
@@ -994,6 +987,10 @@ class _BrowserBase(QWidget):
     def hideEvent(self, event) -> None:
         self._marks_panel.hide()   # it lives on the window, not inside the browser
         super().hideEvent(event)
+        if not event.spontaneous():
+            if self._finding:
+                self._end_find()
+            self._finder.stop()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
