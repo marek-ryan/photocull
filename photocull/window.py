@@ -1223,11 +1223,11 @@ class MainWindow(QMainWindow):
             lay.addWidget(self._stacks[0])
             self._stacks[0].show()
 
-        elif self.mode == 2:
+        elif self.mode in (2, 3):
             lay = QHBoxLayout(inner)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(2)
-            for stack in self._stacks[:2]:
+            for stack in self._stacks[:self.mode]:
                 lay.addWidget(stack)
                 stack.show()
 
@@ -2654,6 +2654,12 @@ class MainWindow(QMainWindow):
             self.panel_imgs[2] = None
             self.panel_imgs[3] = None
             self.active_panel = 1  # focus right so left stays pinned
+        elif mode == 3:
+            self.panel_imgs[0] = base
+            self.panel_imgs[1] = base
+            self.panel_imgs[2] = base
+            self.panel_imgs[3] = None
+            self.active_panel = 1  # focus the middle so left stays pinned
         else:  # 4
             self.panel_imgs[0] = base
             self.panel_imgs[1] = base
@@ -3098,6 +3104,10 @@ class MainWindow(QMainWindow):
             if self._preview_mode:
                 self._exit_preview_mode()
             self._set_mode(2)
+        elif key == Qt.Key.Key_3:
+            if self._preview_mode:
+                self._exit_preview_mode()
+            self._set_mode(3)
         elif key == Qt.Key.Key_4:
             if self._preview_mode:
                 self._exit_preview_mode()
@@ -3238,6 +3248,8 @@ class MainWindow(QMainWindow):
             self._set_mode(1)
         elif key == Qt.Key.Key_2:
             self._set_mode(2)
+        elif key == Qt.Key.Key_3:
+            self._set_mode(3)
         elif key == Qt.Key.Key_4:
             self._set_mode(4)
         elif key == Qt.Key.Key_Space:
