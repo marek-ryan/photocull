@@ -64,7 +64,16 @@ def _fingerprint(path: Path) -> tuple[bool, int | None]:
 
 
 def load_dir(directory: Path, paths: list[Path]) -> None:
-    """Fingerprint every photo that already has a cached thumbnail."""
+    """Fingerprint every photo that already has a cached thumbnail, in
+    `directory` and any folder below it. Each folder keeps its own store."""
+    by_folder: dict[Path, list[Path]] = {}
+    for path in paths:
+        by_folder.setdefault(path.parent, []).append(path)
+    for folder, group in by_folder.items():
+        _load_folder(folder, group)
+
+
+def _load_folder(directory: Path, paths: list[Path]) -> None:
     cached = _LOADED.get(directory)
     if cached is not None and all(p.name in cached for p in paths):
         return
@@ -144,10 +153,12 @@ def alike(a: Path, b: Path) -> bool:
 
 def runs(images: list[Path], days: list | None = None) -> list[tuple[int, int]]:
     """(first, last) index of each run of two or more consecutive lookalikes.
-    With days given, a run never crosses from one day into the next."""
+    A run never crosses into another folder, nor with days given into the
+    next day."""
     found, start = [], 0
     for i in range(1, len(images) + 1):
         if (i < len(images) and (days is None or days[i] == days[i - 1])
+                and images[i].parent == images[i - 1].parent
                 and alike(images[i - 1], images[i])):
             continue
         if i - 1 > start:

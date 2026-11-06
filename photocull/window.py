@@ -26,18 +26,21 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker
+from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker, sibling
 from . import settings, theme
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
-from .grid_panel import GridPanel
+from .grid_panel import GridPanel, next_section, section_of, section_title
 from .image_panel import ImagePanel
 from .loader import ImageLoader
 from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
-from .state import DEFAULT_SORT, AppState, Mark, SortKey
+from .state import DEFAULT_SORT, AppState, Mark, SortKey, in_tree
 from .thumb_bar import ThumbBar
+
+
+_BANDS = {"folder": "by folder", "date": "by date", "off": "off"}
 
 
 # ── metadata helper ───────────────────────────────────────────────────────────
@@ -322,7 +325,8 @@ class HelpOverlay(_BaseOverlay):
             ("j · h",        "prev image"),
             ("k · l",        "next image"),
             ("gg",           "first image"),
-            ("n / N",        "next / prev day"),
+            ("gj / gk",      "next / prev folder"),
+            ("n / N",        "next / prev day or folder"),
             ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
         ]),
@@ -332,7 +336,7 @@ class HelpOverlay(_BaseOverlay):
             ("⇧ h / l (grid)", "row start / end"),
             ("⇧ j / k",      "down / up panel"),
             ("Tab / ⇧ Tab",  "next / prev panel"),
-            ("1 · 2 · 4",    "single / two / quad"),
+            ("1 · 2 · 3 · 4", "single / two / three / quad"),
         ]),
         ("VIEW & SORT", [
             ("p",            "preview mode"),
@@ -354,11 +358,11 @@ class HelpOverlay(_BaseOverlay):
             ("y",            "menu of the y options"),
             ("yy",           "copy image to clipboard"),
             ("yn / yp",      "copy file name / full path"),
-            ("Ctrl+Space / e (grid)", "whole row into A / B"),
+            ("Ctrl+Space / e (grid)", "row into A / B"),
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
             ("v",            "focus selection (2-up)"),
-            ("⇧ v",          "focus lookalike run (side by side)"),
+            ("⇧ v",          "focus lookalike run"),
             ("m",            "move selection"),
             ("c",            "copy selection"),
             ("d",            "trash selection"),
@@ -383,18 +387,28 @@ class HelpOverlay(_BaseOverlay):
             ("↑ ↓ ← →",     "pan when zoomed"),
         ]),
         ("BROWSE", [
-            ("o",            "toggle overlay browser"),
+            ("o",            "overlay browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
+            ("H / L (in browser)", "back / forward in history"),
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (drills in if empty)"),
+            ("⇧ ↵ / E",      "the same, with all subfolders"),
+            ("↵ · l · e (image)", "open its folder at the image"),
             ("n (in browser)", "new directory"),
             ("m{c} / \'{c}",  "set / jump to mark"),
+            ("um{c}",        "delete mark"),
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
-            ("/",            "filter entries"),
-            ("Ctrl+H",       "toggle hidden files"),
+            ("f (in browser)", "filter entries by name"),
+            ("/ (in browser)", "find folders, images below"),
+            ("Ctrl+j/k · Ctrl+n/p · ↑ ↓", "move in find results"),
+            ("on om os oe",  "sort: name, modified, size, ext"),
+            ("oN oM oS oE",  "same sort the other way round"),
+            ("or",           "reverse the sort"),
+            ("zh · Ctrl+H",  "toggle hidden files"),
+            ("Esc / q (in browser)", "close browser"),
         ]),
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
@@ -403,7 +417,7 @@ class HelpOverlay(_BaseOverlay):
             ("zh",           "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
-            ("zg",           "group grid by date"),
+            ("zg",           "grid bands: folder, date, off"),
             ("zb",           "highlight lookalike runs"),
             ("zf",           "find duplicate copies"),
             ("?",            "this help"),
@@ -1002,9 +1016,9 @@ class MainWindow(QMainWindow):
         self._listed_id: tuple | None = None   # the open folder's directory when last listed
         self._arriving: dict[Path, tuple] = {}   # new file -> (stat last seen, since when)
         self._session_carried: dict = {}
-        self._session_carried_dir: Path | None = None
+        self._session_carried_for: tuple | None = None   # (directory, recursive)
         self._pending_yank: Path | None = None
-        self._ipc_pending: Path | None = None
+        self._ipc_pending: tuple[Path, bool] | None = None   # (path, recursive)
         self._session_seen: tuple = (0, 0)
         self._session_sig = None
         self._session_timer = QTimer(self)
@@ -1064,15 +1078,17 @@ class MainWindow(QMainWindow):
         self._chord_menu.hide()
 
     def _show_chord_menu(self) -> None:
-        self._chord_menu.show_menu("z", [
+        entries = [
             ("h", "hidden files", "shown" if settings.show_hidden else "hidden"),
             ("d", "marking", "dynamic" if settings.dynamic_select else "static"),
             ("s", "date sort", "shot time" if settings.date_source == "capture" else "file time"),
             ("m", "remember marks", "on" if settings.persist_marks else "off"),
-            ("g", "group by day", "on" if settings.group_by_date else "off"),
+            ("g", "grid bands", _BANDS[settings.grouping(self.state.recursive)]),
             ("b", "lookalike runs", "on" if settings.group_similar else "off"),
             ("f", "find duplicates", ""),
-        ])
+        ]
+        # The rest act on the panels, which the overlay browser hides
+        self._chord_menu.show_menu("z", entries[:1] if self._browser_active else entries)
 
     def _start_yank_chord(self) -> None:
         self._chord_prefix = "y"
@@ -1104,15 +1120,15 @@ class MainWindow(QMainWindow):
         old_focus = self.state.focus_mark
         old_run = list(self.state.images) if self.state.focus_run else None
 
-        self.state = AppState.from_directory(self.state.directory)
+        self.state = AppState.from_directory(self.state.directory, self.state.recursive)
         keep = set(self.state.images)
         # Files that just went out of view keep their marks in the carried record,
         # otherwise the next save would drop them for good.
-        self._session_carried_dir = self.state.directory
+        self._session_carried_for = (self.state.directory, self.state.recursive)
         for path in (set(old_marks) | set(old_selections)) - keep:
             rec = session.record_for(path, old_marks.get(path), old_selections.get(path))
             if rec:
-                self._session_carried[path.name] = rec
+                self._session_carried[self.state.rel(path)] = rec
         self.state.marks = {p: m for p, m in old_marks.items() if p in keep}
         self.state.selections = {p: m for p, m in old_selections.items() if p in keep}
         self.state.sort(old_sort)
@@ -1197,14 +1213,20 @@ class MainWindow(QMainWindow):
         self._sidebar.setFixedWidth(260)
         self._sidebar.hide()
         self._sidebar.directory_selected.connect(self._on_sidebar_dir)
+        self._sidebar.tree_selected.connect(lambda path: self._on_sidebar_dir(path, True))
         self._sidebar.destination_picked.connect(self._on_sidebar_dest)
         self._sidebar.dismissed.connect(self._on_sidebar_dismissed)
 
         self._embedded_browser = ThreePaneBrowser(mode="open")
+        self._embedded_browser.set_loader(self.loader)
         self._embedded_browser.hide()
         self._embedded_browser.directory_selected.connect(self._on_embedded_dir)
+        self._embedded_browser.tree_selected.connect(
+            lambda path: self._on_embedded_dir(path, True))
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
         self._embedded_browser.dismissed.connect(self._close_browser)
+        self._sidebar.sort_changed.connect(self._embedded_browser.resort)
+        self._embedded_browser.sort_changed.connect(self._sidebar.resort)
 
         self._sidebar_sep = QWidget()
         self._sidebar_sep.setFixedWidth(1)
@@ -1275,11 +1297,11 @@ class MainWindow(QMainWindow):
             lay.addWidget(self._stacks[0])
             self._stacks[0].show()
 
-        elif self.mode == 2:
+        elif self.mode in (2, 3):
             lay = QHBoxLayout(inner)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(2)
-            for stack in self._stacks[:2]:
+            for stack in self._stacks[:self.mode]:
                 lay.addWidget(stack)
                 stack.show()
 
@@ -1355,31 +1377,39 @@ class MainWindow(QMainWindow):
 
     # ── IPC / directory switching ─────────────────────────────────────────────
 
-    def load_path_str(self, path_str: str) -> None:
+    def load_path_str(self, path_str: str, recursive: bool = False) -> None:
         """Slot for IPC signal (receives str, not Path)."""
-        self.load_path(Path(path_str))
+        self.load_path(Path(path_str), recursive)
 
-    def load_path(self, path: Path) -> None:
-        """Open a file or directory, switching context in the running instance."""
+    def _open_target(self, path: Path, recursive: bool) -> tuple[Path, Path | None, bool]:
+        """(directory, focus_file, recursive) that opening `path` lands on.
+        A file the open tree's walk reaches stays in the tree."""
+        if not path.is_file():
+            return path, None, recursive
+        if self.state.recursive and in_tree(path, self.state.directory):
+            return self.state.directory, path, True
+        return path.parent, path, False
+
+    def _is_open(self, directory: Path, recursive: bool) -> bool:
+        return directory == self.state.directory and recursive == self.state.recursive
+
+    def load_path(self, path: Path, recursive: bool = False) -> None:
+        """Open a file or directory, switching context in the running instance.
+        With `recursive` a directory opens with every folder below it."""
         self._close_browser()   # else keys keep going to a detached browser
         if self._pending_op or self._sidebar_pick_mode:
             self._cancel_pick_mode()
         if QApplication.activeModalWidget() is not None or self._dragging:
             # A confirm or a drag is open; swapping state now would run it
             # against the wrong folder. Queue and drain once it closes.
-            self._ipc_pending = path
+            self._ipc_pending = (path, recursive)
             return
         self._session_timer.stop()
         self._save_session()
-        if path.is_file():
-            directory = path.parent
-            focus_file = path
-        else:
-            directory = path
-            focus_file = None
+        directory, focus_file, recursive = self._open_target(path, recursive)
 
         # Same directory — just jump to the file, no full rebuild
-        if directory == self.state.directory and focus_file:
+        if focus_file and self._is_open(directory, recursive):
             if focus_file in self.state.images:
                 idx = self.state.images.index(focus_file)
                 self._exit_all_modes()
@@ -1398,7 +1428,7 @@ class MainWindow(QMainWindow):
             self._flash(f"Cannot read {directory}", 4000)
             self.bring_forward()
             return
-        settings.set_last_dir(directory)
+        settings.set_last_dir(directory, recursive)
         self._leave_watch.clear()
         self._gone.clear()
 
@@ -1407,7 +1437,7 @@ class MainWindow(QMainWindow):
         self._pending_op = None
         self._pending_sel = None
         self._sidebar_pick_mode = False
-        self.state = AppState.from_directory(directory)
+        self.state = AppState.from_directory(directory, recursive)
         for panel in self._img_panels:
             panel.state = self.state
         for panel in self._grid_panels:
@@ -1436,6 +1466,16 @@ class MainWindow(QMainWindow):
         self._prefetch_visible()
         self._watch_folder()
         self.bring_forward()
+
+    def _open_sibling(self, step: int) -> None:
+        """gj / gk: the next or previous folder beside this one that has images."""
+        target = sibling(self.state.directory, step)
+        if target is None:
+            self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
+            return
+        self.load_path(target)
+        if self.state.directory == target:
+            self._flash(f"{target.name}/", 1500)   # also clears a no-folder flash still up
 
     def _exit_all_modes(self) -> None:
         self._preview_mode = False
@@ -1480,10 +1520,10 @@ class MainWindow(QMainWindow):
             self._sidebar.hide()
             self.setFocus()
 
-    def _on_sidebar_dir(self, path: Path) -> None:
+    def _on_sidebar_dir(self, path: Path, recursive: bool = False) -> None:
         self._sidebar_pick_mode = False
         self._sidebar.set_mode("open")
-        self.load_path(path)
+        self.load_path(path, recursive)
         self.setFocus()
 
     def _on_sidebar_dest(self, path: Path) -> None:
@@ -1520,9 +1560,9 @@ class MainWindow(QMainWindow):
         self._apply_mode()  # cleans up comp_holder and restores panel stacks
         self.setFocus()
 
-    def _on_embedded_dir(self, path: Path) -> None:
+    def _on_embedded_dir(self, path: Path, recursive: bool = False) -> None:
         self._close_browser()
-        self.load_path(path)
+        self.load_path(path, recursive)
 
     def _on_embedded_dest(self, path: Path) -> None:
         op = self._pending_op
@@ -1675,7 +1715,7 @@ class MainWindow(QMainWindow):
         elif op == "yank" and sel is not None:
             self._pending_op = None
             self._pending_sel = None
-            paths = sorted(self.state.get_selection(sel), key=lambda p: p.name)
+            paths = sorted(self.state.get_selection(sel), key=self.state.rel)
             self._flash(to_clipboard(paths), 3000)
 
     # ── focus mode ────────────────────────────────────────────────────────────
@@ -1727,7 +1767,8 @@ class MainWindow(QMainWindow):
         images = self.state.images
         similar.load_dir(self.state.directory, images)
         self._ensure_exif()
-        days = [exif.day_of(p) for p in images] if settings.group_by_date else None
+        days = ([exif.day_of(p) for p in images]
+                if settings.grouping(self.state.recursive) == "date" else None)
         if similar.hash_of(path) is None:
             # Fingerprints come from thumbnails; a fresh folder may not have them yet.
             self._flash("No thumbnail for this photo yet, so no run to show.", 2500)
@@ -1748,12 +1789,12 @@ class MainWindow(QMainWindow):
         self._focus_return = _FocusReturn(self.mode, self.active_panel, self._save_panel_paths(),
                                           run_start=bounds[0], grids=grids, preview=preview)
         self.state.enter_run(run)
-        # Two shots side by side, more in quad; a bigger run pages through the
-        # active panel, with the photo you were on in view.
+        # Two or three shots side by side, more in quad; a bigger run pages
+        # through the active panel, with the photo you were on in view.
         n = len(run)
         pos = run.index(path)
         first = min(pos, max(0, n - 4))
-        self.mode = 2 if n == 2 else 4
+        self.mode = n if n in (2, 3) else 4
         self.panel_imgs = [first + s if first + s < n else None for s in range(4)]
         self.active_panel = pos - first
         self._apply_mode()
@@ -1860,33 +1901,57 @@ class MainWindow(QMainWindow):
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
+        selected = self.state.get_selection(mark)
         try:
-            same = dest.resolve() == self.state.directory.resolve()
+            target = dest.resolve()
+            there = {d for d in {p.parent for p in selected} if d.resolve() == target}
         except OSError:
-            same = False
-        if same:
+            there = set()
+        # A file already in dest stays put; it is neither moved nor a failure.
+        here = [p for p in selected if p.parent in there]
+        paths = sorted((p for p in selected if p.parent not in there),
+                       key=lambda p: (p.name, self.state.rel(p)))
+        if not paths:
             self._flash("Destination is the folder you are already in.", 3000)
             return
+        # The worker refuses a second file of one name. A batch file already
+        # in dest holds its name first.
+        held = {p.name for p in here}
+        names, twins = set(held), set()
+        for path in paths:
+            if path.name in names:
+                twins.add(path)
+            names.add(path.name)
+        n = len(paths) - len(twins)
+        if not n:
+            self._flash("That folder already holds files of those names.", 3000)
+            return
         self._op_dest = dest
-        paths = sorted(self.state.get_selection(mark), key=lambda p: p.name)
-        n = len(paths)
         op_name = "Move" if op == "move" else "Copy"
         # shutil.move/copy2 clobber a same-named file without a word — say so first.
-        clash = {p.name for p in paths if (dest / p.name).exists()}
-        detail = (f"{len(clash)} file{'s' if len(clash) != 1 else ''} already at that "
-                  "name will be overwritten.") if clash else ""
+        clash = {p.name for p in paths if p not in twins and (dest / p.name).exists()}
+        notes = []
+        if clash:
+            notes.append(f"{len(clash)} file{'s' if len(clash) != 1 else ''} already at "
+                         "that name will be overwritten.")
+        if twins:
+            notes.append(f"{len(twins)} with the same name as another in the selection "
+                         f"{'are' if len(twins) != 1 else 'is'} skipped.")
+        if here:
+            notes.append(f"{len(here)} already in that folder "
+                         f"stay{'s' if len(here) == 1 else ''} put.")
         if not self._ask(
             f"Confirm {op_name}",
             f"{op_name} {n} image{'s' if n != 1 else ''} to\n{dest}?",
-            detail,
+            " ".join(notes),
         ):
             return
         self._ops_busy = True
         st = self.state
-        worker = FileOpWorker(paths, dest, op)
+        worker = FileOpWorker(paths, dest, op, held)
         worker.signals.done.connect(
             lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths,
-                                                         clash, st)
+                                                         clash, st, twins, len(here))
         )
         QThreadPool.globalInstance().start(worker)
 
@@ -1919,7 +1984,7 @@ class MainWindow(QMainWindow):
         self._ops_busy = False
         if len(failed) < len(paths):
             self._history.clear()   # send2trash has no restore — undo stops here
-        if st.directory != self.state.directory:
+        if not self._is_open(st.directory, st.recursive):
             n = len(paths) - len(failed)
             self._flash(f"Finished trashing {n} image(s) in the previous folder.", 5000)
             return
@@ -1941,11 +2006,12 @@ class MainWindow(QMainWindow):
         for path in gone:
             self.loader.invalidate(path)
         self._remap_focus_return(gone)
+        rels = {self.state.rel(p) for p in gone}
         if keep_saved:
-            recs = session.saved(self.state.directory)
-            self._session_carried.update({p.name: recs[p.name] for p in gone if p.name in recs})
+            recs = session.saved(self.state.directory, self.state.recursive)
+            self._session_carried.update({r: recs[r] for r in rels if r in recs})
         self.state.remove_images(set(gone))
-        self._save_session(dropped=None if keep_saved else {p.name for p in gone})
+        self._save_session(dropped=None if keep_saved else rels)
         self._rebuild_after_removal(saved, before)
 
     # ── drag out ──────────────────────────────────────────────────────────────
@@ -1993,7 +2059,7 @@ class MainWindow(QMainWindow):
         self._update_status()
         if self._ipc_pending is not None:
             pending, self._ipc_pending = self._ipc_pending, None
-            QTimer.singleShot(0, lambda: self.load_path(pending))
+            QTimer.singleShot(0, lambda: self.load_path(*pending))
 
     def _on_dragged_away(self, gone: list) -> None:
         self._gone.update(gone)
@@ -2161,16 +2227,16 @@ class MainWindow(QMainWindow):
             return False
         restored = False
         for path in paths:
-            rec = self._session_carried.pop(path.name, None)
+            rec = self._session_carried.pop(self.state.rel(path), None)
             if rec is not None and session.apply_record(self.state, path, rec) is not None:
                 restored = True
         return restored
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,
-                         st=None) -> None:
+                         st=None, twins: set | None = None, stayed: int = 0) -> None:
         self._ops_busy = False
-        if st is not None and st.directory != self.state.directory:
+        if st is not None and not self._is_open(st.directory, st.recursive):
             # The user switched directories mid-op; touching the new state here
             # would clear its selections and persist the wipe.
             self._flash(f"Finished {op} of {n_done} image(s) in the previous folder.", 5000)
@@ -2186,6 +2252,14 @@ class MainWindow(QMainWindow):
                        for p in moved],
                 dest=self._op_dest, mark=mark, marked=marked,
             ))
+        # In a tree the photo a file overwrote can be listed. The newcomer
+        # takes its path but none of its marks or cached reads.
+        over = {self._op_dest / p.name for p in moved if p.name in (clash or ())}
+        for path in over:
+            self.state.unmark(path)
+            self.state.selections.pop(path, None)
+            exif.invalidate(path)
+            similar.invalidate(path)
         if op == "move":
             saved, before = self._save_panel_paths(), list(self.state.images)
             self._remap_focus_return(moved)
@@ -2197,20 +2271,45 @@ class MainWindow(QMainWindow):
         for path in moved:
             self.loader.invalidate(path)
             self.loader.invalidate(self._op_dest / path.name)
+        self._list_landed([self._op_dest / p.name for p in moved])
         self._refresh_file_selection()
+        if over:
+            self._repaint_mark_views()
+            self.thumb_bar.refresh_marks()
         verb = "Moved" if op == "move" else "Copied"
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
-        if failed:
-            msg += f" {len(failed)} failed."
+        refused = [p for p in failed if p in (twins or ())]
+        if len(failed) > len(refused):
+            msg += f" {len(failed) - len(refused)} failed."
+        if refused:
+            msg += f" {len(refused)} skipped, same name as another."
+        if stayed:
+            msg += f" {stayed} already there."
         if moved:
             msg += "  Ctrl+U undoes it."
         self._flash(msg, 5000)
+
+    def _lists(self, path: Path) -> bool:
+        """Whether a fresh listing of the open folder would hold `path`."""
+        root = self.state.directory
+        return in_tree(path, root) if self.state.recursive else path.parent == root
+
+    def _list_landed(self, landed: list) -> None:
+        """Photos a move or copy put inside the open folder join its list, the
+        full one while a focus is on."""
+        st = self.state
+        shown = st.full_images if st.full_images is not None else st.images
+        listed = set(shown)
+        new = [p for p in dict.fromkeys(landed) if p not in listed and self._lists(p)]
+        if new:
+            shown.extend(new)
+            self._resort(st.sort_key)
 
     # ── session persistence ───────────────────────────────────────────────────
 
     def _ensure_exif(self) -> None:
         """Grouping reads capture times; make sure they are cached before paint."""
-        if settings.group_by_date and self.state.images:
+        if settings.grouping(self.state.recursive) == "date" and self.state.images:
             exif.load_dir(self.state.directory, self.state.full_images or self.state.images)
 
     def _restore_session(self) -> bool:
@@ -2218,11 +2317,12 @@ class MainWindow(QMainWindow):
             self._session_sig = session.signature(self.state)
             return False
         self._session_seen = session._fingerprint()
-        if self._session_carried_dir != self.state.directory:
-            self._session_carried = {}       # carried records are per directory
-            self._session_carried_dir = self.state.directory
+        here = (self.state.directory, self.state.recursive)
+        if self._session_carried_for != here:
+            self._session_carried = {}       # carried records are per open
+            self._session_carried_for = here
         marks, sels, carried = session.restore(self.state)
-        live = {p.name for p in (self.state.full_images or self.state.images)}
+        live = {self.state.rel(p) for p in (self.state.full_images or self.state.images)}
         self._session_carried = {n: r for n, r in
                                  {**self._session_carried, **carried}.items()
                                  if n not in live}
@@ -2269,8 +2369,8 @@ class MainWindow(QMainWindow):
         self._pending_yank = path
         self._pending_op = "yank"
         self._pending_sel = None
-        self._sel_picker.show_for("yank", active, self.state,
-                                  focus_label=f"This photo   {path.name}" if path else None)
+        label = f"This photo   {self.state.rel(path)}" if path else None
+        self._sel_picker.show_for("yank", active, self.state, focus_label=label)
 
     def _yank_text(self, slot: int, full_path: bool) -> None:
         path = self._current_path(slot)
@@ -2359,46 +2459,40 @@ class MainWindow(QMainWindow):
         if bounds:
             self._flash(f"{bounds[1] - bounds[0] + 1} similar shots", 2000)
 
-    def _toggle_group_by_date(self) -> None:
-        on = settings.toggle_group_by_date()
-        if on:
+    def _cycle_grouping(self) -> None:
+        mode = settings.cycle_grouping(self.state.recursive)
+        if mode == "date":
             self._ensure_exif()
-        for gp in self._grid_panels:
-            gp.invalidate_layout()
-        self._update_status()
-        self._flash(f"Grid grouping: {'by date' if on else 'off'}", 2500)
+        if self.state.recursive:
+            self._resort(self.state.sort_key)   # folder bands keep each folder together
+        else:
+            for gp in self._grid_panels:
+                gp.invalidate_layout()
+            self._update_status()
+        self._flash(f"Grid grouping: {_BANDS[mode]}", 2500)
 
-    def _jump_day(self, slot: int, forward: bool) -> None:
+    def _jump_section(self, slot: int, forward: bool) -> None:
+        """n / N: the next or previous band, a folder or a day as the grid has it."""
+        what = "folders" if settings.grouping(self.state.recursive) == "folder" else "days"
         if self._slot_mode[slot] == "grid":
             gp = self._grid_panels[slot]
-            target = gp.jump_day(forward)
+            target = gp.jump_section(forward)
             if target is None:
-                self._flash("No more days that way.", 2000)
+                self._flash(f"No more {what} that way.", 2000)
                 return
             gp.set_selection(target)
         else:
             idx = self.panel_imgs[slot]
             if idx is None or not self.state.images:
                 return
-            here = exif.day_of(self.state.images[idx])
-            rng = (range(idx + 1, len(self.state.images)) if forward
-                   else range(idx - 1, -1, -1))
-            target = None
-            for i in rng:
-                if exif.day_of(self.state.images[i]) != here:
-                    target = i
-                    if not forward:
-                        day = exif.day_of(self.state.images[i])
-                        while target > 0 and exif.day_of(self.state.images[target - 1]) == day:
-                            target -= 1
-                    break
+            target = next_section(self.state, idx, forward)
             if target is None:
-                self._flash("No more days that way.", 2000)
+                self._flash(f"No more {what} that way.", 2000)
                 return
             self._jump_panel(slot, target)
         path = self._current_path(slot)
         if path is not None:
-            self._flash(exif.day_of(path).strftime("%a %-d %b %Y"), 2000)
+            self._flash(section_title(self.state, section_of(self.state, path)), 2000)
 
     def _mark_row(self, slot: int, mark: Mark | None) -> None:
         """Apply a mark to the whole grid row under the cursor, or clear it if
@@ -2437,7 +2531,7 @@ class MainWindow(QMainWindow):
             self._save_session()
         else:
             self._session_timer.stop()
-            session.forget(self.state.directory)
+            session.forget(self.state.directory, self.state.recursive)
             self._session_carried = {}
         self._update_status()
         self._flash(f"Mark persistence: {'on' if on else 'off'}", 2500)
@@ -2456,7 +2550,8 @@ class MainWindow(QMainWindow):
         if rec.kind == "move":
             if forward:
                 return ("Redo move", f"Move {n} image{plural} to\n{rec.dest} again?", "")
-            back = rec.items[0].src.parent
+            backs = {it.src.parent for it in rec.items}
+            back = next(iter(backs)) if len(backs) == 1 else f"their {len(backs)} folders"
             return ("Undo move", f"Move {n} image{plural} back to\n{back}?",
                     "Files whose old name is taken again stay where they are.")
         if forward:
@@ -2531,7 +2626,7 @@ class MainWindow(QMainWindow):
 
     def _on_history_done(self, rec, forward: bool, ok: list, failed: list, st=None) -> None:
         self._ops_busy = False
-        if st is not None and st.directory != self.state.directory:
+        if st is not None and not self._is_open(st.directory, st.recursive):
             self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
             return
         for it in ok:
@@ -2546,8 +2641,7 @@ class MainWindow(QMainWindow):
         gone = {(it.src if forward else it.dst) for it in ok}
         if rec.kind == "move" or (rec.kind == "copy" and not forward):
             self.state.remove_images(gone)
-        here = [p for p in landed if p.parent == self.state.directory
-                and p not in self.state.images]
+        here = [p for p in landed if p not in self.state.images and self._lists(p)]
         if here:
             self.state.images.extend(here)
             if self.state.full_images is not None:
@@ -2734,6 +2828,12 @@ class MainWindow(QMainWindow):
         d = self.state.delete_count()
         slot_mode = self._slot_mode[self.active_panel]
         parts = [str(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
+        if self.state.recursive:
+            parts[0] += "  (+ subfolders)"
+            if active_idx is not None and active_idx < n:
+                sub = self.state.rel(self.state.images[active_idx].parent)
+                if sub != ".":
+                    parts.insert(1, sub + "/")
         if self._preview_mode:
             if self._preview_fullscreen:
                 parts.append("PREVIEW FULLSCREEN  hjkl navigate · x mark · d trash selection · f split · p exit")
@@ -2751,7 +2851,7 @@ class MainWindow(QMainWindow):
             parts.append("dyn")
         if not settings.persist_marks:
             parts.append("no-save")
-        if not settings.group_by_date:
+        if settings.grouping(self.state.recursive) == "off":
             parts.append("ungrouped")
         if not settings.group_similar:
             parts.append("no-lookalike")
@@ -2845,6 +2945,8 @@ class MainWindow(QMainWindow):
     # ── mode switching ────────────────────────────────────────────────────────
 
     def _set_mode(self, mode: int) -> None:
+        if self._preview_mode:
+            self._exit_preview_mode()
         if mode == self.mode:
             return
         base = self.panel_imgs[self.active_panel] or 0
@@ -2858,6 +2960,12 @@ class MainWindow(QMainWindow):
             self.panel_imgs[2] = None
             self.panel_imgs[3] = None
             self.active_panel = 1  # focus right so left stays pinned
+        elif mode == 3:
+            self.panel_imgs[0] = base
+            self.panel_imgs[1] = base
+            self.panel_imgs[2] = base
+            self.panel_imgs[3] = None
+            self.active_panel = 1  # focus the middle so left stays pinned
         else:  # 4
             self.panel_imgs[0] = base
             self.panel_imgs[1] = base
@@ -2967,7 +3075,7 @@ class MainWindow(QMainWindow):
 
     def _repaint_mark_views(self) -> None:
         """A mark can be visible in more than one panel at once — repaint the lot
-        so a 2-up or 4-up layout never shows a stale DELETE tint."""
+        so a 2-up, 3-up or 4-up layout never shows a stale DELETE tint."""
         for i in range(self.mode):
             self._img_panels[i].update()
             self._grid_panels[i].update()
@@ -3033,9 +3141,9 @@ class MainWindow(QMainWindow):
         answer = box.clickedButton() is yes
         if self._ipc_pending is not None:
             pending, self._ipc_pending = self._ipc_pending, None
-            target = pending.parent if pending.is_file() else pending
-            QTimer.singleShot(0, lambda: self.load_path(pending))
-            if target != self.state.directory:
+            directory, _, recursive = self._open_target(*pending)
+            QTimer.singleShot(0, lambda: self.load_path(*pending))
+            if not self._is_open(directory, recursive):
                 return False   # the folder is changing under this answer — drop it
         return answer
 
@@ -3125,12 +3233,23 @@ class MainWindow(QMainWindow):
                 self._pending_op = None  # dismissed without picking
             return
 
+        # The overlay hands an armed chord's key back here, so it is resolved
+        # before the forward below: only zh, and nothing on any other key.
+        if self._browser_active and self._chord_prefix:
+            self._chord_timer.stop()
+            prefix, self._chord_prefix = self._chord_prefix, None
+            self._chord_menu.hide()
+            if prefix == "z" and key == Qt.Key.Key_H and not ctrl and not shift:
+                self._toggle_hidden()
+            return
+
         if key == Qt.Key.Key_H and ctrl and not shift and (
                 self._browser_active or self._sidebar_has_focus()):
             self._toggle_hidden()   # over the panels Ctrl+H moves focus left
             return
 
-        if key == Qt.Key.Key_Z and not ctrl and not shift and not self._browser_active:
+        if key == Qt.Key.Key_Z and not ctrl and not shift and not (
+                self._browser_active and self._embedded_browser.owns_next_key()):
             self._chord_prefix = "z"
             self._chord_timer.start()
             self._show_chord_menu()
@@ -3163,7 +3282,7 @@ class MainWindow(QMainWindow):
             elif key == Qt.Key.Key_M and not ctrl and not shift:
                 self._toggle_persist_marks()
             elif key == Qt.Key.Key_G and not ctrl and not shift:
-                self._toggle_group_by_date()
+                self._cycle_grouping()
             elif key == Qt.Key.Key_B and not ctrl and not shift:
                 self._toggle_group_similar()
             elif key == Qt.Key.Key_F and not ctrl and not shift:
@@ -3218,16 +3337,17 @@ class MainWindow(QMainWindow):
             if key == Qt.Key.Key_L and not self._sidebar_pick_mode:
                 self.setFocus()
             return
-        if key == Qt.Key.Key_H and self._sidebar.isVisible() and self.active_panel % 2 == 0:
+        col = self.active_panel % 2 if self.mode == 4 else self.active_panel
+        if key == Qt.Key.Key_H and self._sidebar.isVisible() and col == 0:
             self._sidebar.setFocus()
             return
         if self.mode == 1 or self._preview_fullscreen:
             return
-        if self.mode == 2:
+        if self.mode in (2, 3):   # one row
             if key == Qt.Key.Key_H:
-                self._set_active(0)
+                self._set_active(max(0, col - 1))
             elif key == Qt.Key.Key_L:
-                self._set_active(1)
+                self._set_active(min(self.mode - 1, col + 1))
         else:  # 4-up: 2×2, panel index = row*2 + col
             row, col = divmod(self.active_panel, 2)
             if key == Qt.Key.Key_H:
@@ -3259,6 +3379,10 @@ class MainWindow(QMainWindow):
             return
 
         self._last_grid_key = (key, shift)  # non-g key resets gg chain
+
+        if prev == (Qt.Key.Key_G, False) and not shift and key in (Qt.Key.Key_J, Qt.Key.Key_K):
+            self._open_sibling(1 if key == Qt.Key.Key_J else -1)
+            return
 
         if key == Qt.Key.Key_H:
             if shift:
@@ -3295,16 +3419,12 @@ class MainWindow(QMainWindow):
             self._update_highlights()
             self._update_status()
         elif key == Qt.Key.Key_1:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(1)
         elif key == Qt.Key.Key_2:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(2)
+        elif key == Qt.Key.Key_3:
+            self._set_mode(3)
         elif key == Qt.Key.Key_4:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(4)
         elif key == Qt.Key.Key_P:
             if self._preview_mode:
@@ -3363,7 +3483,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Y:
             self._start_yank_chord()
         elif key == Qt.Key.Key_N:
-            self._jump_day(slot, not shift)
+            self._jump_section(slot, not shift)
         elif key == Qt.Key.Key_Q:
             self._confirm_quit()
 
@@ -3383,6 +3503,10 @@ class MainWindow(QMainWindow):
             return
 
         self._last_image_key = (key, shift)
+
+        if prev_img == (Qt.Key.Key_G, False) and not shift and key in (Qt.Key.Key_J, Qt.Key.Key_K):
+            self._open_sibling(1 if key == Qt.Key.Key_J else -1)
+            return
 
         if key == Qt.Key.Key_J:
             if shift:
@@ -3442,6 +3566,8 @@ class MainWindow(QMainWindow):
             self._set_mode(1)
         elif key == Qt.Key.Key_2:
             self._set_mode(2)
+        elif key == Qt.Key.Key_3:
+            self._set_mode(3)
         elif key == Qt.Key.Key_4:
             self._set_mode(4)
         elif key == Qt.Key.Key_Space:
@@ -3484,7 +3610,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Y:
             self._start_yank_chord()
         elif key == Qt.Key.Key_N:
-            self._jump_day(slot, not shift)
+            self._jump_section(slot, not shift)
         elif key == Qt.Key.Key_Q:
             self._confirm_quit()
 
@@ -3500,9 +3626,10 @@ class MainWindow(QMainWindow):
         if self.state.images:
             # Last window closed wins. A browser-only window leaves it alone,
             # so an unmounted card's folder still reopens once it is back.
-            settings.set_last_dir(self.state.directory)
+            settings.set_last_dir(self.state.directory, self.state.recursive)
         count = self.state.delete_count()
         if not count:
+            self._stop_walks()
             event.accept()
             return
         box = QMessageBox(self)
@@ -3520,7 +3647,7 @@ class MainWindow(QMainWindow):
         clicked = box.clickedButton()
         if self._ipc_pending is not None:
             pending, self._ipc_pending = self._ipc_pending, None
-            QTimer.singleShot(0, lambda: self.load_path(pending))
+            QTimer.singleShot(0, lambda: self.load_path(*pending))
         if clicked is cancel:
             event.ignore()
             return
@@ -3531,11 +3658,17 @@ class MainWindow(QMainWindow):
             for path in marked:
                 if path not in failed:
                     self.loader.invalidate(path)
-            self._save_session(dropped={p.name for p in marked if p not in failed})
+            self._save_session(dropped={self.state.rel(p) for p in marked if p not in failed})
             if failed:
                 # Staying open means the view has to match the disk again.
                 self._rebuild_after_removal(saved, before)
                 self._flash(f"{len(failed)} could not be trashed — still marked.", 6000)
                 event.ignore()
                 return
+        self._stop_walks()
         event.accept()
+
+    def _stop_walks(self) -> None:
+        # Only on an accepted close: a canceled quit keeps the find going.
+        for browser in (self._sidebar, self._embedded_browser):
+            browser.stop_walk()

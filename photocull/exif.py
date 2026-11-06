@@ -1,4 +1,4 @@
-"""Capture times read from EXIF, cached per directory.
+"""Capture times read from EXIF, cached per folder.
 
 Reading DateTimeOriginal costs ~0.4 ms per JPEG, so a directory is scanned
 synchronously on first sort and the result cached on disk keyed by mtime+size.
@@ -58,7 +58,16 @@ def _read(path: Path) -> tuple[bool, int | None]:
 
 
 def load_dir(directory: Path, paths: list[Path]) -> None:
-    """Fill the cache for `directory`. Cheap to call repeatedly."""
+    """Fill the cache for the photos of `directory` and any folder below it.
+    Each folder keeps its own store. Cheap to call repeatedly."""
+    by_folder: dict[Path, list[Path]] = {}
+    for path in paths:
+        by_folder.setdefault(path.parent, []).append(path)
+    for folder, group in by_folder.items():
+        _load_folder(folder, group)
+
+
+def _load_folder(directory: Path, paths: list[Path]) -> None:
     cached = _LOADED.get(directory)
     if cached is not None and all(p.name in cached for p in paths):
         return   # a file added since the first scan must not be left undated
@@ -121,6 +130,13 @@ def day_of(path: Path) -> date:
         return date.fromtimestamp(path.stat().st_mtime)
     except OSError:
         return date.min
+
+
+def invalidate(path: Path) -> None:
+    """Drop a capture time after another file took the name."""
+    entry = _LOADED.get(path.parent)
+    if entry:
+        entry.pop(path.name, None)
 
 
 def forget(directory: Path) -> None:

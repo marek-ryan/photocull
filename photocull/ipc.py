@@ -1,7 +1,7 @@
 """Single-instance IPC via Unix domain socket.
 
-Client side: try_send(path) — connect, send JSON, exit. No path only raises
-the running window.
+Client side: try_send(path, recursive) — connect, send JSON, exit. No path
+only raises the running window.
 Server side: IPCServer — listens with QSocketNotifier (non-blocking, Qt event loop).
 """
 
@@ -14,9 +14,10 @@ from PyQt6.QtCore import QObject, QSocketNotifier, pyqtSignal
 from .paths import SOCKET as SOCKET_PATH
 
 
-def try_send(path: Path | None) -> bool:
+def try_send(path: Path | None, recursive: bool = False) -> bool:
     """Send an open request to a running instance. Returns True if delivered."""
-    request = {"action": "open", "path": str(path)} if path else {"action": "raise"}
+    request = ({"action": "open", "path": str(path), "recursive": recursive} if path
+               else {"action": "raise"})
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(0.5)
@@ -30,7 +31,7 @@ def try_send(path: Path | None) -> bool:
 
 
 class IPCServer(QObject):
-    open_path = pyqtSignal(str)  # emitted with absolute path string
+    open_path = pyqtSignal(str, bool)  # absolute path string, with subfolders
     raise_window = pyqtSignal()
 
     def __init__(self, parent=None):
@@ -121,14 +122,18 @@ class IPCServer(QObject):
         if b"\n" in self._buffers[fd]:
             line, _, _ = self._buffers[fd].partition(b"\n")
             self._close(fd)
-            try:
-                msg = json.loads(line.decode())
-                if msg.get("action") == "open" and "path" in msg:
-                    self.open_path.emit(msg["path"])
-                elif msg.get("action") == "raise":
-                    self.raise_window.emit()
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                pass
+            self._handle(line)
+
+    def _handle(self, line: bytes) -> None:
+        try:
+            msg = json.loads(line.decode())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return
+        if msg.get("action") == "open" and "path" in msg:
+            # A client from before the flag sends none: a flat open.
+            self.open_path.emit(msg["path"], bool(msg.get("recursive", False)))
+        elif msg.get("action") == "raise":
+            self.raise_window.emit()
 
     def _close(self, fd: int) -> None:
         if fd in self._client_notifiers:

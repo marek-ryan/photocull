@@ -52,7 +52,7 @@ def test_shift_v_opens_the_run_side_by_side(window):
     show(win, "0-1.jpg")
     press(win, Qt.Key.Key_V, SHIFT)
     assert win.state.focus_run and names(win) == ["0-0.jpg", "0-1.jpg", "0-2.jpg"]
-    assert win.mode == 4 and win.panel_imgs[3] is None
+    assert win.mode == 3 and win.panel_imgs == [0, 1, 2, None]
     assert shown(win, win.active_panel) == "0-1.jpg"
     assert "RUN 3 shots" in win._status.currentMessage()
 
@@ -68,7 +68,7 @@ def test_a_long_run_keeps_the_current_shot_in_view(window):
     win = window([burst(7, 6)])
     show(win, win.state.images[-1].name)
     press(win, Qt.Key.Key_V, SHIFT)
-    assert win.panel_imgs == [2, 3, 4, 5] and win.active_panel == 3
+    assert win.mode == 4 and win.panel_imgs == [2, 3, 4, 5] and win.active_panel == 3
 
 
 def test_esc_goes_back_to_every_photo(window):

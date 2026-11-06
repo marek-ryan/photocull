@@ -113,3 +113,14 @@ def test_ctrl_h_and_l_step_in_and_out_of_the_sidebar(shown):
     assert shown._sidebar_has_focus()
     send(shown._sidebar, Qt.Key.Key_L, CTRL)
     assert not shown._sidebar_has_focus() and shown._sidebar.isVisible()
+
+
+@pytest.mark.parametrize("size", [(1366, 768), (1920, 1080)])
+def test_the_help_sheet_fits_the_window_width(win, size):
+    win.resize(*size)
+    win.show()
+    QApplication.processEvents()
+    sheet = win._help_overlay
+    sheet.show_centered()
+    QApplication.processEvents()
+    assert sheet._body.minimumSizeHint().width() <= sheet._scroll.viewport().width()

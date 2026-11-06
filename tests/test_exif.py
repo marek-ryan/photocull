@@ -39,3 +39,14 @@ def test_an_edited_file_is_read_again(folder: Path):
     exif.forget(folder)
     exif.load_dir(folder, [shot])
     assert exif.stamp(shot) == 20240102030405
+
+
+def test_photos_below_the_root_are_read_per_folder(folder: Path):
+    for rnd, taken in (("round-1", "2025:06:15 07:42:10"), ("round-2", "2025:06:16 08:00:00")):
+        (folder / rnd).mkdir()
+        save_photo(scene(1), folder / rnd / "shot.jpg", taken=taken)
+    top = save_photo(scene(2), folder / "top.jpg", taken="2025:06:14 06:00:00")
+    shots = [folder / "round-1" / "shot.jpg", folder / "round-2" / "shot.jpg", top]
+    exif.load_dir(folder, shots)
+    assert [exif.stamp(p) for p in shots] == [20250615074210, 20250616080000, 20250614060000]
+    assert exif.day_of(shots[1]) == date(2025, 6, 16)
