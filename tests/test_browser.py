@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QColor, QKeyEvent
-from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, theme
 from photocull.browser import FileBrowserWidget, ThreePaneBrowser
@@ -267,6 +267,41 @@ def test_marks_take_letters_and_digits_and_overwrite(browser, tree):
     send(browser, Qt.Key.Key_M, "m")
     send(browser, Qt.Key.Key_Period, ".")
     assert browser_module._MARKS == {"7": tree / "gamma"}
+
+
+def marks_listed(browser) -> list[str]:
+    settle()
+    return [label.text() for label in browser._marks_body.findChildren(QLabel)]
+
+
+def test_the_marks_panel_lists_marks_by_key(browser, tree):
+    browser_module._MARKS.update({"b": tree / "gamma", "a": tree / "alpha"})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    assert marks_listed(browser) == ["a", str(tree / "alpha"), "b", str(tree / "gamma")]
+    send(browser, Qt.Key.Key_Escape)
+    browser_module._MARKS.clear()
+    send(browser, Qt.Key.Key_M, "m")
+    assert marks_listed(browser) == ["  (no marks set — press a key to create one)"]
+
+
+def test_marks_tell_upper_and_lower_case_apart(browser, tree):
+    browser.set_directory(tree / "alpha")
+    type_keys(browser, "ma")
+    browser.set_directory(tree / "gamma")
+    type_keys(browser, "mA")
+    assert browser_module._MARKS == {"a": tree / "alpha", "A": tree / "gamma"}
+    type_keys(browser, "'a")
+    assert browser._current == tree / "alpha"
+    type_keys(browser, "'A")
+    assert browser._current == tree / "gamma"
+
+
+def test_saved_marks_load_without_folders_that_are_gone(tree):
+    browser_module._MARKS_FILE.write_text(json.dumps({
+        "a": str(tree / "alpha"), "b": str(tree / "gone"),
+        "c": str(tree / "gamma" / "notes.txt"), "dd": str(tree / "beta")}))
+    browser_module._load_marks()
+    assert browser_module._MARKS == {"a": tree / "alpha"}
 
 
 def test_unknown_marks_and_escape_leave_the_folder_alone(browser, tree):
