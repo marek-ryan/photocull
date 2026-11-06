@@ -1149,6 +1149,7 @@ class MainWindow(QMainWindow):
         self._sidebar.dismissed.connect(self._on_sidebar_dismissed)
 
         self._embedded_browser = ThreePaneBrowser(mode="open")
+        self._embedded_browser.set_loader(self.loader)
         self._embedded_browser.hide()
         self._embedded_browser.directory_selected.connect(self._on_embedded_dir)
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)

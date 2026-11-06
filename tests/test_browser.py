@@ -1,10 +1,11 @@
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor, QKeyEvent, QWheelEvent
+from PyQt6.QtGui import QColor, QKeyEvent, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, theme
@@ -88,6 +89,14 @@ def settle():
     for _ in range(3):
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QApplication.processEvents()
+
+
+def wait_until(done, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not done():
+        assert time.monotonic() < end, "timed out"
+        QApplication.processEvents()
+        time.sleep(0.01)
 
 
 def hex_color(color: str) -> str:
@@ -731,24 +740,25 @@ def test_overlay_parent_pane_lists_the_parent_and_marks_the_current_folder(brows
 
 @overlay_only
 def test_overlay_preview_follows_the_cursor(browser, tree):
-    accent, lit, dim = map(hex_color, (theme.accent_hex, theme.fg_dir_hex, theme.fg_dim_hex))
+    accent, lit, dim, image = map(hex_color, (
+        theme.accent_hex, theme.fg_dir_hex, theme.fg_dim_hex, theme.fg_file_hex))
     (tree / "gamma" / "inner" / "IMG_0.jpg").touch()
     browser.set_directory(tree)
-    assert drawn(browser._right) == {0: [("  2 images", accent)]}
+    assert drawn(browser._right) == {0: [("IMG_0.jpg", image)], 1: [("IMG_1.jpg", image)]}
     send(browser, Qt.Key.Key_J, "j")
     assert drawn(browser._right) == {0: [("  empty", dim)]}
     send(browser, Qt.Key.Key_J, "j")
     assert drawn(browser._right) == {
-        0: [("  1 image", accent)], 1: [("inner/", lit), ("1", accent)]}
+        0: [("inner/", lit), ("1", accent)], 1: [("IMG_0.jpg", image)]}
 
 
 @overlay_only
 def test_overlay_preview_is_redrawn_with_the_folder(browser, tree):
-    accent, dim = hex_color(theme.accent_hex), hex_color(theme.fg_dim_hex)
+    dim, image = hex_color(theme.fg_dim_hex), hex_color(theme.fg_file_hex)
     browser.set_directory(tree / "gamma")
     assert drawn(browser._right) == {0: [("  empty", dim)]}
     send(browser, Qt.Key.Key_H, "h")
-    assert drawn(browser._right) == {0: [("  1 image", accent)], 1: [("inner/", dim)]}
+    assert drawn(browser._right) == {0: [("inner/", dim)], 1: [("IMG_0.jpg", image)]}
     browser.set_directory(tree / "beta")
     assert drawn(browser._right) == {0: [("  empty", dim)]}
 
@@ -759,7 +769,93 @@ def test_overlay_preview_lists_the_first_30_subfolders(browser, tree):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
     browser.set_directory(tree)
     hover(browser, tree / "many")
-    assert [r.text for r in browser._right._rows] == [f"d{i:02d}/" for i in range(30)]
+    assert [r.text for r in browser._right._rows] == (
+        [f"d{i:02d}/" for i in range(30)] + ["  +5 more"])
+
+
+@overlay_only
+def test_overlay_preview_lists_folders_then_images_up_to_30(browser, tree):
+    many = tree / "many"
+    for i in range(20):
+        (many / f"d{i:02d}").mkdir(parents=True)
+        (many / f"IMG_{i:02d}.jpg").touch()
+    browser.set_directory(tree)
+    hover(browser, many)
+    assert [r.text for r in browser._right._rows] == (
+        [f"d{i:02d}/" for i in range(20)] + [f"IMG_{i:02d}.jpg" for i in range(10)]
+        + ["  +10 more"])
+    assert browser._side.currentWidget() is browser._right
+
+
+@pytest.fixture
+def loader(qapp):
+    from photocull.loader import ImageLoader
+    made = ImageLoader()
+    yield made
+    made._thumb_pool.waitForDone(10000)   # a loader freed under a worker crashes
+
+
+@pytest.fixture
+def photos(tree):
+    """gamma/IMG_0.jpg and IMG_1.jpg as real photos, 640 x 480 and 300 x 600"""
+    save_photo(scene(0), tree / "gamma" / "IMG_0.jpg")
+    save_photo(scene(1, (300, 600)), tree / "gamma" / "IMG_1.jpg")
+    return tree / "gamma"
+
+
+def size_text(path):
+    kb = path.stat().st_size / 1024
+    return f"{kb / 1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"
+
+
+@overlay_only
+def test_overlay_preview_shows_the_hovered_image_name_and_sizes(browser, photos):
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    preview = browser._preview
+    assert browser._side.currentWidget() is preview and not browser._right._rows
+    assert preview._name == "IMG_1.jpg"
+    assert preview._info == f"{size_text(photos / 'IMG_1.jpg')}  ·  300 × 600"
+    assert preview._pixmap is None   # no loader, no thumbnail
+    hover(browser, photos / "inner")
+    assert browser._side.currentWidget() is browser._right
+
+
+@overlay_only
+def test_overlay_preview_loads_the_thumbnail_and_fits_it_to_the_pane(browser, photos, loader):
+    browser.set_loader(loader)
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    preview = browser._preview
+    wait_until(lambda: preview._pixmap is not None)
+    settle()
+    fit = preview._image_rect()
+    assert preview.rect().contains(fit) and fit.width() > preview._pixmap.width()
+    assert abs(fit.width() / fit.height() - 0.5) < 0.02
+    send(browser, Qt.Key.Key_K, "k")
+    send(browser, Qt.Key.Key_J, "j")
+    assert preview._pixmap is not None   # a cache hit lands at once
+
+
+@overlay_only
+def test_overlay_preview_ignores_a_thumbnail_for_an_image_it_left(browser, photos, loader):
+    browser.set_loader(loader)
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    loader.thumbnail_ready.emit(photos / "IMG_0.jpg", QPixmap(20, 20))
+    assert browser._preview._pixmap is None
+
+
+@overlay_only
+def test_overlay_preview_of_an_unreadable_image_shows_its_name(browser, tree, loader):
+    browser.set_loader(loader)
+    browser.set_directory(tree / "alpha")
+    hover(browser, tree / "alpha" / "IMG_0.jpg")
+    wait_until(lambda: tree / "alpha" / "IMG_0.jpg" in loader._thumb_failed)
+    settle()
+    preview = browser._preview
+    assert preview._name == "IMG_0.jpg" and preview._pixmap is None
+    assert preview._image_rect().isEmpty()
 
 
 @overlay_only
@@ -820,6 +916,10 @@ def test_an_image_picked_in_a_browser_opens_its_folder_at_it(win, tmp_path, wher
     send(browser, Qt.Key.Key_L, "l")
     assert win.state.directory == other and not win._browser_active
     assert win.state.images[win.panel_imgs[0]] == other / "IMG_1.jpg"
+
+
+def test_the_overlay_previews_with_the_window_loader(win):
+    assert win._embedded_browser._loader is win.loader
 
 
 def test_tab_in_the_sidebar_leaves_the_panels_behind_it_alone(win):

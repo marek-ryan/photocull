@@ -8,11 +8,12 @@ from pathlib import Path
 from functools import lru_cache
 from typing import NamedTuple
 
-from PyQt6.QtCore import Qt, QObject, QRect, QRectF, QRunnable, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter
+from PIL import Image
+from PyQt6.QtCore import Qt, QObject, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractScrollArea, QHBoxLayout, QLabel, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .state import SUPPORTED_EXTS, trash
@@ -147,6 +148,21 @@ def _image_count(path: Path) -> int:
             return sum(1 for e in it if _visible(e) and _is_image(e))
     except OSError:
         return 0
+
+
+def _size_text(size: int) -> str:
+    kb = size / 1024
+    return f"{kb / 1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"
+
+
+@lru_cache(maxsize=4096)
+def _pixel_size(path: Path, mtime_ns: int) -> str:
+    """Width x height from the file header; the mtime keys out stale entries."""
+    try:
+        with Image.open(path) as img:
+            return f"{img.width} × {img.height}"
+    except Exception:
+        return ""
 
 
 # ── Painted folder list ───────────────────────────────────────────────────────
@@ -346,6 +362,59 @@ class _FolderList(QAbstractScrollArea):
         p.setFont(_font(px))
         p.setPen(QColor(color))
         p.drawText(rect, _ALIGN, text)
+
+
+class _Preview(QWidget):
+    """The hovered image: its thumbnail fit to the pane, the name and sizes under it."""
+
+    _PAD = 12
+    _GAP = 10   # between the image and the name
+
+    def __init__(self):
+        super().__init__()
+        self._name = ""
+        self._info = ""
+        self._pixmap: QPixmap | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def show_image(self, name: str, info: str, pixmap: QPixmap | None) -> None:
+        self._name, self._info, self._pixmap = name, info, pixmap
+        self.update()
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        self._pixmap = pixmap
+        self.update()
+
+    def _text_h(self) -> int:
+        return _metrics(14).height() + 4 + _metrics(12).height()
+
+    def _image_rect(self) -> QRect:
+        if self._pixmap is None or self._pixmap.isNull():
+            return QRect()
+        room = QSize(self.width() - 2 * self._PAD,
+                     self.height() - 2 * self._PAD - self._GAP - self._text_h())
+        if room.width() <= 0 or room.height() <= 0:
+            return QRect()
+        size = self._pixmap.size().scaled(room, Qt.AspectRatioMode.KeepAspectRatio)
+        return QRect((self.width() - size.width()) // 2, self._PAD, size.width(), size.height())
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.bg_browser))
+        img = self._image_rect()
+        y = self._PAD
+        if not img.isEmpty():
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawPixmap(img, self._pixmap)
+            y = img.bottom() + 1 + self._GAP
+        width = self.width() - 2 * self._PAD
+        center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+        for text, px, color in ((self._name, 14, "#e0e0e0"), (self._info, 12, theme.fg_dim_hex)):
+            p.setFont(_font(px))
+            p.setPen(QColor(color))
+            line = _metrics(px).elidedText(text, Qt.TextElideMode.ElideMiddle, width)
+            p.drawText(QRect(self._PAD, y, width, _metrics(px).height()), center, line)
+            y += _metrics(px).height() + 4
 
 
 # ── Browser base ──────────────────────────────────────────────────────────────
@@ -902,7 +971,7 @@ class ThreePaneBrowser(_BrowserBase):
 
     Left pane:   parent directory, current dir highlighted.
     Center pane: current directory, fully interactive (cursor, filter).
-    Right pane:  preview of the hovered entry (image count + subdirs).
+    Right pane:  the hovered folder's contents, or the hovered image.
     """
 
     _SEP = theme.sep_hex
@@ -913,6 +982,20 @@ class ThreePaneBrowser(_BrowserBase):
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
+    _PEEK = 30   # rows listed for the hovered folder
+
+    _loader = None
+    _preview_path: Path | None = None
+
+    def set_loader(self, loader) -> None:
+        """Thumbnails for the image preview come from the window's loader."""
+        self._loader = loader
+        loader.thumbnail_ready.connect(self._on_thumb)
+        # Held j/k would queue a decode per image passed; ask once the cursor rests
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.setSingleShot(True)
+        self._thumb_timer.setInterval(80)
+        self._thumb_timer.timeout.connect(self._request_thumb)
 
     def _build_body(self) -> QWidget:
         cols = QWidget()
@@ -924,11 +1007,15 @@ class ThreePaneBrowser(_BrowserBase):
         self._left = self._pane()
         self._center = self._pane(cursor=lambda: theme.bg_cursor_3p)
         self._right = self._pane()
+        self._preview = _Preview()
+        self._side = QStackedWidget()
+        self._side.addWidget(self._right)
+        self._side.addWidget(self._preview)
         cols_lay.addWidget(self._left,   1)
         cols_lay.addWidget(self._make_sep())
         cols_lay.addWidget(self._center, 2)
         cols_lay.addWidget(self._make_sep())
-        cols_lay.addWidget(self._right,  1)
+        cols_lay.addWidget(self._side,   1)
         return cols
 
     @staticmethod
@@ -974,18 +1061,44 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _rebuild_right(self) -> None:
         entry = self._hovered()
+        if entry is not None and not entry.is_dir:
+            self._preview_image(entry.path)
+            return
+        self._preview_path = None
+        self._side.setCurrentWidget(self._right)
         if entry is None:
             self._right.set_rows([], note=self._EMPTY)
             return
-
-        rows = []
-        # Image count summary (data already scanned, no extra I/O)
-        if entry.count > 0:
-            rows.append(_Row(f"  {entry.count} image{'s' if entry.count != 1 else ''}",
-                             kind="summary"))
         try:
-            subdirs = _subdirs(entry.path)
+            dirs, images = _listing(entry.path)
         except OSError:
-            subdirs = []
-        rows += [_Row(d.name + "/", _image_count(d)) for d in subdirs[:30]]
+            dirs, images = [], []
+        rows = [_Row(d.name + "/", _image_count(d)) for d in dirs[:self._PEEK]]
+        rows += [_Row(f.name, kind="file") for f in images[:self._PEEK - len(rows)]]
+        rest = len(dirs) + len(images) - len(rows)
+        if rest:
+            rows.append(_Row(f"  +{rest} more", kind="summary"))
         self._right.set_rows(rows, note=self._EMPTY)
+
+    def _preview_image(self, path: Path) -> None:
+        self._preview_path = path
+        self._right.set_rows([])
+        try:
+            st = path.stat()
+            info = "  ·  ".join(filter(None, (
+                _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns))))
+        except OSError:
+            info = ""
+        pixmap = self._loader.get_thumbnail(path) if self._loader else None
+        self._preview.show_image(path.name, info, pixmap)
+        self._side.setCurrentWidget(self._preview)
+        if pixmap is None and self._loader:
+            self._thumb_timer.start()
+
+    def _request_thumb(self) -> None:
+        if self._preview_path is not None:
+            self._loader.request_thumbnail(self._preview_path)
+
+    def _on_thumb(self, path: Path, pixmap: QPixmap) -> None:
+        if path == self._preview_path:   # a failed load sends nothing: the name stays alone
+            self._preview.set_pixmap(pixmap)
