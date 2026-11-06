@@ -347,6 +347,10 @@ def found(browser) -> list[str]:
     return [r.text for r in pane(browser)._rows]
 
 
+def right(browser) -> list[str]:
+    return [r.text for r in browser._right._rows]
+
+
 def wait_for(cond, secs: float = 5) -> None:
     deadline = time.monotonic() + secs
     while not cond():
@@ -508,15 +512,17 @@ def test_hiding_the_browser_closes_the_finder(browser, tree):
 @overlay_only
 def test_overlay_preview_follows_the_found_folder(browser, tree):
     find(browser, "alpha")
-    assert [r.text for r in browser._right._rows] == ["  2 images"]
+    assert found(browser)[:2] == ["alpha/", "alpha/IMG_0.jpg"]
+    assert right(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
     send(browser, Qt.Key.Key_J, mods=CTRL)
-    assert browser._right._rows == []
+    assert browser._side.currentWidget() is browser._preview
+    assert browser._preview._name == "IMG_0.jpg"
 
 
 def test_the_preview_waits_for_the_top_hit_to_change(browser, tree, monkeypatch):
     find(browser, "al")
     previews = []
-    monkeypatch.setattr(browser, "_preview", lambda: previews.append(len(browser._hits)))
+    monkeypatch.setattr(browser, "_preview_hit", lambda: previews.append(len(browser._hits)))
     type_keys(browser, "ph")
     assert previews == [] and found(browser)[0] == "alpha/"
     type_keys(browser, "x")
@@ -529,10 +535,10 @@ def test_the_preview_follows_the_cursor_back_to_an_unchanged_top_hit(browser, tr
     send(browser, Qt.Key.Key_J, mods=CTRL)
     assert browser._right._rows == []
     type_keys(browser, "p")
-    assert browser._hit == 0 and [r.text for r in browser._right._rows] == ["  2 images"]
+    assert browser._hit == 0 and right(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
     send(browser, Qt.Key.Key_J, mods=CTRL)
     send(browser, Qt.Key.Key_Backspace)
-    assert browser._hit == 0 and [r.text for r in browser._right._rows] == ["  2 images"]
+    assert browser._hit == 0 and right(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
 
 
 @sidebar_only

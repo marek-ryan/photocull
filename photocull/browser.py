@@ -896,7 +896,7 @@ class _BrowserBase(QWidget):
         """The list the cursor moves in, which a find fills with its results."""
         raise NotImplementedError
 
-    def _preview(self) -> None:
+    def _preview_hit(self) -> None:
         """Follow the hovered entry, where a pane shows it."""
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -1235,14 +1235,14 @@ class _BrowserBase(QWidget):
         count = f"{self._search.count:,}"
         self._sinfo.setText(f"{count}  searching…" if searching else count)
         if not self._hits or self._hits[self._hit].path != shown:
-            self._preview()   # a pane's preview can cost a scan of each subfolder
+            self._preview_hit()   # a pane's preview can cost a scan of each subfolder
 
     def _move_hit(self, step: int) -> None:
         hit = max(0, min(self._hit + step, len(self._hits) - 1))
         if self._hits and hit != self._hit:
             self._hit = hit
             self._list_pane().set_cursor(hit)
-            self._preview()
+            self._preview_hit()
 
     def _open_hit(self) -> None:
         if not self._hits:
@@ -1570,7 +1570,7 @@ class ThreePaneBrowser(_BrowserBase):
     def _list_pane(self) -> _FolderList:
         return self._center
 
-    def _preview(self) -> None:
+    def _preview_hit(self) -> None:
         self._rebuild_right()
 
     def _refilter(self) -> None:
