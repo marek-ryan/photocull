@@ -155,17 +155,24 @@ def _walk(directory: Path, recursive: bool):
             break
 
 
-def list_images(directory: Path, recursive: bool = False) -> list[Path]:
-    """Photos in `directory`, and with `recursive` in every folder below it."""
-    found = []
+def _images(directory: Path, recursive: bool):
     for root, files in _walk(directory, recursive):
         for name in files:
             path = root / name
             if (path.suffix.lower() in SUPPORTED_EXTS
                     and (settings.show_hidden or not settings.is_hidden(path))
                     and path.is_file()):
-                found.append(path)
-    return found
+                yield path
+
+
+def list_images(directory: Path, recursive: bool = False) -> list[Path]:
+    """Photos in `directory`, and with `recursive` in every folder below it."""
+    return list(_images(directory, recursive))
+
+
+def has_images(directory: Path, recursive: bool = False) -> bool:
+    """Whether `list_images` finds any, stopping at the first one."""
+    return next(_images(directory, recursive), None) is not None
 
 
 def list_folders(directory: Path, recursive: bool = False) -> list[Path]:

@@ -102,3 +102,25 @@ def test_gg_and_a_lone_j_still_move_through_the_images(open_window, rounds):
     press(win, Qt.Key.Key_L, "l")
     press(win, Qt.Key.Key_J, "j")
     assert win.panel_imgs[0] == 0 and win.state.directory == rounds / "c"
+
+
+def test_gj_and_gk_from_a_tree_open_step_to_the_next_tree(open_window, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    root = tmp_path / "Design rounds"
+    for seed, project in enumerate(("Atlas", "Beta", "Gamma")):
+        for rnd in ("round-1", "round-2"):
+            (root / project / rnd).mkdir(parents=True)
+            save_photo(scene(seed, (64, 48)), root / project / rnd / "A-0.jpg")
+    save_photo(scene(5, (64, 48)), root / "Gamma" / "top.jpg")
+    (root / "Empty" / "round-1").mkdir(parents=True)
+    win = open_window(root / "Atlas", recursive=True)
+    g(win, "j")
+    assert win.state.directory == root / "Beta" and win.state.recursive
+    assert len(win.state.images) == 2   # its photos sit in round folders only
+    g(win, "j")
+    assert win.state.directory == root / "Gamma" and win.state.recursive
+    assert len(win.state.images) == 3
+    g(win, "j")   # Empty holds no photo anywhere below it
+    assert win.state.directory == root / "Gamma" and "No next folder" in flashed(win)
+    g(win, "k")
+    assert win.state.directory == root / "Beta" and win.state.recursive

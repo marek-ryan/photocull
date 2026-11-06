@@ -1473,13 +1473,15 @@ class MainWindow(QMainWindow):
         self.bring_forward()
 
     def _open_sibling(self, step: int) -> None:
-        """gj / gk: the next or previous folder beside this one that has images."""
-        target = sibling(self.state.directory, step)
+        """gj / gk: the next or previous folder beside this one that has images.
+        From a subfolder open it opens the next tree, its photos anywhere below."""
+        recursive = self.state.recursive
+        target = sibling(self.state.directory, step, recursive)
         if target is None:
             self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
             return
-        self.load_path(target)
-        if self.state.directory == target:
+        self.load_path(target, recursive)
+        if self._is_open(target, recursive):
             self._flash(f"{target.name}/", 1500)   # also clears a no-folder flash still up
 
     def _exit_all_modes(self) -> None:

@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 
 from .exif import _EXIF_EXTS
 from .finder import Finder, Search
-from .state import SUPPORTED_EXTS, trash
+from .state import SUPPORTED_EXTS, has_images, trash
 from . import paths, settings, theme
 
 
@@ -226,9 +226,10 @@ def _pixel_size(path: Path, mtime_ns: int) -> str:
         return ""
 
 
-def sibling(path: Path, step: int) -> Path | None:
+def sibling(path: Path, step: int, recursive: bool = False) -> Path | None:
     """The nearest folder with images beside path, by name: after it for
-    step 1, before it for -1. Hidden ones only when hidden files are shown."""
+    step 1, before it for -1. With `recursive` the images may sit in any
+    folder below it. Hidden ones only when hidden files are shown."""
     if path.parent == path:
         return None
     try:
@@ -240,7 +241,8 @@ def sibling(path: Path, step: int) -> Path | None:
         ahead = [d for d in dirs if _by_name(d) > here]
     else:
         ahead = [d for d in reversed(dirs) if _by_name(d) < here]
-    return next((d for d in ahead if _image_count(d)), None)
+    holds = (lambda d: has_images(d, True)) if recursive else _image_count
+    return next((d for d in ahead if holds(d)), None)
 
 
 # ── Sorting (ranger's o chord) ────────────────────────────────────────────────

@@ -15,7 +15,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `o` opens the three-pane folder browser and `b` the sidebar one. Both list a folder's photos under its subfolders, ranger style, and Enter, `l` or `e` on a photo opens its folder at that photo. The three-pane one previews the photo under the cursor in its right pane, or lists what the hovered folder holds. `zh` or Ctrl+H shows hidden files.
 - Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
 - `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
-- `gj` / `gk` open the next or previous folder beside this one, by name, skipping folders with no photos. A set of rounds side by side can be walked without the browser.
+- `gj` / `gk` open the next or previous folder beside this one, by name, skipping folders with no photos. A set of rounds side by side can be walked without the browser. From a subfolder open they open the next folder as a tree too, counting photos anywhere below it, so one project's rounds lead to the next project's.
 - Launching it again hands the path to the window already open instead of starting a second one. Without a path it just brings that window forward.
 - The open folder stays live. Photos written into it slot in at their sort place and photos deleted or moved away drop out with their marks. Every panel, the grid cursor and the strip stay on the photo they show, so a folder a screenshot tool or a tethered camera keeps writing to can be culled as it fills.
 - JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
