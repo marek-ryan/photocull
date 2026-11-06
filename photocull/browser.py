@@ -10,7 +10,8 @@ from typing import NamedTuple
 
 from PIL import Image
 from PyQt6.QtCore import (
-    Qt, QEvent, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal,
+    Qt, QEvent, QFileSystemWatcher, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer,
+    pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
@@ -769,6 +770,8 @@ class _MarksPopup(QWidget):
 # ── Browser base ──────────────────────────────────────────────────────────────
 
 _FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}   # with Ctrl
+_RELIST_MS = 300     # a burst of changes on disk is listed once
+_WATCH_MAX = 256     # subfolders watched for their counts
 
 class _BrowserBase(QWidget):
     """
@@ -842,6 +845,11 @@ class _BrowserBase(QWidget):
         self._find_timer.setSingleShot(True)
         self._find_timer.setInterval(80)   # a walk streams faster than it is worth redrawing
         self._find_timer.timeout.connect(lambda: self._show_found(keep=True))
+        self._watch: QFileSystemWatcher | None = None   # made while shown: each holds an inotify fd
+        self._relist_timer = QTimer(self)
+        self._relist_timer.setSingleShot(True)
+        self._relist_timer.setInterval(_RELIST_MS)
+        self._relist_timer.timeout.connect(self._relist_changed)
         self._keys = {
             Qt.Key.Key_J: lambda: self._move_cursor(1),
             Qt.Key.Key_Down: lambda: self._move_cursor(1),
@@ -922,11 +930,12 @@ class _BrowserBase(QWidget):
             self._list_view = value, self._cursor if shown == old else shown
             if self._search.index.hidden != settings.show_hidden:
                 self._open_find(self._search.query)
-            return
-        view = self._list_pane().view()
-        self._render()
-        if view[1] == -1:
-            self._list_pane().restore_view(view)   # scrolled by hand: it stays put
+        else:
+            view = self._list_pane().view()
+            self._render()
+            if view[1] == -1:
+                self._list_pane().restore_view(view)   # scrolled by hand: it stays put
+        self._update_watch()
 
     def restyle(self) -> None:
         self._update_header()
@@ -1068,6 +1077,10 @@ class _BrowserBase(QWidget):
         root.addWidget(self._hints)
         self._update_header()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._update_watch()
+
     def hideEvent(self, event) -> None:
         self._marks_panel.hide()   # it lives on the window, not inside the browser
         super().hideEvent(event)
@@ -1075,6 +1088,11 @@ class _BrowserBase(QWidget):
             if self._finding:
                 self._end_find()
             self._finder.stop()
+            self._relist_timer.stop()
+            if self._watch is not None:
+                self._watch.blockSignals(True)
+                self._watch.deleteLater()
+                self._watch = None
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1093,6 +1111,34 @@ class _BrowserBase(QWidget):
         self._sort_lbl.setText(sort)
         self._sort_lbl.setStyleSheet(f"color:{theme.accent_hex};font:11px 'JetBrains Mono';")
         self._sort_lbl.setVisible(bool(sort))
+
+    # ── live relist ───────────────────────────────────────────────────────────
+
+    def _watched(self) -> set[Path]:
+        """The folder, and the ones listed in it for their counts."""
+        dirs = [e.path for e in self._entries if e.is_dir and e.count != -1]
+        return {self._current, *dirs[:_WATCH_MAX]}
+
+    def _update_watch(self) -> None:
+        if not settings.live_refresh or not self.isVisible():
+            return
+        if self._watch is None:
+            self._watch = QFileSystemWatcher(self)
+            self._watch.directoryChanged.connect(self._folder_changed)
+        want = {str(p) for p in self._watched()}
+        have = set(self._watch.directories())
+        if have - want:
+            self._watch.removePaths(sorted(have - want))
+        if want - have:
+            self._watch.addPaths(sorted(want - have))
+
+    def _folder_changed(self, _path: str) -> None:
+        if not self._relist_timer.isActive():
+            self._relist_timer.start()
+
+    def _relist_changed(self) -> None:
+        if self.isVisible():
+            self.relist()
 
     # ── directory scanning ────────────────────────────────────────────────────
 
@@ -1128,6 +1174,7 @@ class _BrowserBase(QWidget):
         if came_from != path and came_from.parent == path:
             self._hover(came_from)
         self._render()
+        self._update_watch()
 
     def _scan(self) -> None:
         entries = self._leading_entries()
@@ -1681,6 +1728,13 @@ class ThreePaneBrowser(_BrowserBase):
         if self._hovered() != shown:   # the filter left the cursor on another entry
             self._rebuild_right()
 
+    def _watched(self) -> set[Path]:
+        watched = super()._watched() | {self._current.parent}
+        entry = self._hovered()
+        if entry is not None and entry.is_dir:
+            watched.add(entry.path)
+        return watched
+
     def _rebuild_left(self) -> None:
         parent = self._current.parent
         if parent == self._current:
@@ -1698,6 +1752,7 @@ class ThreePaneBrowser(_BrowserBase):
             self._left.scroll_to(dirs.index(self._current))
 
     def _rebuild_right(self) -> None:
+        self._update_watch()   # the hovered folder, which this pane lists
         entry = self._hovered()
         if entry is not None and not entry.is_dir:
             self._preview_image(entry.path)

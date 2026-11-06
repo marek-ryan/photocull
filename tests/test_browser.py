@@ -723,6 +723,56 @@ def test_a_browser_opened_again_on_its_folder_starts_at_the_top(browser, tree):
     assert browser._cursor == 0
 
 
+@pytest.fixture
+def live(monkeypatch):
+    monkeypatch.setattr(settings, "live_refresh", True)
+
+
+def rows_of(folders) -> list[str]:
+    return [r.text for r in folders._rows]
+
+
+def test_an_open_browser_lists_a_folder_made_in_it(live, browser, tree):
+    hover(browser, tree / "gamma")
+    (tree / "2026-11-06-new-round").mkdir()
+    (tree / "2026-11-06-new-round" / "A-1-morning.png").touch()
+    wait_until(lambda: "2026-11-06-new-round" in listed(browser))
+    assert hovered(browser) == tree / "gamma" and cursor_on_screen(browser)
+    assert count(browser, tree / "2026-11-06-new-round") == 1
+    (tree / "beta").rmdir()
+    wait_until(lambda: "beta" not in listed(browser))
+    assert hovered(browser) == tree / "gamma"
+
+
+def test_an_open_browser_counts_photos_landing_in_a_subfolder(live, browser, tree):
+    (tree / "alpha" / "A-2-noon.png").touch()
+    wait_until(lambda: count(browser, tree / "alpha") == 3)
+
+
+@overlay_only
+def test_the_overlay_side_panes_follow_their_folders(live, browser, tree):
+    hover(browser, tree / "gamma")
+    (tree / "gamma" / "B-2-noon.png").touch()
+    wait_until(lambda: "B-2-noon.png" in rows_of(browser._right))
+    browser.set_directory(tree / "alpha")
+    (tree / "delta").mkdir()
+    wait_until(lambda: "delta/" in rows_of(browser._left))
+    assert here_on_screen(browser)
+
+
+def test_a_closed_browser_stops_watching(live, browser, tree):
+    assert browser._watch is not None and str(tree) in browser._watch.directories()
+    browser.hide()
+    assert browser._watch is None
+    (tree / "delta").mkdir()
+    browser.show()
+    assert browser._watch is not None
+
+
+def test_no_watch_with_live_refresh_off(browser, tree):
+    assert browser._watch is None
+
+
 def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
     browser.set_directory(tree / "alpha")
     browser.set_directory(tree / "gamma")
