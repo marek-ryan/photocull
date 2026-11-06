@@ -304,7 +304,7 @@ def test_the_cursor_stays_on_its_folder_through_a_sort(browser, tree):
 
 def test_the_sort_is_saved_and_new_browsers_use_it(browser, tree, monkeypatch):
     for name in ("show_hidden", "dynamic_select", "date_source", "persist_marks",
-                 "group_by_date", "group_similar", "last_dir"):
+                 "group_mode", "group_similar", "last_dir", "last_recursive"):
         monkeypatch.setattr(settings, name, getattr(settings, name))
     type_keys(browser, "oS")
     settings.browser_sort, settings.browser_sort_reverse = "name", False
