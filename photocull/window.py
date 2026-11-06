@@ -2105,8 +2105,8 @@ class MainWindow(QMainWindow):
         self._pending_yank = path
         self._pending_op = "yank"
         self._pending_sel = None
-        self._sel_picker.show_for("yank", active, self.state,
-                                  focus_label=f"This photo   {path.name}" if path else None)
+        label = f"This photo   {self.state.rel(path)}" if path else None
+        self._sel_picker.show_for("yank", active, self.state, focus_label=label)
 
     def _yank_text(self, slot: int, full_path: bool) -> None:
         path = self._current_path(slot)
@@ -2283,7 +2283,8 @@ class MainWindow(QMainWindow):
         if rec.kind == "move":
             if forward:
                 return ("Redo move", f"Move {n} image{plural} to\n{rec.dest} again?", "")
-            back = rec.items[0].src.parent
+            backs = {it.src.parent for it in rec.items}
+            back = next(iter(backs)) if len(backs) == 1 else f"their {len(backs)} folders"
             return ("Undo move", f"Move {n} image{plural} back to\n{back}?",
                     "Files whose old name is taken again stay where they are.")
         if forward:

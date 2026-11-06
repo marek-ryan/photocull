@@ -348,3 +348,13 @@ def test_undo_puts_a_moved_photo_back_into_the_tree(win, tree, tmp_path):
     settle(win)
     assert photo.exists() and photo in win.state.images
     assert len(win.state.images) == 7
+
+
+def test_undo_of_a_move_from_several_folders_says_so(win, tree, tmp_path):
+    from photocull.history import Item, OpRecord
+    items = [Item(src=tree / rnd / "A-1-morning.png", dst=tmp_path / "A-1-morning.png")
+             for rnd in ("round-1", "round-2")]
+    _, text, _ = win._history_prompt(OpRecord(kind="move", items=items), forward=False)
+    assert text == "Move 2 images back to\ntheir 2 folders?"
+    _, text, _ = win._history_prompt(OpRecord(kind="move", items=items[:1]), forward=False)
+    assert text == f"Move 1 image back to\n{tree / 'round-1'}?"
