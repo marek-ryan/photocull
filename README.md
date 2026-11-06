@@ -55,7 +55,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
 - Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
-`?` shows all 72 bindings and `/` searches them.
+`?` shows all 78 bindings and `/` searches them.
 
 ![Keyboard shortcut sheet](images/help.png)
 

@@ -285,7 +285,7 @@ class HelpOverlay(_BaseOverlay):
             ("j · h",        "prev image"),
             ("k · l",        "next image"),
             ("gg",           "first image"),
-            ("gj / gk",      "next / prev folder beside this one"),
+            ("gj / gk",      "next / prev folder"),
             ("n / N",        "next / prev day"),
             ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
@@ -350,7 +350,7 @@ class HelpOverlay(_BaseOverlay):
             ("o",            "overlay browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
-            ("H / L (in browser)", "back / forward through visited dirs"),
+            ("H / L (in browser)", "back / forward in history"),
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (drills in if empty)"),
@@ -1397,8 +1397,10 @@ class MainWindow(QMainWindow):
         target = sibling(self.state.directory, step)
         if target is None:
             self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
-        else:
-            self.load_path(target)
+            return
+        self.load_path(target)
+        if self.state.directory == target:
+            self._flash(f"{target.name}/", 1500)   # also clears a no-folder flash still up
 
     def _exit_all_modes(self) -> None:
         self._preview_mode = False

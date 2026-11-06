@@ -56,6 +56,8 @@ def test_at_the_last_folder_gj_flashes_and_stays(open_window, rounds):
     g(win, "j")   # e holds a hidden image only
     assert win.state.directory == rounds / "D" and "No next folder" in flashed(win)
     assert win.panel_imgs[0] == 0
+    g(win, "k")
+    assert win.state.directory == rounds / "c" and flashed(win) == "c/"
 
 
 def test_hidden_folders_count_only_when_shown(open_window, rounds, monkeypatch):
