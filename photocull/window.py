@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image
 from PIL.ExifTags import TAGS
 from PyQt6.QtCore import (
-    Qt, QFileSystemWatcher, QPoint, QThreadPool, QTime, QTimer, pyqtSignal,
+    Qt, QEvent, QFileSystemWatcher, QPoint, QThreadPool, QTime, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QDrag, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
@@ -59,7 +59,6 @@ def _to_float(val):
 def _read_metadata(path: Path) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
 
-    rows.append(("File", path.name))
     try:
         st = path.stat()
         kb = st.st_size / 1024
@@ -210,16 +209,23 @@ class _BaseOverlay(QWidget):
 
 class InfoOverlay(QWidget):
     """Passive info panel pinned to the top-left of its parent stack widget.
-    No focus — keyboard events fall through; press i again to dismiss."""
-    _KEY = theme.fg_dim_hex
-    _VAL = "#d0d0e0"
+    No focus — keyboard events fall through; press i again to dismiss.
+    The folder and the file name lead; past the width cap the text wraps."""
+    _KEY    = "#74748a"
+    _VAL    = "#d0d0e0"
+    _FOLDER = "#a0a0b8"
+    _HINT   = "#5c5c70"
+    _MAX_W  = 520
+    _MAX_SHARE = 0.45   # of the parent panel's width
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.hide()
+        parent.installEventFilter(self)   # refit as the panel resizes
+        self._values: list[QLabel] = []
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(1, 1, 1, 1)   # inside the painted border
         root.setSpacing(0)
 
         hdr = QWidget()
@@ -228,35 +234,46 @@ class InfoOverlay(QWidget):
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(12, 0, 12, 0)
         self._title_lbl = QLabel("IMAGE INFO")
-        self._title_lbl.setStyleSheet(
-            f"color:{theme.accent_hex};font:900 10px monospace;"
-            "letter-spacing:2px;background:transparent;"
-        )
+        self.restyle()
         hint = QLabel("i  close")
-        hint.setStyleSheet("color:#2e2e3e;font:9px monospace;background:transparent;")
+        hint.setStyleSheet(f"color:{self._HINT};font:11px monospace;background:transparent;")
         hl.addWidget(self._title_lbl)
         hl.addStretch()
         hl.addWidget(hint)
         root.addWidget(hdr)
 
-        body = QWidget()
-        body.setStyleSheet("background:#0e0e0e;")
-        self._grid = QGridLayout(body)
-        self._grid.setContentsMargins(12, 8, 18, 12)
+        # plain layouts over the painted background, so _fit can invalidate every level
+        self._head = QVBoxLayout()
+        self._head.setContentsMargins(11, 10, 17, 0)
+        self._head.setSpacing(3)
+        self._folder_lbl = QLabel()
+        self._folder_lbl.setStyleSheet(f"color:{self._FOLDER};font:13px monospace;background:transparent;")
+        self._name_lbl = QLabel()
+        self._name_lbl.setStyleSheet(f"color:{self._VAL};font:15px monospace;background:transparent;")
+        for lbl in (self._folder_lbl, self._name_lbl):
+            lbl.setTextFormat(Qt.TextFormat.PlainText)
+            self._head.addWidget(lbl)
+        root.addLayout(self._head)
+
+        self._grid = QGridLayout()
+        self._grid.setContentsMargins(11, 10, 17, 11)
         self._grid.setHorizontalSpacing(16)
-        self._grid.setVerticalSpacing(4)
-        self._grid.setColumnMinimumWidth(0, 86)
-        root.addWidget(body)
+        self._grid.setVerticalSpacing(5)
+        self._grid.setColumnMinimumWidth(0, 96)
+        self._grid.setColumnStretch(1, 1)
+        root.addLayout(self._grid)
 
     def restyle(self) -> None:
         self._title_lbl.setStyleSheet(
-            f"color:{theme.accent_hex};font:900 10px monospace;"
+            f"color:{theme.accent_hex};font:900 11px monospace;"
             "letter-spacing:2px;background:transparent;"
         )
 
-    def show_for(self, path: Path) -> None:
+    def show_for(self, path: Path, folder: str) -> None:
+        self._folder_lbl.setText(_breakable(folder))
+        self._name_lbl.setText(_breakable(path.name))
         self._populate(_read_metadata(path))
-        self.adjustSize()
+        self._fit()
         if not self.isVisible():
             self.move(8, 8)
             self.show()
@@ -269,13 +286,46 @@ class InfoOverlay(QWidget):
             w = item.widget()
             if w:
                 w.deleteLater()
+        self._values = []
         for i, (key, val) in enumerate(rows):
             kl = QLabel(key)
-            kl.setStyleSheet(f"color:{self._KEY};font:10px monospace;background:transparent;")
+            kl.setStyleSheet(f"color:{self._KEY};font:13px monospace;background:transparent;")
             vl = QLabel(val)
-            vl.setStyleSheet(f"color:{self._VAL};font:10px monospace;background:transparent;")
-            gl.addWidget(kl, i, 0)
+            vl.setTextFormat(Qt.TextFormat.PlainText)
+            vl.setStyleSheet(f"color:{self._VAL};font:13px monospace;background:transparent;")
+            gl.addWidget(kl, i, 0, Qt.AlignmentFlag.AlignTop)
             gl.addWidget(vl, i, 1)
+            # shown now, not on the queued show, so the fit below counts them
+            kl.show()
+            vl.show()
+            self._values.append(vl)
+
+    def _fit(self) -> None:
+        """Natural width up to the cap, then the text wraps. A wrapping
+        QLabel hints a narrow width, so the natural one is measured unwrapped."""
+        cap = min(self._MAX_W, int(self.parentWidget().width() * self._MAX_SHARE))
+        labels = [self._folder_lbl, self._name_lbl, *self._values]
+        lay = self.layout()
+
+        def wrap(on: bool) -> None:
+            for lbl in labels:
+                lbl.setWordWrap(on)
+            for part in (self._head, self._grid, lay):
+                part.invalidate()
+
+        wrap(False)
+        natural = lay.totalSizeHint().width()
+        if natural > cap:
+            wrap(True)
+            self.resize(cap, lay.totalHeightForWidth(cap))
+        else:
+            self.resize(natural, lay.totalSizeHint().height())
+        lay.activate()   # place the labels now, not on the next layout pass
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Resize and not self.isHidden():
+            self._fit()
+        return False
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -283,6 +333,11 @@ class InfoOverlay(QWidget):
         p.setPen(QPen(theme.border, 1))
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
         p.end()
+
+
+def _breakable(text: str) -> str:
+    """A file or folder name that may wrap after - _ or /."""
+    return "".join(c + "\u200b" if c in "-_/" else c for c in text)
 
 
 # ── help overlay ──────────────────────────────────────────────────────────────
@@ -2929,7 +2984,14 @@ class MainWindow(QMainWindow):
         path = self._current_path(slot)
         if path is None:
             return
-        overlay.show_for(path)
+        overlay.show_for(path, self._info_folder(path))
+
+    def _info_folder(self, path: Path) -> str:
+        """The folder over the name in the info panel: below the root in a
+        tree open, else the folder's own name."""
+        if self.state.recursive and path.parent != self.state.directory:
+            return self.state.rel(path.parent) + "/"
+        return path.parent.name + "/"
 
     def _show_image_info(self) -> None:
         slot = self.active_panel
@@ -2947,7 +3009,7 @@ class MainWindow(QMainWindow):
             if idx is None or idx >= len(self.state.images):
                 return
             path = self.state.images[idx]
-        overlay.show_for(path)
+        overlay.show_for(path, self._info_folder(path))
 
     def _flash(self, message: str, msecs: int = 2500) -> None:
         """Timed message. _update_status backs off until it expires — loader
