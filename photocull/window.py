@@ -354,15 +354,17 @@ class HelpOverlay(_BaseOverlay):
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (drills in if empty)"),
+            ("↵ · l · e (image)", "open its folder at the image"),
             ("n (in browser)", "new directory"),
             ("m{c} / \'{c}",  "set / jump to mark"),
+            ("um{c}",        "delete mark"),
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
             ("/",            "filter entries"),
             ("on om os oe",  "sort: name, modified, size, ext"),
             ("oN oM oS oE",  "same sort the other way round"),
             ("or",           "reverse the sort"),
-            ("Ctrl+H",       "toggle hidden files"),
+            ("zh · Ctrl+H",  "toggle hidden files"),
             ("Esc / q (in browser)", "close browser"),
         ]),
         ("GLOBAL", [
@@ -1019,7 +1021,7 @@ class MainWindow(QMainWindow):
         self._chord_menu.hide()
 
     def _show_chord_menu(self) -> None:
-        self._chord_menu.show_menu("z", [
+        entries = [
             ("h", "hidden files", "shown" if settings.show_hidden else "hidden"),
             ("d", "marking", "dynamic" if settings.dynamic_select else "static"),
             ("s", "date sort", "shot time" if settings.date_source == "capture" else "file time"),
@@ -1027,7 +1029,9 @@ class MainWindow(QMainWindow):
             ("g", "group by day", "on" if settings.group_by_date else "off"),
             ("b", "lookalike runs", "on" if settings.group_similar else "off"),
             ("f", "find duplicates", ""),
-        ])
+        ]
+        # The rest act on the panels, which the overlay browser hides
+        self._chord_menu.show_menu("z", entries[:1] if self._browser_active else entries)
 
     def _start_yank_chord(self) -> None:
         self._chord_prefix = "y"
@@ -1155,6 +1159,7 @@ class MainWindow(QMainWindow):
         self._sidebar.dismissed.connect(self._on_sidebar_dismissed)
 
         self._embedded_browser = ThreePaneBrowser(mode="open")
+        self._embedded_browser.set_loader(self.loader)
         self._embedded_browser.hide()
         self._embedded_browser.directory_selected.connect(self._on_embedded_dir)
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
@@ -2947,12 +2952,23 @@ class MainWindow(QMainWindow):
                 self._pending_op = None  # dismissed without picking
             return
 
+        # The overlay hands an armed chord's key back here, so it is resolved
+        # before the forward below: only zh, and nothing on any other key.
+        if self._browser_active and self._chord_prefix:
+            self._chord_timer.stop()
+            prefix, self._chord_prefix = self._chord_prefix, None
+            self._chord_menu.hide()
+            if prefix == "z" and key == Qt.Key.Key_H and not ctrl and not shift:
+                self._toggle_hidden()
+            return
+
         if key == Qt.Key.Key_H and ctrl and not shift and (
                 self._browser_active or self._sidebar_has_focus()):
             self._toggle_hidden()   # over the panels Ctrl+H moves focus left
             return
 
-        if key == Qt.Key.Key_Z and not ctrl and not shift and not self._browser_active:
+        if key == Qt.Key.Key_Z and not ctrl and not shift and not (
+                self._browser_active and self._embedded_browser.owns_next_key()):
             self._chord_prefix = "z"
             self._chord_timer.start()
             self._show_chord_menu()

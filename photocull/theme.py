@@ -151,6 +151,7 @@ sep_hex         = "#252535"
 
 fg              = QColor(200, 200, 200)
 fg_dir_hex      = "#c8c8e0"
+fg_file_hex     = "#8a8a9c"   # image rows in the browsers, a step under the folders
 fg_dim          = QColor(75, 75, 75)
 fg_dim_hex      = "#505060"
 fg_label        = QColor(140, 140, 140)
