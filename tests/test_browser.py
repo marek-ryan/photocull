@@ -1095,6 +1095,20 @@ def test_the_overlay_takes_keys_the_window_forwards(win, folder):
 
 
 @pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_ctrl_u_in_a_browser_undoes(win, monkeypatch, where):
+    undone = []
+    monkeypatch.setattr(win, "_undo", lambda: undone.append(True))
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    send(browser, Qt.Key.Key_U, mods=CTRL)
+    assert undone == [True] and browser._pending_key is None and not browser._pbar.isVisible()
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
 def test_an_image_picked_in_a_browser_opens_its_folder_at_it(win, tmp_path, where):
     other = tmp_path / "other"
     other.mkdir()
