@@ -644,6 +644,25 @@ def test_a_half_written_file_that_settles_mid_read_is_read_again(qapp, tmp_path,
     assert wait_for(lambda: red(get(path)))
 
 
+@pytest.mark.parametrize("kind", ["thumb", "full"])
+def test_a_file_still_being_copied_is_read_again_at_a_pace(qapp, tmp_path, monkeypatch, kind):
+    path = tmp_path / "shot.jpg"
+    path.write_bytes(b"\xff\xd8\xff")
+    reads = []
+
+    def still_copying(fp, *args, **kwargs):
+        reads.append(fp)
+        with open(path, "ab") as fh:   # every read finds it longer
+            fh.write(b"\0" * 64)
+        raise OSError("truncated")
+
+    monkeypatch.setattr(Image, "open", still_copying)
+    request, _ = _getters(ImageLoader(), kind)
+    request(path)
+    idle(1.0)
+    assert 2 <= len(reads) <= 6
+
+
 def test_the_apps_own_rotate_is_not_reloaded_twice(win, photos, monkeypatch):
     path = win.state.images[0]
     assert wait_for(lambda: loaded(win, path))
