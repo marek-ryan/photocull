@@ -358,7 +358,7 @@ class HelpOverlay(_BaseOverlay):
             ("gh",           "go to home dir"),
             ("f (in browser)", "filter entries by name"),
             ("/ (in browser)", "find folders, images below"),
-            ("Ctrl+j/k · ↑ ↓", "move through what / found"),
+            ("Ctrl+j/k · ↑ ↓", "move in the find results"),
             ("Ctrl+H",       "toggle hidden files"),
         ]),
         ("GLOBAL", [
