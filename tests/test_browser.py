@@ -236,6 +236,21 @@ def test_o_chords_sort_the_folders(browser, aged, chord, order):
     assert listed(browser) == order.split() and hovered(browser) == aged / "alpha"
 
 
+@pytest.mark.parametrize("chord, folders, images", [
+    ("oN", "y.a x.b gamma beta alpha", "c.heic b.png a.jpg"),
+    ("om", "beta gamma alpha x.b y.a", "a.jpg c.heic b.png"),
+    ("os", "alpha gamma beta x.b y.a", "b.png a.jpg c.heic"),   # images by bytes
+    ("oe", "alpha beta gamma y.a x.b", "c.heic a.jpg b.png"),
+])
+def test_o_chords_sort_the_images_under_the_folders(browser, aged, chord, folders, images):
+    for name, stamp, size in (("a.jpg", 3000, 20), ("b.png", 1000, 30), ("c.heic", 2000, 10)):
+        (aged / name).write_bytes(b"x" * size)
+        os.utime(aged / name, (stamp, stamp))
+    browser.set_directory(aged)
+    type_keys(browser, chord)
+    assert listed(browser) == folders.split() + images.split()
+
+
 def test_or_reverses_whatever_sort_is_on(browser, aged):
     browser.set_directory(aged)
     type_keys(browser, "or")
@@ -1385,11 +1400,11 @@ def test_a_sort_in_one_browser_resorts_the_other(win, folder):
     win._open_sidebar()
     win._open_overlay("open")
     type_keys(win._embedded_browser, "oN")
-    assert win._browser_active and listed(win._embedded_browser) == ["b", "a"]
-    assert listed(win._sidebar) == ["b", "a"]
+    assert win._browser_active and listed(win._embedded_browser) == ["b", "a", "IMG_0.jpg"]
+    assert listed(win._sidebar) == ["b", "a", "IMG_0.jpg"]
     assert win._sidebar._sort_lbl.text() == "name Z-A"
     type_keys(win._sidebar, "on")
-    assert listed(win._embedded_browser) == ["a", "b"]
+    assert listed(win._embedded_browser) == ["a", "b", "IMG_0.jpg"]
 
 
 def test_the_overlay_takes_keys_the_window_forwards(win, folder):
