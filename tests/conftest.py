@@ -87,6 +87,14 @@ def folder(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def no_live_refresh(monkeypatch):
+    """Folder watching stays off so window tests are deterministic; the live
+    refresh tests turn it back on."""
+    from photocull import settings
+    monkeypatch.setattr(settings, "live_refresh", False)
+
+
 @pytest.fixture(scope="session")
 def qapp():
     from PyQt6.QtWidgets import QApplication
@@ -110,6 +118,9 @@ def open_window(qapp):
     yield open_
     for win in made:
         win._leave_watch.clear()
+        win._folder_watch.blockSignals(True)
+        win._relist_timer.stop()
+        win._folder_check.stop()
         win.loader._thumb_pool.waitForDone(10000)
         win.loader._full_pool.waitForDone(10000)
         win.deleteLater()

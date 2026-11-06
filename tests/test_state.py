@@ -144,6 +144,33 @@ def test_ctrl_drag_and_unselected_photos_go_alone(folder, shots):
     assert st.drag_set(d) == [d]
 
 
+@pytest.mark.parametrize("key", list(SortKey))
+def test_new_photos_slot_in_where_a_reopen_would_put_them(folder, shots, key):
+    st = AppState.from_directory(folder)
+    st.sort(key)
+    before = list(st.images)
+    new = [save_photo(scene(6), folder / "e.jpg", taken="2025:06:15 18:00:00"),
+           save_photo(scene(7, (200, 150)), folder / "0.png")]
+    st.add_images(new)
+    fresh = AppState.from_directory(folder)
+    fresh.sort(key)
+    assert st.images == fresh.images
+    assert [p for p in st.images if p not in new] == before
+
+
+def test_new_photos_wait_in_the_full_list_while_focused(folder, shots):
+    st = AppState.from_directory(folder)
+    picked = st.images[1]
+    st.toggle_select(picked, Mark.SELECT_A)
+    st.enter_focus(Mark.SELECT_A)
+    new = save_photo(scene(6), folder / "e.jpg", taken="2025:06:17 08:00:00")
+    st.add_images([new])
+    assert st.images == [picked]
+    assert st.full_images[0] == new
+    st.exit_focus()
+    assert st.images[0] == new and len(st.images) == 5
+
+
 @pytest.fixture
 def tree(folder: Path) -> Path:
     """Two rounds of screenshots with the same names, plus the traps a walk
@@ -236,3 +263,28 @@ def test_a_top_level_photo_is_its_bare_name(tree):
     st = AppState.from_directory(tree, recursive=True)
     assert st.rel(tree / "top.png") == "top.png"
     assert st.rel(tree / "round-2" / "deeper" / "C.png") == "round-2/deeper/C.png"
+
+
+def test_new_photos_in_a_tree_join_their_folder_band(folder, monkeypatch):
+    monkeypatch.setattr(state.settings, "group_mode", "folder")
+    monkeypatch.setattr(state.settings, "date_source", "capture")
+
+    def at(sub, name, hour):
+        (folder / sub).mkdir(exist_ok=True)
+        return save_photo(scene(hour), folder / sub / name, taken=f"2025:06:14 {hour:02d}:00:00")
+
+    old = [at("r1", "a.jpg", 9), at("r1", "b.jpg", 10), at("r2", "a.jpg", 12), at("r2", "b.jpg", 13)]
+    st = AppState.from_directory(folder, recursive=True)
+    assert st.images == old[::-1]
+    late = at("r1", "c.jpg", 20)    # newest of all, in the band that sorts last
+    fresh = at("r3", "a.jpg", 15)   # a folder of its own, newer than every band's top
+    stale = at("r0", "a.jpg", 8)    # older than all of them
+    st.add_images([late, fresh, stale])
+    assert st.images == [fresh, old[3], old[2], late, old[1], old[0], stale]
+
+
+def test_the_folders_a_walk_looks_in_include_empty_ones(tree):
+    (tree / "empty").mkdir()
+    walked = {p.relative_to(tree).as_posix() for p in state.list_folders(tree, True)}
+    assert walked == {".", "empty", "round-1", "round-2", "round-2/deeper"}
+    assert state.list_folders(tree) == [tree]
