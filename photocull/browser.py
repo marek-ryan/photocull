@@ -1070,8 +1070,8 @@ class FileBrowserWidget(_BrowserBase):
 
     _MARKS_SPAN = True
 
-    _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  ↵/l/e image  m{c} mark  "
+              "um{c} unmark  '{c} jump  '' back  gh home  / filter  zh hidden  Esc close")
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
@@ -1106,8 +1106,8 @@ class ThreePaneBrowser(_BrowserBase):
     _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
-    _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  ↵/l/e image  m{c} mark  "
+              "um{c} unmark  '{c} jump  '' back  gh home  / filter  zh hidden  Esc close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
