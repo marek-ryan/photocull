@@ -394,6 +394,19 @@ def test_hidden_folders_and_images_only_with_show_hidden(browser, tree, monkeypa
     assert count(browser, tree / "alpha") == (3 if show else 2)
 
 
+def test_uppercase_camera_extensions_count_as_images(browser, tree):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    (tree / "camera").mkdir()
+    for name in ("IMG_0001.JPG", "IMG_0002.HEIC", "MVI_0003.MOV"):
+        (tree / "camera" / name).touch()
+    browser.set_directory(tree)
+    assert count(browser, tree / "camera") == 2
+    hover(browser, tree / "camera")
+    send(browser, Qt.Key.Key_E, "e")
+    assert opened == [tree / "camera"]
+
+
 def test_set_directory_ignores_files(browser, tree):
     browser.set_directory(tree / "alpha" / "IMG_0.jpg")
     assert browser._current == tree
