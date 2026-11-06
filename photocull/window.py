@@ -2022,6 +2022,14 @@ class MainWindow(QMainWindow):
                        for p in moved],
                 dest=self._op_dest, mark=mark, marked=marked,
             ))
+        # In a tree the photo a file overwrote can be listed. The newcomer
+        # takes its path but none of its marks or cached reads.
+        over = {self._op_dest / p.name for p in moved if p.name in (clash or ())}
+        for path in over:
+            self.state.unmark(path)
+            self.state.selections.pop(path, None)
+            exif.invalidate(path)
+            similar.invalidate(path)
         if op == "move":
             saved, before = self._save_panel_paths(), list(self.state.images)
             self._remap_focus_return(moved)
@@ -2035,6 +2043,9 @@ class MainWindow(QMainWindow):
             self.loader.invalidate(self._op_dest / path.name)
         self._list_landed([self._op_dest / p.name for p in moved])
         self._refresh_file_selection()
+        if over:
+            self._repaint_mark_views()
+            self.thumb_bar.refresh_marks()
         verb = "Moved" if op == "move" else "Copied"
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
         refused = [p for p in failed if p in (twins or ())]

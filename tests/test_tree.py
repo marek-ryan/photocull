@@ -8,10 +8,10 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 
-from photocull import grid_panel, session, settings
+from photocull import exif, grid_panel, session, settings, similar
 from photocull.state import AppState, Mark, SortKey
 
-from conftest import save_photo, scene
+from conftest import cache_thumb, save_photo, scene
 
 SHIFT = Qt.KeyboardModifier.ShiftModifier
 NAMES = ("A-1-morning.png", "B-2-noon.png", "C-3-night.png")
@@ -473,3 +473,39 @@ def test_a_photo_landing_in_the_tree_while_focused_joins_the_full_list(win, tree
     assert win.state.images == [two] and landed in win.state.full_images
     win._exit_focus()
     assert landed in win.state.images and len(win.state.images) == 7
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+def test_a_photo_landing_on_a_listed_namesake_drops_its_marks(win, tree, op):
+    one, two = tree / "round-1" / "A-1-morning.png", tree / "round-2" / "A-1-morning.png"
+    win.state.toggle_select(one, Mark.SELECT_A)
+    win.state.toggle_delete(two)
+    win.state.toggle_select(two, Mark.SELECT_B)
+    win._execute_file_op(tree / "round-2", op, Mark.SELECT_A)
+    settle(win)
+    assert two in win.state.images
+    assert not win.state.is_delete(two) and two not in win.state.selections
+    assert win.state.delete_count() == 0
+
+
+def test_a_photo_landing_on_a_listed_namesake_reads_its_own_capture_time(
+        open_window, folder, monkeypatch):
+    one, two = folder / "round-1" / "A.jpg", folder / "round-2" / "A.jpg"
+    for path, seed, taken in ((one, 1, "2026:01:01 08:00:00"), (two, 2, "2026:02:02 09:00:00")):
+        path.parent.mkdir()
+        save_photo(scene(seed), path, taken=taken)
+        cache_thumb(path)
+    os.utime(one, (1_750_000_000,) * 2)
+    w = open_window(folder, recursive=True)
+    monkeypatch.setattr(w, "_ask", lambda *_: True)
+    exif.load_dir(folder, w.state.images)
+    similar.load_dir(folder, w.state.images)
+    old = similar.hash_of(two)
+    assert exif.stamp(two) == 20260202090000 and old is not None
+    w.state.toggle_select(one, Mark.SELECT_A)
+    w._execute_file_op(two.parent, "move", Mark.SELECT_A)
+    settle(w)
+    exif.load_dir(folder, w.state.images)
+    similar.load_dir(folder, w.state.images)
+    assert exif.stamp(two) == 20260101080000
+    assert similar.hash_of(two) != old

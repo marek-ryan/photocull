@@ -132,5 +132,12 @@ def day_of(path: Path) -> date:
         return date.min
 
 
+def invalidate(path: Path) -> None:
+    """Drop a capture time after another file took the name."""
+    entry = _LOADED.get(path.parent)
+    if entry:
+        entry.pop(path.name, None)
+
+
 def forget(directory: Path) -> None:
     _LOADED.pop(directory, None)
