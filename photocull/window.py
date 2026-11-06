@@ -407,7 +407,7 @@ class HelpOverlay(_BaseOverlay):
             ("um{c}",        "delete mark"),
             ("f (in browser)", "filter entries by name"),
             ("/ (in browser)", "find folders, images below"),
-            ("Ctrl+j/k/n/p · ↑ ↓", "move in find results"),
+            ("Ctrl+j/k · Ctrl+n/p", "find results, or ↑ ↓"),
             ("on om os oe",  "sort: name, mtime, size, ext"),
             ("oN oM oS oE",  "same sort the other way round"),
             ("or",           "reverse the sort"),
