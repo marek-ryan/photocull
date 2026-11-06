@@ -1,5 +1,5 @@
-"""A folder opened with all its subfolders: the rounds of design screenshots
-that reuse the same file names."""
+"""A folder opened with all its subfolders: rounds of screenshots that reuse
+the same file names."""
 
 import os
 from pathlib import Path

@@ -146,8 +146,8 @@ def test_ctrl_drag_and_unselected_photos_go_alone(folder, shots):
 
 @pytest.fixture
 def tree(folder: Path) -> Path:
-    """Two rounds of design screenshots with the same names, plus the traps a
-    walk can fall into."""
+    """Two rounds of screenshots with the same names, plus the traps a walk
+    can fall into."""
     for rnd in ("round-1", "round-2"):
         (folder / rnd).mkdir()
         for name in ("A-1-morning.png", "B-2-noon.png"):
