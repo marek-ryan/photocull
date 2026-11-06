@@ -1524,6 +1524,21 @@ def test_overlay_preview_keeps_the_old_pixels_while_a_rewrite_loads(browser, big
 
 
 @overlay_only
+def test_overlay_preview_reloads_an_image_written_over_in_place(live, browser, big, loader):
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    wait_until(lambda: preview_size(browser) == (1600, 1200))
+    wait_until(lambda: not browser._relist_timer.isActive())   # the fixture's own writes
+    save_photo(scene(3, (800, 600)), big)   # the same inode: no event on the folder
+    wait_until(lambda: preview_size(browser) == (800, 600))
+    assert browser._preview._info == f"{size_text(big)}  ·  800 × 600"
+    assert hovered(browser) == big
+    hover(browser, big.parent / "inner")
+    assert not browser._watch.files()
+
+
+@overlay_only
 def test_overlay_preview_ignores_a_thumbnail_for_an_image_it_left(browser, photos, loader):
     browser.set_loader(loader)
     browser.set_directory(photos)

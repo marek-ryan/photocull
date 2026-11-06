@@ -1136,8 +1136,9 @@ class _BrowserBase(QWidget):
         if self._watch is None:
             self._watch = QFileSystemWatcher(self)
             self._watch.directoryChanged.connect(self._folder_changed)
+            self._watch.fileChanged.connect(self._file_changed)
         want = {str(p) for p in self._watched()}
-        have = set(self._watch.directories())
+        have = {*self._watch.directories(), *self._watch.files()}
         if have - want:
             self._watch.removePaths(sorted(have - want))
         if want - have:
@@ -1146,6 +1147,9 @@ class _BrowserBase(QWidget):
     def _folder_changed(self, _path: str) -> None:
         if not self._relist_timer.isActive():
             self._relist_timer.start()
+
+    def _file_changed(self, _path: str) -> None:
+        self._relist_timer.start()   # restarted per write, so a rewrite is read once it is done
 
     def _relist_changed(self) -> None:
         if self.isVisible():
@@ -1753,12 +1757,14 @@ class ThreePaneBrowser(_BrowserBase):
         if self._hovered() != shown:   # the filter left the cursor on another entry
             self._rebuild_right()
 
-    _peek_dir: Path | None = None   # the folder the right pane lists
+    # The folder the right pane lists, or the image it shows: a rewrite in
+    # place keeps the inode and tells its folder nothing.
+    _peek: Path | None = None
 
     def _watched(self) -> set[Path]:
         watched = super()._watched() | {self._current.parent}
-        if self._peek_dir is not None:
-            watched.add(self._peek_dir)
+        if self._peek is not None:
+            watched.add(self._peek)
         return watched
 
     def _rebuild_left(self) -> None:
@@ -1779,7 +1785,7 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _rebuild_right(self) -> None:
         entry = self._hovered()
-        self._peek_dir = entry.path if entry is not None and entry.is_dir else None
+        self._peek = entry.path if entry is not None else None
         self._update_watch()
         if entry is not None and not entry.is_dir:
             self._preview_image(entry.path)
