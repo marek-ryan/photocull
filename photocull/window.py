@@ -32,7 +32,7 @@ from .loader import ImageLoader
 from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
-from .state import DEFAULT_SORT, AppState, Mark, SortKey
+from .state import DEFAULT_SORT, AppState, Mark, SortKey, in_tree
 from .thumb_bar import ThumbBar
 
 
@@ -1316,10 +1316,10 @@ class MainWindow(QMainWindow):
 
     def _open_target(self, path: Path, recursive: bool) -> tuple[Path, Path | None, bool]:
         """(directory, focus_file, recursive) that opening `path` lands on.
-        A file inside the open tree stays in the tree."""
+        A file the open tree's walk reaches stays in the tree."""
         if not path.is_file():
             return path, None, recursive
-        if self.state.recursive and path.is_relative_to(self.state.directory):
+        if self.state.recursive and in_tree(path, self.state.directory):
             return self.state.directory, path, True
         return path.parent, path, False
 

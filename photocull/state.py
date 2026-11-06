@@ -125,6 +125,19 @@ def list_images(directory: Path, recursive: bool = False) -> list[Path]:
     return found
 
 
+def in_tree(path: Path, root: Path) -> bool:
+    """Whether a recursive walk of `root` looks in the folder `path` sits in:
+    one below it through no hidden or symlinked folder."""
+    folder = path.parent
+    if not folder.is_relative_to(root):
+        return False
+    while folder != root:
+        if folder.is_symlink() or (not settings.show_hidden and settings.is_hidden(folder)):
+            return False
+        folder = folder.parent
+    return True
+
+
 @dataclass
 class AppState:
     directory: Path

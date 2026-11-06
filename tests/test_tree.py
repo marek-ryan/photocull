@@ -384,3 +384,31 @@ def test_a_selection_whose_names_are_all_taken_in_dest_does_nothing(win, tree):
     win._execute_file_op(tree / "round-2", "move", Mark.SELECT_A)
     assert not win._ops_busy and win._history.peek_undo() is None
     assert one.exists() and two.exists()
+
+
+def shown(win) -> Path:
+    return win.state.images[win.panel_imgs[0]]
+
+
+def test_a_file_the_tree_walk_skips_opens_its_own_folder(win, tree, tmp_path):
+    wip = tree / ".drafts" / "wip.png"
+    win.load_path(wip)
+    assert not win.state.recursive and win.state.directory == wip.parent
+    assert shown(win) == wip
+
+    card = tmp_path / "card"
+    card.mkdir()
+    save_photo(scene(70), card / "p.png")
+    (tree / "card").symlink_to(card)
+    win.load_path(tree, recursive=True)
+    linked = tree / "card" / "p.png"
+    win.load_path(linked)
+    assert not win.state.recursive and shown(win) == linked
+
+
+def test_a_new_file_in_a_subfolder_reloads_the_tree_on_it(win, tree):
+    (tree / "round-3").mkdir()
+    new = save_photo(scene(80), tree / "round-3" / "A-1-morning.png")
+    win.load_path(new)
+    assert win.state.recursive and len(win.state.images) == 8
+    assert shown(win) == new
