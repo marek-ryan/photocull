@@ -171,21 +171,27 @@ class ThumbBar(QScrollArea):
 
     def _build_cells(self, keep: dict | None = None):
         for idx, path in enumerate(self.state.images):
-            cell = _ThumbCell(idx, path, self.state)
-            cell.clicked.connect(self.image_selected.emit)
-            cell.drag_wanted.connect(self.drag_wanted.emit)
+            cell = self._make_cell(idx, path, keep)
             self._layout.addWidget(cell)
             self._cells.append(cell)
-            # A rebuild keeps the pixmaps the old cells held, so a delete or a
-            # re-sort does not re-decode a whole folder the cache has evicted.
-            carried = (keep or {}).get(path)
-            cached = (carried[0] if carried and carried[1] == _stamp(path)
-                      else self.loader.get_thumbnail(path))
-            if cached is not None:
-                cell.set_pixmap(cached)
-            else:
-                self.loader.request_thumbnail(path)  # will arrive via signal
+        self._fit_width()
 
+    def _make_cell(self, idx: int, path: Path, keep: dict | None = None) -> _ThumbCell:
+        cell = _ThumbCell(idx, path, self.state)
+        cell.clicked.connect(self.image_selected.emit)
+        cell.drag_wanted.connect(self.drag_wanted.emit)
+        # A rebuild keeps the pixmaps the old cells held, so a delete or a
+        # re-sort does not re-decode a whole folder the cache has evicted.
+        carried = (keep or {}).get(path)
+        cached = (carried[0] if carried and carried[1] == _stamp(path)
+                  else self.loader.get_thumbnail(path))
+        if cached is not None:
+            cell.set_pixmap(cached)
+        else:
+            self.loader.request_thumbnail(path)  # will arrive via signal
+        return cell
+
+    def _fit_width(self) -> None:
         spacing = self._layout.spacing()
         margins = self._layout.contentsMargins()
         total_w = (
@@ -204,6 +210,24 @@ class ThumbBar(QScrollArea):
             cell.deleteLater()
         self._cells.clear()
         self._build_cells(keep)
+
+    def insert(self, paths) -> None:
+        """Add cells for photos new to the list, the rest left as they are.
+        The cells in view stay in view when some land before them."""
+        at = {p: i for i, p in enumerate(self.state.images)}
+        bar = self.horizontalScrollBar()
+        pitch = CELL_W + self._layout.spacing()
+        first = max(0, (bar.value() - self._layout.contentsMargins().left()) // pitch)
+        anchor = self._cells[first].path if first < len(self._cells) else None
+        for idx in sorted(at[p] for p in paths if p in at):
+            cell = self._make_cell(idx, self.state.images[idx])
+            self._layout.insertWidget(idx, cell)
+            self._cells.insert(idx, cell)
+        for idx, cell in enumerate(self._cells):
+            cell.idx = idx
+        self._fit_width()
+        if anchor in at and at[anchor] > first:
+            bar.setValue(bar.value() + (at[anchor] - first) * pitch)
 
     def _on_thumb_ready(self, path: Path, pixmap: QPixmap) -> None:
         for cell in self._cells:
