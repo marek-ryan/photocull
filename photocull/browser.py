@@ -1187,6 +1187,12 @@ class ThreePaneBrowser(_BrowserBase):
         self._center.set_cursor(self._cursor)
         self._rebuild_right()
 
+    def _refilter(self) -> None:
+        shown = self._hovered()
+        super()._refilter()
+        if self._hovered() != shown:   # the filter left the cursor on another entry
+            self._rebuild_right()
+
     def _rebuild_left(self) -> None:
         parent = self._current.parent
         if parent == self._current:

@@ -951,6 +951,20 @@ def test_overlay_preview_shows_the_hovered_image_name_and_sizes(browser, photos)
 
 
 @overlay_only
+def test_overlay_preview_follows_a_cursor_the_filter_moves(browser, photos, loader):
+    browser.set_loader(loader)
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    filter_by(browser, "_0")
+    assert hovered(browser) == photos / "IMG_0.jpg" and browser._preview._name == "IMG_0.jpg"
+    loader.thumbnail_ready.emit(photos / "IMG_1.jpg", QPixmap(20, 20))
+    assert browser._preview._pixmap is None
+    send(browser, Qt.Key.Key_Escape)
+    assert hovered(browser) == photos / "inner" and browser._preview_path is None
+    assert browser._side.currentWidget() is browser._right
+
+
+@overlay_only
 def test_overlay_preview_loads_the_thumbnail_and_fits_it_to_the_pane(browser, photos, loader):
     browser.set_loader(loader)
     browser.set_directory(photos)
