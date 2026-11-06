@@ -47,8 +47,10 @@ def _pil_to_qimage(img: Image.Image) -> QImage:
 
 
 class _Signals(QObject):
-    done = pyqtSignal(object, object)   # Path, QImage
-    failed = pyqtSignal(object, object) # Path, stamp at failure
+    # The stamp is read before the decode starts, so a file rewritten while
+    # it was being read is never cached as the new bytes.
+    done = pyqtSignal(object, object, object)   # Path, QImage, stamp
+    failed = pyqtSignal(object, object)         # Path, stamp
 
 
 class _ThumbWorker(QRunnable):
@@ -58,6 +60,7 @@ class _ThumbWorker(QRunnable):
         self.signals = signals
 
     def run(self):
+        stamp = _stamp(self.path)
         try:
             _DISK_CACHE.mkdir(parents=True, exist_ok=True)
             cached = _disk_key(self.path)
@@ -78,9 +81,9 @@ class _ThumbWorker(QRunnable):
                 os.close(fd)
                 img.convert("RGB").save(tmp, "JPEG", quality=82, optimize=True)
                 os.replace(tmp, cached)
-            self.signals.done.emit(self.path, _pil_to_qimage(img))
+            self.signals.done.emit(self.path, _pil_to_qimage(img), stamp)
         except Exception:
-            self.signals.failed.emit(self.path, _stamp(self.path))
+            self.signals.failed.emit(self.path, stamp)
 
 
 class _FullWorker(QRunnable):
@@ -90,15 +93,16 @@ class _FullWorker(QRunnable):
         self.signals = signals
 
     def run(self):
+        stamp = _stamp(self.path)
         try:
             img = Image.open(self.path)
             img.draft("RGB", FULL_MAX_SIZE)    # decode JPEG at reduced res
             img = ImageOps.exif_transpose(img)
             if img.width > FULL_MAX_SIZE[0] or img.height > FULL_MAX_SIZE[1]:
                 img.thumbnail(FULL_MAX_SIZE, Image.Resampling.LANCZOS)
-            self.signals.done.emit(self.path, _pil_to_qimage(img))
+            self.signals.done.emit(self.path, _pil_to_qimage(img), stamp)
         except Exception:
-            self.signals.failed.emit(self.path, _stamp(self.path))
+            self.signals.failed.emit(self.path, stamp)
 
 
 class ImageLoader(QObject):
@@ -154,16 +158,21 @@ class ImageLoader(QObject):
     def _on_thumb_failed(self, path: Path, stamp) -> None:
         self._pending_thumbs.discard(path)
         self._thumb_failed[path] = stamp
+        self.request_thumbnail(path)   # no-op unless it changed mid-read
 
     def _on_full_failed(self, path: Path, stamp) -> None:
         self._pending_full.discard(path)
         self._full_failed[path] = stamp
+        self.request_full(path)
 
-    def _on_thumb(self, path: Path, qimage: QImage) -> None:
+    def _on_thumb(self, path: Path, qimage: QImage, stamp) -> None:
         self._pending_thumbs.discard(path)
+        if stamp != _stamp(path):
+            self.request_thumbnail(path)   # these are the bytes it replaced
+            return
         self._thumb_failed.pop(path, None)
         pixmap = QPixmap.fromImage(qimage)
-        self._thumb_cache[path] = (pixmap, _stamp(path))
+        self._thumb_cache[path] = (pixmap, stamp)
         self._thumb_cache.move_to_end(path)
         while len(self._thumb_cache) > THUMB_CACHE_MAX:
             self._thumb_cache.popitem(last=False)
@@ -184,8 +193,11 @@ class ImageLoader(QObject):
         self._pending_full.add(path)
         self._full_pool.start(_FullWorker(path, self._full_signals))
 
-    def _on_full(self, path: Path, qimage: QImage) -> None:
+    def _on_full(self, path: Path, qimage: QImage, stamp) -> None:
         self._pending_full.discard(path)
+        if stamp != _stamp(path):
+            self.request_full(path)
+            return
         self._full_failed.pop(path, None)
         pixmap = QPixmap.fromImage(qimage)
 
@@ -197,7 +209,7 @@ class ImageLoader(QObject):
             evict = self._full_lru.pop(0)
             self._full_cache.pop(evict, None)
 
-        self._full_cache[path] = (pixmap, _stamp(path))
+        self._full_cache[path] = (pixmap, stamp)
         self.full_ready.emit(path, pixmap)
 
     def prefetch(self, paths: list[Path]) -> None:

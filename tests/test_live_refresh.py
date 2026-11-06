@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication
 
 from photocull import session, settings, state, window as window_module
 from photocull.history import OpRecord
+from photocull.loader import ImageLoader
 from photocull.state import AppState, Mark
 from photocull.window import _FocusReturn
 
@@ -594,6 +595,53 @@ def test_a_photo_rewritten_under_its_name_reloads_in_every_view(win, photos, inp
     again = AppState.from_directory(photos)
     session.restore(again)
     assert again.is_delete(path)   # the saved mark follows the new file
+
+
+def _getters(loader: ImageLoader, kind: str):
+    if kind == "thumb":
+        return loader.request_thumbnail, loader.get_thumbnail
+    return loader.request_full, loader.get_full
+
+
+@pytest.mark.parametrize("kind", ["thumb", "full"])
+def test_a_decode_that_read_the_replaced_bytes_is_done_again(qapp, tmp_path, monkeypatch, kind):
+    path = tmp_path / "shot.jpg"
+    Image.new("RGB", (640, 480), (0, 0, 250)).save(path, "JPEG")
+    real_open = Image.open
+    swapped = []
+
+    def open_then_reshoot(fp, *args, **kwargs):
+        img = real_open(fp, *args, **kwargs)
+        if Path(fp) == path and not swapped:
+            img.load()                    # the old bytes are read...
+            rewrite(path, (250, 0, 0))    # ...and a new round re-shoots the file
+            swapped.append(True)
+        return img
+
+    monkeypatch.setattr(Image, "open", open_then_reshoot)
+    request, get = _getters(ImageLoader(), kind)
+    request(path)
+    assert wait_for(lambda: red(get(path)))
+
+
+@pytest.mark.parametrize("kind", ["thumb", "full"])
+def test_a_half_written_file_that_settles_mid_read_is_read_again(qapp, tmp_path, monkeypatch, kind):
+    path = tmp_path / "shot.jpg"
+    path.write_bytes(b"\xff\xd8\xff")   # the first bytes of a JPEG still being written
+    real_open = Image.open
+    finished = []
+
+    def finish_while_failing(fp, *args, **kwargs):
+        if Path(fp) == path and not finished:
+            rewrite(path, (250, 0, 0))
+            finished.append(True)
+            raise OSError("truncated")
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", finish_while_failing)
+    request, get = _getters(ImageLoader(), kind)
+    request(path)
+    assert wait_for(lambda: red(get(path)))
 
 
 def test_the_apps_own_rotate_is_not_reloaded_twice(win, photos, monkeypatch):

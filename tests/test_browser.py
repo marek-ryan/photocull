@@ -1531,8 +1531,9 @@ def test_overlay_preview_reloads_an_image_written_over_in_place(live, browser, b
     wait_until(lambda: preview_size(browser) == (1600, 1200))
     wait_until(lambda: not browser._relist_timer.isActive())   # the fixture's own writes
     save_photo(scene(3, (800, 600)), big)   # the same inode: no event on the folder
-    wait_until(lambda: preview_size(browser) == (800, 600))
-    assert browser._preview._info == f"{size_text(big)}  ·  800 × 600"
+    # A full-decode timer still running can bring the pixels before the relist brings the info line
+    info = f"{size_text(big)}  ·  800 × 600"
+    wait_until(lambda: preview_size(browser) == (800, 600) and browser._preview._info == info)
     assert hovered(browser) == big
     hover(browser, big.parent / "inner")
     assert not browser._watch.files()
