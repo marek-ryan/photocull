@@ -952,7 +952,7 @@ class MainWindow(QMainWindow):
         self._gone_timer.setInterval(500)
         self._gone_timer.timeout.connect(self._drop_gone)
         self._session_carried: dict = {}
-        self._session_carried_dir: Path | None = None
+        self._session_carried_for: tuple | None = None   # (directory, recursive)
         self._pending_yank: Path | None = None
         self._ipc_pending: Path | None = None
         self._session_seen: tuple = (0, 0)
@@ -1057,11 +1057,11 @@ class MainWindow(QMainWindow):
         keep = set(self.state.images)
         # Files that just went out of view keep their marks in the carried record,
         # otherwise the next save would drop them for good.
-        self._session_carried_dir = self.state.directory
+        self._session_carried_for = (self.state.directory, self.state.recursive)
         for path in (set(old_marks) | set(old_selections)) - keep:
             rec = session.record_for(path, old_marks.get(path), old_selections.get(path))
             if rec:
-                self._session_carried[path.name] = rec
+                self._session_carried[self.state.rel(path)] = rec
         self.state.marks = {p: m for p, m in old_marks.items() if p in keep}
         self.state.selections = {p: m for p, m in old_selections.items() if p in keep}
         self.state.sort(old_sort)
@@ -1888,7 +1888,7 @@ class MainWindow(QMainWindow):
             self.loader.invalidate(path)
         self._remap_focus_return(gone)
         self.state.remove_images(set(gone))
-        self._save_session(dropped={p.name for p in gone})
+        self._save_session(dropped={self.state.rel(p) for p in gone})
         self._rebuild_after_removal(saved, before)
 
     # ── drag out ──────────────────────────────────────────────────────────────
@@ -2014,11 +2014,12 @@ class MainWindow(QMainWindow):
             self._session_sig = session.signature(self.state)
             return False
         self._session_seen = session._fingerprint()
-        if self._session_carried_dir != self.state.directory:
-            self._session_carried = {}       # carried records are per directory
-            self._session_carried_dir = self.state.directory
+        here = (self.state.directory, self.state.recursive)
+        if self._session_carried_for != here:
+            self._session_carried = {}       # carried records are per open
+            self._session_carried_for = here
         marks, sels, carried = session.restore(self.state)
-        live = {p.name for p in (self.state.full_images or self.state.images)}
+        live = {self.state.rel(p) for p in (self.state.full_images or self.state.images)}
         self._session_carried = {n: r for n, r in
                                  {**self._session_carried, **carried}.items()
                                  if n not in live}
@@ -2233,7 +2234,7 @@ class MainWindow(QMainWindow):
             self._save_session()
         else:
             self._session_timer.stop()
-            session.forget(self.state.directory)
+            session.forget(self.state.directory, self.state.recursive)
             self._session_carried = {}
         self._update_status()
         self._flash(f"Mark persistence: {'on' if on else 'off'}", 2500)
@@ -3327,7 +3328,7 @@ class MainWindow(QMainWindow):
             for path in marked:
                 if path not in failed:
                     self.loader.invalidate(path)
-            self._save_session(dropped={p.name for p in marked if p not in failed})
+            self._save_session(dropped={self.state.rel(p) for p in marked if p not in failed})
             if failed:
                 # Staying open means the view has to match the disk again.
                 self._rebuild_after_removal(saved, before)
