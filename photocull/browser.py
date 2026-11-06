@@ -218,6 +218,16 @@ def _pixel_size(path: Path, mtime_ns: int) -> str:
         return ""
 
 
+def _beside(path: Path) -> list[Path]:
+    """The folders in path's parent, in the browser sort, as the overlay's left
+    pane lists them. Counts cost a scan each, so only a size sort reads them."""
+    try:
+        dirs = _subdirs(path.parent)
+    except OSError:
+        return []
+    return [e.path for e in _sort_entries(_counted(dirs, settings.browser_sort == "size"))]
+
+
 def sibling(path: Path, step: int, recursive: bool = False) -> Path | None:
     """The nearest folder with images beside path, by name: after it for
     step 1, before it for -1. With `recursive` the images may sit in any
@@ -795,6 +805,7 @@ class _BrowserBase(QWidget):
       h        go to parent directory
       l        enter directory, or open the hovered image
       H / L    back / forward through visited directories
+      gj / gk  next / previous folder beside this one, as ranger's ] and [
       o{c}     sort by n name, m mtime, s size, e extension (capital: reversed), r reverse
       Enter    open the dir, or the hovered image (open mode); pick it (pick mode)
       e        open the hovered dir or image, or drill into a dir with no images
@@ -812,6 +823,7 @@ class _BrowserBase(QWidget):
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
     sort_changed = pyqtSignal()
+    image_hovered = pyqtSignal(Path)        # the cursor landed on it: a key, a relist or a find
 
     _BG   = theme.bg_browser
     _HDR  = theme.bg_header
@@ -830,7 +842,7 @@ class _BrowserBase(QWidget):
         "'": "JUMP TO MARK  —  press its key, ' = prev",
         'um': "DELETE MARK  —  press its key",
     }
-    _PROMPTS = {'g': "g →  h = home", 'u': "u →  m = delete a mark"}
+    _PROMPTS = {'g': "g →  h = home  j / k = sibling", 'u': "u →  m = delete a mark"}
     _SORT_HINT = "o →  n name  m modified  s size  e extension  r reverse    ⇧ the other way"
 
     def __init__(self, mode: str = "open", parent=None):
@@ -919,6 +931,23 @@ class _BrowserBase(QWidget):
             self.relist()
         else:
             self._navigate(path)
+
+    def follow(self, path: Path) -> None:
+        """Hover the image at path, stepping into its folder first. The step is
+        no visit: H / L and '' pass it by. A kept filter holds the folder."""
+        global _PREV_DIR
+        if path.parent != self._current:
+            if self._filter_text:
+                return
+            prev = _PREV_DIR
+            self._navigate(path.parent, record=False)
+            _PREV_DIR = prev
+        if self._filtered and self._entries[self._filtered[self._cursor]].path == path:
+            return
+        old = self._cursor
+        self._hover(path)
+        if self._cursor != old:
+            self._cursor_moved()
 
     def relist(self) -> None:
         """
@@ -1154,7 +1183,9 @@ class _BrowserBase(QWidget):
 
     def _relist_changed(self) -> None:
         if self.isVisible():
+            shown = self._hovered_image()
             self.relist()
+            self._report_hover(shown)
 
     # ── directory scanning ────────────────────────────────────────────────────
 
@@ -1230,6 +1261,18 @@ class _BrowserBase(QWidget):
             return Entry(path, _image_count(path) if hit.is_dir else 0, hit.is_dir)
         return self._entries[self._filtered[self._cursor]] if self._filtered else None
 
+    def _hovered_image(self) -> Path | None:
+        """The image row under the cursor. A find reports its hits in _preview_hit."""
+        if self._finding or not self._filtered:
+            return None
+        entry = self._entries[self._filtered[self._cursor]]
+        return None if entry.is_dir else entry.path
+
+    def _report_hover(self, before: Path | None) -> None:
+        path = self._hovered_image()
+        if path is not None and path != before:
+            self.image_hovered.emit(path)
+
     @staticmethod
     def _row(entry: Entry) -> _Row:
         if not entry.is_dir:
@@ -1241,6 +1284,11 @@ class _BrowserBase(QWidget):
     # ── key handling ──────────────────────────────────────────────────────────
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        shown = self._hovered_image()
+        self._key(event)
+        self._report_hover(shown)
+
+    def _key(self, event: QKeyEvent) -> None:
         key = event.key()
 
         # A z chord armed in the main window owns the next key — otherwise zm
@@ -1442,6 +1490,15 @@ class _BrowserBase(QWidget):
         else:
             self.directory_selected.emit(entry.path)
 
+    def _step_sibling(self, step: int) -> None:
+        if self._current.parent == self._current:
+            return
+        dirs = _beside(self._current)
+        if self._current in dirs:   # a hidden one is not while hidden files are not shown
+            i = dirs.index(self._current) + step
+            if 0 <= i < len(dirs):
+                self._navigate(dirs[i])
+
     def _history_step(self, step: int) -> None:
         target = _HISTORY.step(self._current, step)
         if target:
@@ -1498,6 +1555,8 @@ class _BrowserBase(QWidget):
         if pk == 'g':
             if key == Qt.Key.Key_H:
                 self._navigate(Path.home())
+            elif key in (Qt.Key.Key_J, Qt.Key.Key_K):
+                self._step_sibling(1 if key == Qt.Key.Key_J else -1)
         elif pk == 'u':
             if key == Qt.Key.Key_M:
                 self._set_pending('um')
@@ -1620,9 +1679,9 @@ class FileBrowserWidget(_BrowserBase):
 
     _MARKS_SPAN = True
 
-    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  "
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show photo  ↵ open here  e child  "
               "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
-              "'' prev  gh home  f filter  / find  zh hidden  Esc/q close")
+              "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
     _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
 
     def _build_body(self) -> QWidget:
@@ -1646,6 +1705,11 @@ class FileBrowserWidget(_BrowserBase):
     def _list_pane(self) -> _FolderList:
         return self._list
 
+    def _preview_hit(self) -> None:
+        hit = self._hits[self._hit] if self._hits else None
+        if hit is not None and not hit.is_dir:
+            self.image_hovered.emit(self._current / hit.path)
+
 
 # ── 3-pane file browser (overlay) ────────────────────────────────────────────
 
@@ -1663,7 +1727,7 @@ class ThreePaneBrowser(_BrowserBase):
     _HDR_GAP = 10
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  "
               "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
-              "'' prev  gh home  f filter  / find  zh hidden  Esc/q close")
+              "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
@@ -1769,16 +1833,10 @@ class ThreePaneBrowser(_BrowserBase):
         return watched
 
     def _rebuild_left(self) -> None:
-        parent = self._current.parent
-        if parent == self._current:
+        if self._current.parent == self._current:
             self._left.set_rows([], note=self._ROOT)
             return
-        try:
-            dirs = _subdirs(parent)
-        except OSError:
-            dirs = []
-        # The parent listing skips image counts, so its rows stay dim; a size sort needs them
-        dirs = [e.path for e in _sort_entries(_counted(dirs, settings.browser_sort == "size"))]
+        dirs = _beside(self._current)   # no image counts, so its rows stay dim
         rows = [_Row(d.name + "/", kind="here" if d == self._current else "dir") for d in dirs]
         self._left.set_rows(rows)
         if self._current in dirs:

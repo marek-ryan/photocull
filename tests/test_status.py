@@ -78,5 +78,7 @@ def test_the_browser_header_shows_the_end_of_the_path_and_never_widens(shown, de
     QApplication.processEvents()
     assert shown.grab().width() == 1366
     text = QLabel.text(browser._path_lbl)   # what it paints; text() keeps the whole path
-    assert text.endswith("/Atlas") and (text.startswith("~/") or text.startswith("…"))
+    full = browser._path_lbl.text()
+    assert full.endswith("/Atlas/" + shown._current_path(0).parent.name)   # the photo's round
+    assert full.endswith(text.removeprefix("…")) and (text.startswith("~/") or text.startswith("…"))
     assert browser._path_lbl.fontMetrics().horizontalAdvance(text) <= browser._path_lbl.width()
