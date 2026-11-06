@@ -752,12 +752,14 @@ class _BrowserBase(QWidget):
     # ── find ──────────────────────────────────────────────────────────────────
 
     def _find_key(self, event: QKeyEvent) -> None:
-        key, text = event.key(), event.text()
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        key, text, mods = event.key(), event.text(), event.modifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            # Only Ctrl+H goes on, to show hidden files and find again. The
+            # window would take any other Ctrl key as a bare one on the photo.
             if key in _FIND_STEPS:
                 self._move_hit(_FIND_STEPS[key])
-            else:
-                event.ignore()   # Ctrl+H shows hidden files and finds again
+            elif key == Qt.Key.Key_H and not mods & Qt.KeyboardModifier.ShiftModifier:
+                event.ignore()
         elif key == Qt.Key.Key_Escape:
             self._end_find()
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):

@@ -572,6 +572,16 @@ def test_ctrl_jk_in_the_sidebar_finder_keep_the_focus(win):
     assert win._sidebar_has_focus() and win._sidebar._hit == 1
 
 
+def test_other_ctrl_keys_in_the_sidebar_finder_stay_in_the_finder(win):
+    win._open_sidebar()
+    find(win._sidebar, "da")
+    mode = win.mode
+    for key, text in ((Qt.Key.Key_X, "\x18"), (Qt.Key.Key_E, "\x05"), (Qt.Key.Key_2, "2")):
+        send(win._sidebar, key, text, mods=CTRL)
+    assert not win.state.marks and not win.state.selections and win.mode == mode
+    assert win._sidebar._finding and win._sidebar._search.query == "da"
+
+
 @pytest.mark.parametrize("where", ["sidebar", "overlay"])
 def test_ctrl_h_while_finding_shows_hidden_files_and_finds_again(win, where):
     (win.state.directory / ".edits").mkdir()
