@@ -10,8 +10,10 @@ group_mode: str = "folder"    # grid bands: folder (by date in a flat open), dat
 group_similar: bool = True    # highlight runs of near-identical shots
 last_dir: str = ""            # reopened when launched without a path
 last_recursive: bool = False  # ...with its subfolders
+browser_sort: str = "name"    # folder list order in both browsers, one of BROWSER_SORTS
+browser_sort_reverse: bool = False
 
-
+BROWSER_SORTS = ("name", "mtime", "size", "ext")
 _GROUP_MODES = ("folder", "date", "off")
 
 
@@ -21,7 +23,7 @@ def is_hidden(path: Path) -> bool:
 
 def load_persisted() -> None:
     global show_hidden, dynamic_select, date_source, persist_marks, group_mode
-    global group_similar, last_dir, last_recursive
+    global group_similar, last_dir, last_recursive, browser_sort, browser_sort_reverse
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
@@ -35,6 +37,9 @@ def load_persisted() -> None:
         group_similar = s.value("group_similar", True) not in (False, "false")
         last_dir = str(s.value("last_dir", "") or "")
         last_recursive = s.value("last_recursive", False) in (True, "true")
+        sort = s.value("browser_sort", "name")
+        browser_sort = sort if sort in BROWSER_SORTS else "name"
+        browser_sort_reverse = s.value("browser_sort_reverse", False) in (True, "true")
     except Exception:
         pass
 
@@ -141,5 +146,17 @@ def set_last_dir(path: Path, recursive: bool = False) -> None:
         s = QSettings("photocull", "photocull")
         s.setValue("last_dir", last_dir)
         s.setValue("last_recursive", recursive)
+    except Exception:
+        pass
+
+
+def set_browser_sort(key: str, reverse: bool) -> None:
+    global browser_sort, browser_sort_reverse
+    browser_sort = key if key in BROWSER_SORTS else "name"
+    browser_sort_reverse = reverse
+    try:
+        s = QSettings("photocull", "photocull")
+        s.setValue("browser_sort", browser_sort)
+        s.setValue("browser_sort_reverse", reverse)
     except Exception:
         pass

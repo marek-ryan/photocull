@@ -64,6 +64,8 @@ def save_photo(img: Image.Image, path: Path, *, taken: str | None = None,
         exif[ORIENTATION] = orientation
     if path.suffix.lower() in (".jpg", ".jpeg"):
         img.save(path, "JPEG", quality=quality, exif=exif.tobytes())
+    elif path.suffix.lower() in (".tif", ".tiff"):
+        img.save(path, "TIFF", exif=exif.tobytes())
     else:
         img.save(path)
     return path
