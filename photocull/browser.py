@@ -1014,7 +1014,7 @@ class _BrowserBase(QWidget):
         # Floats over the window once shown, so it can be wider than the sidebar
         self._marks_panel = _MarksPopup(self)
 
-        self._hints = QLabel(self._HINTS)
+        self._hints = _Elided(self._HINTS)
         self._hints.setFixedHeight(20)
         self._hints.setStyleSheet(
             f"color:#303040;font:10px 'JetBrains Mono';padding:0 {self._PAD}px;"

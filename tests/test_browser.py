@@ -314,6 +314,20 @@ def test_a_long_path_never_widens_the_header(browser, tmp_path):
     assert shown_text(browser._path_lbl).endswith("z" * 10)
 
 
+@overlay_only
+def test_the_overlay_fits_a_half_tiled_window(browser, tmp_path):
+    deep = tmp_path / ("x" * 80) / ("y" * 80)
+    deep.mkdir(parents=True)
+    browser.set_directory(deep)
+    host = browser.parent()
+    host.resize(683, 400)
+    settle()
+    assert browser.minimumSizeHint().width() <= 683 and host.width() == 683
+    hints = browser._hints
+    assert hints.text() == browser._HINTS and shown_text(hints).endswith("…")
+    assert hints.fontMetrics().horizontalAdvance(shown_text(hints)) <= hints.width()
+
+
 def test_the_header_names_the_sort_unless_it_is_by_name(browser, tree):
     assert not browser._sort_lbl.isVisible()
     type_keys(browser, "om")
