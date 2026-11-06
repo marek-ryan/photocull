@@ -142,3 +142,30 @@ def test_ctrl_drag_and_unselected_photos_go_alone(folder, shots):
     st.toggle_select(b, Mark.SELECT_A)
     assert st.drag_set(a, alone=True) == [a]
     assert st.drag_set(d) == [d]
+
+
+@pytest.mark.parametrize("key", list(SortKey))
+def test_new_photos_slot_in_where_a_reopen_would_put_them(folder, shots, key):
+    st = AppState.from_directory(folder)
+    st.sort(key)
+    before = list(st.images)
+    new = [save_photo(scene(6), folder / "e.jpg", taken="2025:06:15 18:00:00"),
+           save_photo(scene(7, (200, 150)), folder / "0.png")]
+    st.add_images(new)
+    fresh = AppState.from_directory(folder)
+    fresh.sort(key)
+    assert st.images == fresh.images
+    assert [p for p in st.images if p not in new] == before
+
+
+def test_new_photos_wait_in_the_full_list_while_focused(folder, shots):
+    st = AppState.from_directory(folder)
+    picked = st.images[1]
+    st.toggle_select(picked, Mark.SELECT_A)
+    st.enter_focus(Mark.SELECT_A)
+    new = save_photo(scene(6), folder / "e.jpg", taken="2025:06:17 08:00:00")
+    st.add_images([new])
+    assert st.images == [picked]
+    assert st.full_images[0] == new
+    st.exit_focus()
+    assert st.images[0] == new and len(st.images) == 5

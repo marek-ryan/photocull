@@ -1,3 +1,4 @@
+import bisect
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -143,6 +144,17 @@ class AppState:
         self.images.sort(key=key_fn)
         if self.full_images is not None:
             self.full_images.sort(key=key_fn)
+
+    def add_images(self, paths) -> None:
+        """Slot new paths in at their sort place, leaving the rest where they
+        are. While focused they wait in the full list."""
+        target = self.full_images if self.full_images is not None else self.images
+        if (self.sort_key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST)
+                and settings.date_source == "capture"):
+            exif.load_dir(self.directory, target + list(paths))
+        key_fn = _key_fn(self.sort_key)
+        for path in paths:
+            bisect.insort(target, path, key=key_fn)
 
     def remove_images(self, paths) -> None:
         """Drop paths from the visible list and the stashed full list."""
