@@ -365,7 +365,7 @@ class _BrowserBase(QWidget):
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       n        new directory
       /        start name filter
-      Esc / o  emit dismissed
+      Esc / q / o  emit dismissed
     """
 
     directory_selected = pyqtSignal(Path)
@@ -407,6 +407,7 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_E: self._select,
             Qt.Key.Key_O: self.dismissed.emit,
             Qt.Key.Key_Escape: self.dismissed.emit,
+            Qt.Key.Key_Q: self.dismissed.emit,
             Qt.Key.Key_G: lambda: self._set_pending('g'),
             Qt.Key.Key_M: lambda: self._set_pending('m'),
             Qt.Key.Key_Apostrophe: lambda: self._set_pending("'"),
@@ -651,7 +652,7 @@ class _BrowserBase(QWidget):
         elif key in self._keys:
             self._keys[key]()
         else:
-            super().keyPressEvent(event)   # x, s, q and friends reach the window
+            super().keyPressEvent(event)   # x, s and friends reach the window
 
     def _naming_key(self, key: int, text: str) -> None:
         if key == Qt.Key.Key_Escape:
@@ -864,7 +865,7 @@ class FileBrowserWidget(_BrowserBase):
     """Single-pane directory browser for the sidebar, with a ../ row on top."""
 
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' prev  gh home  / filter  Esc close")
+              "'{c} jump  '' prev  gh home  / filter  Esc/q close")
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
@@ -904,7 +905,7 @@ class ThreePaneBrowser(_BrowserBase):
     _PAD = 12
     _HDR_GAP = 10
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' prev  gh home  / filter  Esc close")
+              "'{c} jump  '' prev  gh home  / filter  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)

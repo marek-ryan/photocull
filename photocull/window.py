@@ -359,6 +359,7 @@ class HelpOverlay(_BaseOverlay):
             ("gh",           "go to home dir"),
             ("/",            "filter entries"),
             ("Ctrl+H",       "toggle hidden files"),
+            ("Esc / q (in browser)", "close browser"),
         ]),
         ("GLOBAL", [
             ("i",            "image info (per panel)"),

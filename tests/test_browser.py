@@ -590,13 +590,19 @@ def test_escape_and_o_dismiss(browser):
     assert len(dismissed) == 2
 
 
+def test_q_dismisses_and_stays_in_the_browser(browser):
+    dismissed = []
+    browser.dismissed.connect(lambda: dismissed.append(True))
+    send(browser, Qt.Key.Key_Q, "q")
+    assert dismissed == [True] and browser.parent().keys == []
+
+
 def test_keys_it_does_not_use_reach_the_window(browser, tree):
-    for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s"), (Qt.Key.Key_Q, "q")):
+    for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s")):
         send(browser, key, ch)
     send(browser, Qt.Key.Key_H, mods=CTRL)
     assert browser.parent().keys == [
-        (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_Q, NONE),
-        (Qt.Key.Key_H, CTRL)]
+        (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_H, CTRL)]
     assert browser._current == tree
 
 
@@ -841,6 +847,18 @@ def test_a_z_chord_takes_the_next_key_from_the_sidebar(win, monkeypatch):
     send(win._sidebar, Qt.Key.Key_M, "m")
     assert not settings.persist_marks and win._chord_prefix is None
     assert win._sidebar._pending_key is None and not browser_module._MARKS
+
+
+def test_q_closes_a_browser_and_never_asks_to_quit(win, monkeypatch):
+    asked = []
+    monkeypatch.setattr(win, "_ask", lambda *args: asked.append(args))
+    win._open_sidebar()
+    send(win._sidebar, Qt.Key.Key_Q, "q")
+    assert not win._sidebar.isVisible()
+    win._open_overlay("open")
+    send(win._embedded_browser, Qt.Key.Key_Q, "q")
+    assert not win._browser_active and not win._embedded_browser.isVisible()
+    assert not asked and win.isVisible()
 
 
 def test_the_overlay_takes_keys_the_window_forwards(win, folder):
