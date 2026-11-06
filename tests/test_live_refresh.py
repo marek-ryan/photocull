@@ -614,7 +614,7 @@ def test_a_decode_that_read_the_replaced_bytes_is_done_again(qapp, tmp_path, mon
         img = real_open(fp, *args, **kwargs)
         if Path(fp) == path and not swapped:
             img.load()                    # the old bytes are read...
-            rewrite(path, (250, 0, 0))    # ...and a new round re-shoots the file
+            rewrite(path, (250, 0, 0))    # ...and the shot is taken again
             swapped.append(True)
         return img
 
