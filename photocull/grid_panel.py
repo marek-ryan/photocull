@@ -346,8 +346,9 @@ class GridPanel(QWidget):
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                            section_title(self.state, payload))
                 p.setPen(_HEADER_FG)
+                count = self._day_count(row)
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                           f"{self._day_count(row)} photos")
+                           f"{count} photo{'s' if count != 1 else ''}")
                 p.setPen(QPen(QColor(theme.accent), 2))
                 p.drawLine(PAD + 2, band.bottom(), self.width() - PAD - 2, band.bottom())
                 cy += height + PAD
