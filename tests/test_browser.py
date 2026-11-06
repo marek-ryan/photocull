@@ -202,7 +202,7 @@ overlay_only = pytest.mark.parametrize("browser", ["overlay"], indirect=True)
 def test_folders_sort_by_name_with_their_image_counts(browser, tree):
     assert listed(browser) == ["alpha", "beta", "gamma"]
     assert [count(browser, tree / n) for n in listed(browser)] == [2, 0, 1]
-    assert browser._path_lbl.text() == str(tree)
+    assert browser._path_lbl.toolTip() == str(tree)
 
 
 @pytest.fixture
@@ -416,7 +416,7 @@ def test_h_lands_on_the_folder_it_came_from_and_l_goes_back_in(browser, tree):
     browser.set_directory(tree / "gamma")
     send(browser, Qt.Key.Key_H, "h")
     assert browser._current == tree and hovered(browser) == tree / "gamma"
-    assert browser._path_lbl.text() == str(tree)
+    assert browser._path_lbl.toolTip() == str(tree)
     send(browser, Qt.Key.Key_L, "l")
     assert browser._current == tree / "gamma" and listed(browser) == ["inner", "IMG_0.jpg"]
 

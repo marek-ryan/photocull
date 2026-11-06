@@ -75,3 +75,44 @@ def test_r_with_a_missing_path_opens_the_current_folder_flat(folder, monkeypatch
     assert _target(["-r", str(folder / "Tirp")]) == (folder, None, False)
     assert _target(["-r", str(folder / "round-1"), str(folder / "Tirp")]) == (folder, None, False)
     assert _target(["-r", "."]) == (folder, None, True)
+
+
+def test_a_named_folder_with_photos_only_below_opens_in_the_browser(folder, monkeypatch, capsys):
+    import sys
+    import pytest
+    from photocull import cli
+
+    (folder / "round-1").mkdir()
+    save_photo(scene(1), folder / "round-1" / "a.png")
+    opened = []
+
+    class App:
+        aboutToQuit = type("Sig", (), {"connect": lambda *_: None})()
+
+        def __init__(self, _argv): pass
+        def setOrganizationName(self, _): pass
+        def setApplicationName(self, _): pass
+        def exec(self): return 0
+
+    class Window:
+        def __init__(self, state, _loader, initial_idx=0):
+            opened.append(state)
+        load_path_str = bring_forward = show = lambda *_: None
+
+    class Server:
+        open_path = raise_window = type("Sig", (), {"connect": lambda *_: None})()
+        start = stop = lambda *_: None
+
+    monkeypatch.setattr(sys, "argv", ["photocull", str(folder)])
+    monkeypatch.setattr(cli, "try_send", lambda *_: False)
+    monkeypatch.setattr(cli, "QApplication", App)
+    monkeypatch.setattr(cli, "MainWindow", Window)
+    monkeypatch.setattr(cli, "IPCServer", Server)
+    monkeypatch.setattr(cli, "ImageLoader", lambda: None)
+    monkeypatch.setattr(settings, "set_last_dir", lambda *_: None)
+    monkeypatch.setattr(settings, "load_persisted", lambda: None)
+    monkeypatch.setattr(cli._theme, "load_persisted", lambda: None)
+    with pytest.raises(SystemExit) as done:
+        cli.main()
+    assert done.value.code == 0 and "No supported images" not in capsys.readouterr().out
+    assert opened[0].directory == folder and opened[0].images == []

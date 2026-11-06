@@ -12,7 +12,7 @@ def fingerprinted(folder: Path, images: dict[str, Image.Image]) -> list[Path]:
     for path in paths:
         cache_thumb(path)
     similar.forget(folder)
-    similar.load_dir(folder, paths)
+    similar.load_dir(paths)
     return paths
 
 
@@ -68,7 +68,7 @@ def test_distance_takes_the_worse_direction():
 def test_no_thumbnail_means_no_fingerprint_yet(folder):
     photo = save_photo(scene(3), folder / "new.jpg")
     similar.forget(folder)
-    similar.load_dir(folder, [photo])
+    similar.load_dir([photo])
     assert similar.hash_of(photo) is None
 
 
@@ -91,6 +91,6 @@ def test_a_run_never_crosses_into_another_folder(folder):
              for i, img in enumerate(frames)]
     for path in paths:
         cache_thumb(path)
-    similar.load_dir(folder, paths)
+    similar.load_dir(paths)
     assert all(similar.hash_of(p) is not None for p in paths)
     assert similar.runs(paths) == [(0, 1), (2, 3)]

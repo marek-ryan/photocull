@@ -1,9 +1,11 @@
 import io
+import os
 import shutil
 import time
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
@@ -544,3 +546,101 @@ def test_a_tree_put_back_folder_by_folder_gets_its_marks_back(live, open_window,
     assert st.marks == {one: Mark.DELETE} and st.selections == {two: Mark.SELECT_A}
     again = AppState.from_directory(rounds, recursive=True)
     assert session.restore(again)[:2] == (1, 1)
+
+
+def rewrite(path: Path, color, inplace: bool = True) -> None:
+    """Write a plain color over `path`: in place, or the way an atomic save does."""
+    buf = io.BytesIO()
+    Image.new("RGB", (640, 480), color).save(buf, "JPEG", quality=95)
+    if inplace:
+        with open(path, "r+b") as fh:
+            fh.truncate(0)
+            fh.write(buf.getvalue())
+    else:
+        tmp = path.with_name(".tmp-" + path.name)
+        tmp.write_bytes(buf.getvalue())
+        os.replace(tmp, path)
+
+
+def red(pixmap) -> bool:
+    if pixmap is None or pixmap.isNull():
+        return False
+    c = pixmap.toImage().pixelColor(pixmap.width() // 2, pixmap.height() // 2)
+    return c.red() > 200 and c.green() < 60 and c.blue() < 60
+
+
+def strip_cell(win, path: Path):
+    return next(c for c in win.thumb_bar._cells if c.path == path)
+
+
+def loaded(win, path: Path) -> bool:
+    return (win.loader.get_full(path) is not None
+            and strip_cell(win, path)._pixmap is not None)
+
+
+@pytest.mark.parametrize("inplace", [True, False])
+def test_a_photo_rewritten_under_its_name_reloads_in_every_view(win, photos, inplace):
+    win._set_mode(2)
+    path = win.state.images[0]
+    win.state.toggle_delete(path)
+    assert wait_for(lambda: loaded(win, path))
+    QApplication.processEvents()
+    assert not red(win._img_panels[0]._pixmap)
+    rewrite(path, (250, 0, 0), inplace)
+    assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_cell(win, path)._pixmap))
+    assert red(win.loader.get_thumbnail(path))   # what the grid paints from
+    assert win.state.images[0] == path and win.state.is_delete(path)
+    win._save_session()
+    again = AppState.from_directory(photos)
+    session.restore(again)
+    assert again.is_delete(path)   # the saved mark follows the new file
+
+
+def test_the_apps_own_rotate_is_not_reloaded_twice(win, photos, monkeypatch):
+    path = win.state.images[0]
+    assert wait_for(lambda: loaded(win, path))
+    redone = []
+    real = win._files_rewritten
+    monkeypatch.setattr(win, "_files_rewritten", lambda p: (redone.append(p), real(p)))
+    win._rotate_current(0)
+    idle(0.4)
+    assert redone == []
+
+
+def test_a_copy_over_a_listed_namesake_reloads_it(open_window, rounds, monkeypatch):
+    win = open_window(rounds, recursive=True)
+    monkeypatch.setattr(win, "_ask", lambda *_: True)
+    src, dst = rounds / "round-1" / "A-0.jpg", rounds / "round-2" / "A-0.jpg"
+    rewrite(src, (250, 0, 0))
+    win.loader.invalidate(src)
+    win._set_mode(2)
+    win._jump_panel(0, win.state.images.index(dst))
+    win._jump_panel(1, win.state.images.index(src))
+    assert wait_for(lambda: loaded(win, dst) and loaded(win, src))
+    QApplication.processEvents()
+    assert not red(win._img_panels[0]._pixmap)
+    win.state.toggle_select(src, Mark.SELECT_A)
+    win._execute_file_op(rounds / "round-2", "copy", Mark.SELECT_A)
+    ops_done(win)
+    assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_cell(win, dst)._pixmap))
+    assert win._save_panel_paths()[:2] == [dst, src]
+
+
+def test_photos_the_watch_refuses_are_asked_for_again_only_on_a_relist(win, photos, monkeypatch):
+    watch = win._folder_watch
+    watch.removePaths(watch.files())
+    real, asked = watch.addPaths, []
+
+    def refuse_files(paths):
+        files = [p for p in paths if not os.path.isdir(p)]
+        asked.extend(files)
+        return files + real([p for p in paths if os.path.isdir(p)])
+
+    monkeypatch.setattr(watch, "addPaths", refuse_files)
+    win._watch_folder()
+    assert len(asked) == 6
+    win._check_folders()
+    win._check_folders()
+    assert len(asked) == 6   # a watch limit costs nothing on each tick
+    win._watch_folder()
+    assert len(asked) == 12

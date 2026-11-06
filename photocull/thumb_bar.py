@@ -40,6 +40,7 @@ class _ThumbCell(QWidget):
         self.path = path
         self.state = state
         self._pixmap: QPixmap | None = None
+        self._stamp: tuple = ()   # the file's stat when its pixmap came
         self._selected = False
         self._sel_mark: Mark | None = None
         self._press: QPoint | None = None
@@ -50,6 +51,7 @@ class _ThumbCell(QWidget):
 
     def set_pixmap(self, pixmap: QPixmap) -> None:
         self._pixmap = pixmap
+        self._stamp = _stamp(self.path)
         self.update()
 
     def set_selected(self, selected: bool) -> None:
@@ -207,7 +209,7 @@ class ThumbBar(QScrollArea):
         self._container.setFixedWidth(max(total_w, 1))
 
     def rebuild(self) -> None:
-        keep = {cell.path: (cell._pixmap, _stamp(cell.path))
+        keep = {cell.path: (cell._pixmap, cell._stamp)
                 for cell in self._cells if cell._pixmap}
         for cell in self._cells:
             self._layout.removeWidget(cell)

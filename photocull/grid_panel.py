@@ -220,7 +220,7 @@ class GridPanel(QWidget):
             self._groups = {}
             self._group_sig = None
             return
-        similar.load_dir(self.state.directory, images)
+        similar.load_dir(images)
         mode = settings.grouping(self.state.recursive)
         sig = (mode, self._thumbs_seen, hash(tuple(images)))
         if sig == self._group_sig:
@@ -454,7 +454,9 @@ class GridPanel(QWidget):
         fg = _NAME_DEL_FG if self.state.is_delete(path) else _NAME_FG
         p.setPen(fg)
         label_rect = QRect(cx + 3, cy + CELL_H + 2, CELL_W - 6, TEXT_H - 2)
-        name = self.state.rel(path)
+        # A folder band already names the folder.
+        folder_bands = settings.grouping(self.state.recursive) == "folder"
+        name = path.name if folder_bands else self.state.rel(path)
         if "/" in name:
             name = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideLeft, label_rect.width())
         elif len(name) > 22:
