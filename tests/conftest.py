@@ -118,6 +118,7 @@ def open_window(qapp):
         win._leave_watch.clear()
         win._folder_watch.blockSignals(True)
         win._relist_timer.stop()
+        win._folder_check.stop()
         win.loader._thumb_pool.waitForDone(10000)
         win.loader._full_pool.waitForDone(10000)
         win.deleteLater()

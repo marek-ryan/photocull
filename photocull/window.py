@@ -126,6 +126,7 @@ def _read_metadata(path: Path) -> list[tuple[str, str]]:
 RELIST_MS = 400          # quiet time before a changed folder is listed again
 RELIST_MAX_WAIT = 2.0    # a folder that never goes quiet is still listed this often
 SETTLE_GIVE_UP = 5.0     # a new file that never decodes shows up after this long
+FOLDER_CHECK_MS = 1000   # a watched folder that went away is looked for this often
 
 
 def _file_sig(path: Path) -> tuple | None:
@@ -985,6 +986,9 @@ class MainWindow(QMainWindow):
         self._relist_timer.setInterval(RELIST_MS)
         self._relist_timer.timeout.connect(self._relist)
         self._relist_since: float | None = None
+        self._folder_check = QTimer(self)
+        self._folder_check.setInterval(FOLDER_CHECK_MS)
+        self._folder_check.timeout.connect(self._check_folders)
         self._arriving: dict[Path, tuple] = {}   # new file -> (stat last seen, since when)
         self._session_carried: dict = {}
         self._session_carried_dir: Path | None = None
@@ -2002,18 +2006,28 @@ class MainWindow(QMainWindow):
 
     # ── live refresh ──────────────────────────────────────────────────────────
 
-    def _watch_folder(self) -> None:
+    def _watch_folder(self) -> bool:
         """Watch the open folder and every photo's own folder, so files that
-        come and go in a subfolder open are seen too."""
+        come and go in a subfolder open are seen too. True when a folder
+        got watched that was not before."""
         if not settings.live_refresh:
-            return
+            return False
+        if not self._folder_check.isActive():
+            self._folder_check.start()
         want = {str(self.state.directory)}
         want.update(str(p.parent) for p in self.state.full_images or self.state.images)
         have = set(self._folder_watch.directories())
         if have - want:
             self._folder_watch.removePaths(sorted(have - want))
-        if want - have:
-            self._folder_watch.addPaths(sorted(want - have))
+        add = sorted(d for d in want - have if os.path.isdir(d))
+        failed = self._folder_watch.addPaths(add) if add else []
+        return len(failed) < len(add)
+
+    def _check_folders(self) -> None:
+        """The watch lets go of a folder that is deleted or unmounted, and no
+        event says when it is back. Look for it, and list what it holds then."""
+        if self._watch_folder():
+            self._on_folder_changed()
 
     def _on_folder_changed(self, _path: str = "") -> None:
         now = time.monotonic()

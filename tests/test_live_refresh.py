@@ -1,4 +1,5 @@
 import io
+import shutil
 import time
 from pathlib import Path
 
@@ -47,6 +48,7 @@ def live(monkeypatch):
     monkeypatch.setattr(settings, "live_refresh", True)
     monkeypatch.setattr(settings, "persist_marks", True)
     monkeypatch.setattr(window_module, "RELIST_MS", TICK_MS)
+    monkeypatch.setattr(window_module, "FOLDER_CHECK_MS", TICK_MS)
 
 
 @pytest.fixture
@@ -158,6 +160,17 @@ def test_a_folder_that_went_away_keeps_its_photos_and_marks(win, photos, tmp_pat
     (tmp_path / "away").rename(photos)
     assert len(st.images) == 6 and len(st.marks) == 1
     assert session.restore(AppState.from_directory(photos))[0] == 1
+
+
+def test_a_folder_back_after_a_while_is_watched_again(win, photos, tmp_path):
+    card = tmp_path / "card"
+    shutil.copytree(photos, card)
+    shutil.rmtree(photos)                # card pulled
+    idle(0.3)
+    shutil.copytree(card, photos)        # and put back
+    new = shot(photos, "IMG_new.jpg", 30)
+    assert wait_for(lambda: new in win.state.images)
+    assert win.state.images == reopened(photos)
 
 
 @pytest.fixture
