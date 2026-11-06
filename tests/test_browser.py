@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, theme
 from photocull.browser import Entry, FileBrowserWidget, ThreePaneBrowser
+from photocull.loader import THUMB_SIZE
 
 from conftest import save_photo, scene
 
@@ -1395,6 +1396,7 @@ def loader(qapp):
     made = ImageLoader()
     yield made
     made._thumb_pool.waitForDone(10000)   # a loader freed under a worker crashes
+    made._full_pool.waitForDone(10000)
 
 
 @pytest.fixture
@@ -1457,11 +1459,68 @@ def test_overlay_preview_loads_the_thumbnail_and_fits_it_to_the_pane(browser, ph
     wait_until(lambda: preview._pixmap is not None)
     settle()
     fit = preview._image_rect()
-    assert preview.rect().contains(fit) and fit.width() > preview._pixmap.width()
+    assert preview.rect().contains(fit) and fit.height() > THUMB_SIZE[1]
     assert abs(fit.width() / fit.height() - 0.5) < 0.02
     send(browser, Qt.Key.Key_K, "k")
     send(browser, Qt.Key.Key_J, "j")
     assert preview._pixmap is not None   # a cache hit lands at once
+
+
+@pytest.fixture
+def big(tree):
+    """gamma/big.png at 1600 x 1200, beside IMG_0.jpg and IMG_1.jpg"""
+    for i in range(2):
+        save_photo(scene(i), tree / "gamma" / f"IMG_{i}.jpg")
+    return save_photo(scene(2, (1600, 1200)), tree / "gamma" / "big.png")
+
+
+def preview_size(browser):
+    pixmap = browser._preview._pixmap
+    return None if pixmap is None else (pixmap.width(), pixmap.height())
+
+
+@overlay_only
+def test_overlay_preview_swaps_in_the_full_image_once_the_cursor_rests(browser, big, loader):
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    wait_until(lambda: preview_size(browser) == (1600, 1200))
+    loader.thumbnail_ready.emit(big, QPixmap(20, 20))   # a late thumbnail
+    assert preview_size(browser) == (1600, 1200)
+    send(browser, Qt.Key.Key_J, "j")
+    send(browser, Qt.Key.Key_K, "k")
+    assert preview_size(browser) == (1600, 1200)   # a cache hit lands at once
+
+
+@overlay_only
+def test_overlay_preview_asks_for_the_full_image_only_where_the_cursor_rests(
+        browser, big, loader, monkeypatch):
+    asked = []
+    real = loader.request_full
+    monkeypatch.setattr(loader, "request_full", lambda path: asked.append(path) or real(path))
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    send(browser, Qt.Key.Key_J, "j")
+    send(browser, Qt.Key.Key_J, "j")
+    rest = hovered(browser)
+    wait_until(lambda: loader.get_full(rest) is not None)
+    assert asked == [rest]
+    loader.full_ready.emit(big, QPixmap(30, 30))   # one for an image it left
+    assert preview_size(browser) == (640, 480)
+
+
+@overlay_only
+def test_overlay_preview_keeps_the_old_pixels_while_a_rewrite_loads(browser, big, loader):
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    wait_until(lambda: preview_size(browser) == (1600, 1200))
+    save_photo(scene(3, (800, 600)), big)
+    os.utime(big, (5000, 5000))
+    browser.set_directory(big.parent)   # what a relist after the rewrite does
+    assert preview_size(browser) == (1600, 1200)
+    wait_until(lambda: preview_size(browser) == (800, 600))
 
 
 @overlay_only

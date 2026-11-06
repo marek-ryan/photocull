@@ -580,7 +580,7 @@ class _Elided(QLabel):
 
 
 class _Preview(QWidget):
-    """The hovered image: its thumbnail fit to the pane, the name and sizes under it."""
+    """The hovered image fit to the pane, the name and sizes under it."""
 
     _PAD = 12
     _GAP = 10   # between the image and the name
@@ -590,15 +590,27 @@ class _Preview(QWidget):
         self._name = ""
         self._info = ""
         self._pixmap: QPixmap | None = None
+        self._scaled: QPixmap | None = None   # the pixmap at the size drawn
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def show_image(self, name: str, info: str, pixmap: QPixmap | None) -> None:
-        self._name, self._info, self._pixmap = name, info, pixmap
+        self._name, self._info = name, info
+        self.set_pixmap(pixmap)
+
+    def set_pixmap(self, pixmap: QPixmap | None) -> None:
+        if pixmap is not self._pixmap:
+            self._pixmap, self._scaled = pixmap, None
         self.update()
 
-    def set_pixmap(self, pixmap: QPixmap) -> None:
-        self._pixmap = pixmap
-        self.update()
+    def _fitted(self, size: QSize) -> QPixmap:
+        """Scaled once per size with Qt's smooth filter: drawing a full decode
+        scaled down on each paint is slow and aliases."""
+        dpr = self.devicePixelRatioF()
+        if self._scaled is None or self._scaled.size() != size * dpr:
+            self._scaled = self._pixmap.scaled(size * dpr, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                               Qt.TransformationMode.SmoothTransformation)
+            self._scaled.setDevicePixelRatio(dpr)
+        return self._scaled
 
     def _text_h(self) -> int:
         return _metrics(14).height() + 4 + _metrics(12).height()
@@ -619,8 +631,7 @@ class _Preview(QWidget):
         img = self._image_rect()
         y = self._PAD
         if not img.isEmpty():
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.drawPixmap(img, self._pixmap)
+            p.drawPixmap(img.topLeft(), self._fitted(img.size()))
             y = img.bottom() + 1 + self._GAP
         width = self.width() - 2 * self._PAD
         center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
@@ -1656,16 +1667,24 @@ class ThreePaneBrowser(_BrowserBase):
 
     _loader = None
     _preview_path: Path | None = None
+    _preview_full = False   # the preview shows the full decode, which a thumbnail must not replace
 
     def set_loader(self, loader) -> None:
-        """Thumbnails for the image preview come from the window's loader."""
+        """The image preview comes from the window's loader: its thumbnail
+        first, then the full decode, sharp at any pane size."""
         self._loader = loader
         loader.thumbnail_ready.connect(self._on_thumb)
+        loader.full_ready.connect(self._on_full)
         # Held j/k would queue a decode per image passed; ask once the cursor rests
-        self._thumb_timer = QTimer(self)
-        self._thumb_timer.setSingleShot(True)
-        self._thumb_timer.setInterval(80)
-        self._thumb_timer.timeout.connect(self._request_thumb)
+        self._thumb_timer = self._rest_timer(80, self._request_thumb)
+        self._full_timer = self._rest_timer(250, self._request_full)
+
+    def _rest_timer(self, msecs: int, slot) -> QTimer:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(msecs)
+        timer.timeout.connect(slot)
+        return timer
 
     def _build_body(self) -> QWidget:
         cols = QWidget()
@@ -1788,6 +1807,7 @@ class ThreePaneBrowser(_BrowserBase):
         return max(1, view // _FolderList.ROW_H)
 
     def _preview_image(self, path: Path) -> None:
+        again = path == self._preview_path
         self._preview_path = path
         self._right.set_rows([])
         try:
@@ -1796,16 +1816,35 @@ class ThreePaneBrowser(_BrowserBase):
                 _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns))))
         except OSError:
             info = ""
-        pixmap = self._loader.get_thumbnail(path) if self._loader else None
+        full = thumb = None
+        if self._loader:
+            full = self._loader.get_full(path)
+            thumb = self._loader.get_thumbnail(path) if full is None else None
+        pixmap = full if full is not None else thumb
+        if pixmap is None and again:
+            pixmap = self._preview._pixmap   # rewritten: the old pixels hold until the new load
+        self._preview_full = full is not None
         self._preview.show_image(path.name, info, pixmap)
         self._side.setCurrentWidget(self._preview)
-        if pixmap is None and self._loader:
-            self._thumb_timer.start()
+        if self._loader and full is None:
+            if thumb is None:
+                self._thumb_timer.start()
+            self._full_timer.start()
 
     def _request_thumb(self) -> None:
         if self._preview_path is not None:
             self._loader.request_thumbnail(self._preview_path)
 
+    def _request_full(self) -> None:
+        if self._preview_path is not None:
+            self._loader.request_full(self._preview_path)
+
     def _on_thumb(self, path: Path, pixmap: QPixmap) -> None:
-        if path == self._preview_path:   # a failed load sends nothing: the name stays alone
+        # A failed load sends nothing: the name stays alone
+        if path == self._preview_path and not self._preview_full:
+            self._preview.set_pixmap(pixmap)
+
+    def _on_full(self, path: Path, pixmap: QPixmap) -> None:
+        if path == self._preview_path:
+            self._preview_full = True
             self._preview.set_pixmap(pixmap)
