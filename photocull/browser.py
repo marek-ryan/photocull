@@ -205,6 +205,11 @@ def _image_count(path: Path) -> int:
         return 0
 
 
+def _counted(dirs: list[Path], count: bool) -> list[Entry]:
+    """Folder entries, with their image counts only when asked: each costs a scan."""
+    return [Entry(d, _image_count(d) if count else 0) for d in dirs]
+
+
 def _size_text(size: int) -> str:
     kb = size / 1024
     return f"{kb / 1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"
@@ -1650,7 +1655,8 @@ class ThreePaneBrowser(_BrowserBase):
             dirs = _subdirs(parent)
         except OSError:
             dirs = []
-        # The parent listing skips image counts, so its rows stay dim.
+        # The parent listing skips image counts, so its rows stay dim; a size sort needs them
+        dirs = [e.path for e in _sort_entries(_counted(dirs, settings.browser_sort == "size"))]
         rows = [_Row(d.name + "/", kind="here" if d == self._current else "dir") for d in dirs]
         self._left.set_rows(rows)
         if self._current in dirs:
@@ -1673,8 +1679,10 @@ class ThreePaneBrowser(_BrowserBase):
             dirs, images = [], []
         total = len(dirs) + len(images)
         keep = total if total <= min(self._PEEK, room) else min(self._PEEK, room - 1)
-        rows = [_Row(d.name + "/", _image_count(d)) for d in dirs[:keep]]
-        rows += [_Row(f.name, kind="file") for f in images[:keep - len(rows)]]
+        sized = settings.browser_sort == "size"
+        entries = _sort_entries(_counted(dirs, sized) + [Entry(f, 0, False) for f in images])
+        rows = [self._row(e if sized or not e.is_dir else Entry(e.path, _image_count(e.path)))
+                for e in entries[:keep]]
         if total > keep:
             rows.append(_Row(f"  +{total - keep} more", kind="summary"))
         self._right.set_rows(rows, note=self._EMPTY)

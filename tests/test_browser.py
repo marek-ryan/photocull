@@ -251,6 +251,36 @@ def test_o_chords_sort_the_images_under_the_folders(browser, aged, chord, folder
     assert listed(browser) == folders.split() + images.split()
 
 
+@overlay_only
+@pytest.mark.parametrize("chord, folders, images", [
+    ("om", "beta gamma alpha x.b y.a", "a.jpg c.heic b.png"),
+    ("oN", "y.a x.b gamma beta alpha", "c.heic b.png a.jpg"),
+    ("os", "alpha gamma beta x.b y.a", "b.png a.jpg c.heic"),
+])
+def test_overlay_side_panes_follow_the_sort(browser, aged, chord, folders, images):
+    for name, stamp, size in (("a.jpg", 3000, 20), ("b.png", 1000, 30), ("c.heic", 2000, 10)):
+        (aged / name).write_bytes(b"x" * size)
+        os.utime(aged / name, (stamp, stamp))
+    browser.set_directory(aged / "alpha")
+    type_keys(browser, chord)
+    assert [r.text.removesuffix("/") for r in browser._left._rows] == folders.split()
+    assert here_on_screen(browser)
+    os.utime(aged, (4000, 4000))   # the newest beside it, so om lists it first
+    browser.set_directory(aged.parent)
+    hover(browser, aged)
+    assert [r.text.removesuffix("/") for r in browser._right._rows] == (
+        folders.split() + images.split())
+
+
+@overlay_only
+def test_overlay_side_panes_resort_with_the_other_browser(browser, aged):
+    browser.set_directory(aged / "alpha")
+    settings.set_browser_sort("mtime", False)
+    browser.resort()
+    assert [r.text for r in browser._left._rows][0] == "beta/"
+    assert here_on_screen(browser)
+
+
 def test_or_reverses_whatever_sort_is_on(browser, aged):
     browser.set_directory(aged)
     type_keys(browser, "or")
