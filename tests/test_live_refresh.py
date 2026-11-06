@@ -505,3 +505,42 @@ def test_a_photo_in_a_brand_new_subfolder_shows_up(live, open_window, rounds, se
     assert wait_for(lambda: new in win.state.images)
     assert win.state.images == reopened(rounds, recursive=True)
     assert bands(win.state.images)[0] == deeper and strip(win) == win.state.images
+
+
+def test_same_named_photos_back_in_a_tree_get_their_own_marks(live, open_window, rounds,
+                                                              tmp_path):
+    st = AppState.from_directory(rounds, recursive=True)
+    one, two = rounds / "round-1" / "A-0.jpg", rounds / "round-2" / "A-0.jpg"
+    st.toggle_delete(one)
+    st.toggle_select(two, Mark.SELECT_B)
+    session.save(st)
+    for path in (one, two):
+        path.rename(tmp_path / path.parent.name)   # moved out while the app was closed
+    win = open_window(rounds, recursive=True)
+    assert {"round-1/A-0.jpg", "round-2/A-0.jpg"} <= set(win._session_carried)
+    for path in (one, two):
+        (tmp_path / path.parent.name).rename(path)
+    assert wait_for(lambda: len(win.state.images) == 4)
+    assert win.state.marks == {one: Mark.DELETE}
+    assert win.state.selections == {two: Mark.SELECT_B}
+
+
+def test_a_tree_put_back_folder_by_folder_gets_its_marks_back(live, open_window, rounds,
+                                                              tmp_path):
+    win = open_window(rounds, recursive=True)
+    st = win.state
+    one, two = rounds / "round-1" / "A-0.jpg", rounds / "round-2" / "A-0.jpg"
+    st.toggle_delete(one)
+    st.toggle_select(two, Mark.SELECT_A)
+    win._save_session()
+    card = tmp_path / "card"
+    rounds.rename(card)
+    rounds.mkdir()                       # the bare mount point left behind
+    idle(0.2)
+    shutil.copytree(card / "round-1", rounds / "round-1")
+    assert wait_for(lambda: len(st.images) == 2)   # round-2 not back yet
+    shutil.copytree(card / "round-2", rounds / "round-2")
+    assert wait_for(lambda: len(st.images) == 4)
+    assert st.marks == {one: Mark.DELETE} and st.selections == {two: Mark.SELECT_A}
+    again = AppState.from_directory(rounds, recursive=True)
+    assert session.restore(again)[:2] == (1, 1)
