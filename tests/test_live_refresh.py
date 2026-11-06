@@ -219,21 +219,20 @@ def test_a_drop_stays_a_drop_when_the_relist_gets_there_first(win, photos, tmp_p
 def test_changes_wait_until_nothing_holds_the_list(win, photos, busy, monkeypatch):
     st = win.state
     gone = st.images[-1]
-    if busy == "ops":
-        win._ops_busy = True
-    elif busy == "drag":
-        win._dragging = True
-    elif busy == "browser":
-        win._browser_active = True
-    elif busy == "picker":
-        monkeypatch.setattr(win._sel_picker, "isVisible", lambda: True)
-    else:
-        monkeypatch.setattr(QApplication, "activeModalWidget", staticmethod(lambda: win))
-    new = shot(photos, "IMG_new.jpg", 30)
-    gone.unlink()
-    assert not wait_for(lambda: new in st.images or gone not in st.images, 0.4)
-    win._ops_busy = win._dragging = win._browser_active = False
-    monkeypatch.undo()
+    with monkeypatch.context() as hold:
+        if busy == "ops":
+            hold.setattr(win, "_ops_busy", True)
+        elif busy == "drag":
+            hold.setattr(win, "_dragging", True)
+        elif busy == "browser":
+            hold.setattr(win, "_browser_active", True)
+        elif busy == "picker":
+            hold.setattr(win._sel_picker, "isVisible", lambda: True)
+        else:
+            hold.setattr(QApplication, "activeModalWidget", staticmethod(lambda: win))
+        new = shot(photos, "IMG_new.jpg", 30)
+        gone.unlink()
+        assert not wait_for(lambda: new in st.images or gone not in st.images, 0.4)
     assert wait_for(lambda: new in st.images and gone not in st.images)
 
 
