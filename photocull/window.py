@@ -1637,7 +1637,7 @@ class MainWindow(QMainWindow):
         elif op == "yank" and sel is not None:
             self._pending_op = None
             self._pending_sel = None
-            paths = sorted(self.state.get_selection(sel), key=lambda p: p.name)
+            paths = sorted(self.state.get_selection(sel), key=self.state.rel)
             self._flash(to_clipboard(paths), 3000)
 
     # ── focus mode ────────────────────────────────────────────────────────────
@@ -1823,25 +1823,43 @@ class MainWindow(QMainWindow):
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
+        selected = self.state.get_selection(mark)
         try:
-            same = dest.resolve() == self.state.directory.resolve()
+            target = dest.resolve()
+            there = {d for d in {p.parent for p in selected} if d.resolve() == target}
         except OSError:
-            same = False
-        if same:
+            there = set()
+        # A file already in dest stays put; it is neither moved nor a failure.
+        here = [p for p in selected if p.parent in there]
+        paths = sorted((p for p in selected if p.parent not in there),
+                       key=lambda p: (p.name, self.state.rel(p)))
+        if not paths:
             self._flash("Destination is the folder you are already in.", 3000)
             return
         self._op_dest = dest
-        paths = sorted(self.state.get_selection(mark), key=lambda p: p.name)
-        n = len(paths)
+        names, twins = set(), set()   # the worker refuses a second file of one name
+        for path in paths:
+            if path.name in names:
+                twins.add(path)
+            names.add(path.name)
+        n = len(paths) - len(twins)
         op_name = "Move" if op == "move" else "Copy"
         # shutil.move/copy2 clobber a same-named file without a word — say so first.
         clash = {p.name for p in paths if (dest / p.name).exists()}
-        detail = (f"{len(clash)} file{'s' if len(clash) != 1 else ''} already at that "
-                  "name will be overwritten.") if clash else ""
+        notes = []
+        if clash:
+            notes.append(f"{len(clash)} file{'s' if len(clash) != 1 else ''} already at "
+                         "that name will be overwritten.")
+        if twins:
+            notes.append(f"{len(twins)} with the same name as another in the selection "
+                         f"{'are' if len(twins) != 1 else 'is'} skipped.")
+        if here:
+            notes.append(f"{len(here)} already in that folder "
+                         f"stay{'s' if len(here) == 1 else ''} put.")
         if not self._ask(
             f"Confirm {op_name}",
             f"{op_name} {n} image{'s' if n != 1 else ''} to\n{dest}?",
-            detail,
+            " ".join(notes),
         ):
             return
         self._ops_busy = True
@@ -1849,7 +1867,7 @@ class MainWindow(QMainWindow):
         worker = FileOpWorker(paths, dest, op)
         worker.signals.done.connect(
             lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths,
-                                                         clash, st)
+                                                         clash, st, twins, len(here))
         )
         QThreadPool.globalInstance().start(worker)
 
@@ -1980,7 +1998,7 @@ class MainWindow(QMainWindow):
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,
-                         st=None) -> None:
+                         st=None, twins: set | None = None, stayed: int = 0) -> None:
         self._ops_busy = False
         if st is not None and not self._is_open(st.directory, st.recursive):
             # The user switched directories mid-op; touching the new state here
@@ -2012,8 +2030,13 @@ class MainWindow(QMainWindow):
         self._refresh_file_selection()
         verb = "Moved" if op == "move" else "Copied"
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
-        if failed:
-            msg += f" {len(failed)} failed."
+        refused = [p for p in failed if p in (twins or ())]
+        if len(failed) > len(refused):
+            msg += f" {len(failed) - len(refused)} failed."
+        if refused:
+            msg += f" {len(refused)} skipped, same name as another."
+        if stayed:
+            msg += f" {stayed} already there."
         if moved:
             msg += "  Ctrl+U undoes it."
         self._flash(msg, 5000)
@@ -2350,8 +2373,9 @@ class MainWindow(QMainWindow):
         gone = {(it.src if forward else it.dst) for it in ok}
         if rec.kind == "move" or (rec.kind == "copy" and not forward):
             self.state.remove_images(gone)
-        here = [p for p in landed if p.parent == self.state.directory
-                and p not in self.state.images]
+        root = self.state.directory
+        here = [p for p in landed if p not in self.state.images
+                and (p.is_relative_to(root) if self.state.recursive else p.parent == root)]
         if here:
             self.state.images.extend(here)
             if self.state.full_images is not None:

@@ -272,3 +272,79 @@ def test_panels_grid_and_strip_label_photos_below_the_root(win, monkeypatch):
     win._enter_grid(0)
     shown = drawn(win._grid_panels[0], monkeypatch)
     assert {"top.png", "round-2/C-3-night.png", "round-1/A-1-morning.png"} <= set(shown)
+
+
+def settle(win) -> None:
+    """Lets a file op or a history replay finish and its done signal land."""
+    import time
+    from PyQt6.QtWidgets import QApplication
+    deadline = time.monotonic() + 10
+    while win._ops_busy and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert not win._ops_busy
+
+
+def test_the_worker_refuses_a_second_file_of_the_same_name(tree, tmp_path):
+    from photocull.browser import FileOpWorker
+    one, two = tree / "round-1" / "A-1-morning.png", tree / "round-2" / "A-1-morning.png"
+    first = one.read_bytes()
+    dest = tmp_path / "picked"
+    dest.mkdir()
+    got = []
+    worker = FileOpWorker([one, two], dest, "copy")
+    worker.signals.done.connect(lambda n, failed: got.append((n, failed)))
+    worker.run()
+    assert got == [(1, [two])]
+    assert (dest / "A-1-morning.png").read_bytes() == first
+
+
+def test_a_move_of_two_same_named_files_moves_the_first_and_keeps_the_second(
+        win, tree, tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(win, "_ask", lambda *args: asked.append(args) or True)
+    one, two = tree / "round-1" / "A-1-morning.png", tree / "round-2" / "A-1-morning.png"
+    for path in (two, one):
+        win.state.toggle_select(path, Mark.SELECT_A)
+    dest = tmp_path / "keep"
+    dest.mkdir()
+    win._execute_file_op(dest, "move", Mark.SELECT_A)
+    settle(win)
+    assert "1 image" in asked[0][1] and "same name" in asked[0][2]
+    assert (dest / "A-1-morning.png").exists() and not one.exists() and two.exists()
+    assert one not in win.state.images and two in win.state.images
+    assert win.state.selections == {two: Mark.SELECT_A}
+    assert [it.src for it in win._history.peek_undo().items] == [one]
+    assert "1 skipped" in win._status.currentMessage()
+
+
+def test_a_move_into_the_folder_a_file_already_sits_in_leaves_it_be(win, tree):
+    stays, top = tree / "round-1" / "A-1-morning.png", tree / "top.png"
+    for path in (stays, top):
+        win.state.toggle_select(path, Mark.SELECT_A)
+    win._execute_file_op(tree / "round-1", "move", Mark.SELECT_A)
+    settle(win)
+    assert stays.exists() and stays in win.state.images
+    assert (tree / "round-1" / "top.png").exists() and top not in win.state.images
+    assert "failed" not in win._status.currentMessage()
+    assert [it.src for it in win._history.peek_undo().items] == [top]
+
+
+def test_a_selection_that_is_all_there_already_does_nothing(win, tree):
+    for name in NAMES:
+        win.state.toggle_select(tree / "round-2" / name, Mark.SELECT_B)
+    win._execute_file_op(tree / "round-2", "copy", Mark.SELECT_B)
+    assert not win._ops_busy and win._history.peek_undo() is None
+    assert "already in" in win._status.currentMessage()
+
+
+def test_undo_puts_a_moved_photo_back_into_the_tree(win, tree, tmp_path):
+    photo = tree / "round-1" / "B-2-noon.png"
+    win.state.toggle_select(photo, Mark.SELECT_A)
+    win._execute_file_op(tmp_path, "move", Mark.SELECT_A)
+    settle(win)
+    assert photo not in win.state.images
+    win._undo()
+    settle(win)
+    assert photo.exists() and photo in win.state.images
+    assert len(win.state.images) == 7
