@@ -661,6 +661,10 @@ class _BrowserBase(QWidget):
         self._update_header()
         self._render()
 
+    def owns_next_key(self) -> bool:
+        """A pending key, the filter or the name prompt waits for the next key."""
+        return self._pending_key is not None or self._filtering or self._naming
+
     # ── subclass hooks ────────────────────────────────────────────────────────
 
     def _build_body(self) -> QWidget:

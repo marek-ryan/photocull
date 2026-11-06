@@ -995,6 +995,72 @@ def test_a_z_chord_takes_the_next_key_from_the_sidebar(win, monkeypatch):
     assert win._sidebar._pending_key is None and not browser_module._MARKS
 
 
+@pytest.fixture
+def depth(monkeypatch):
+    """How deep the overlay's key handler ever nested, so a key bouncing
+    between the window and the browser shows up instead of recursing."""
+    seen = {"now": 0, "max": 0}
+    real = ThreePaneBrowser.keyPressEvent
+
+    def tracked(self, event):
+        seen["now"] += 1
+        seen["max"] = max(seen["max"], seen["now"])
+        try:
+            if seen["now"] < 3:   # cut a loop short, so it fails instead of crashing
+                real(self, event)
+        finally:
+            seen["now"] -= 1
+
+    monkeypatch.setattr(ThreePaneBrowser, "keyPressEvent", tracked)
+    return seen
+
+
+def chord_menu(win) -> list[str]:
+    return [label.text() for label in win._chord_menu.findChildren(QLabel)]
+
+
+def test_zh_in_the_overlay_toggles_hidden_files(win, folder, monkeypatch, depth):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    (folder / ".trips").mkdir()
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    send(browser, Qt.Key.Key_Z, "z")
+    assert win._chord_prefix == "z" and win._chord_menu.isVisible()
+    assert "hidden files" in chord_menu(win) and "marking" not in chord_menu(win)
+    send(browser, Qt.Key.Key_H, "h")
+    assert settings.show_hidden and win._chord_prefix is None and not win._chord_menu.isVisible()
+    assert ".trips" in listed(browser) and win._browser_active and browser._current == folder
+    type_keys(browser, "zh")
+    assert not settings.show_hidden and ".trips" not in listed(browser)
+    assert depth["max"] == 1
+
+
+@pytest.mark.parametrize("key, text", [
+    (Qt.Key.Key_J, "j"), (Qt.Key.Key_Z, "z"), (Qt.Key.Key_M, "m"), (Qt.Key.Key_D, "d"),
+    (Qt.Key.Key_Escape, ""), (Qt.Key.Key_H, "H")], ids=["j", "z", "m", "d", "esc", "H"])
+def test_z_then_another_key_in_the_overlay_does_nothing(win, folder, depth, key, text):
+    (folder / "a").mkdir()
+    (folder / "b").mkdir()
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    before = (settings.show_hidden, settings.dynamic_select, settings.persist_marks)
+    send(browser, Qt.Key.Key_Z, "z")
+    mods = SHIFT if text == "H" else NONE
+    send(browser, key, text, mods)
+    assert win._chord_prefix is None and not win._chord_menu.isVisible()
+    assert win._browser_active and browser._cursor == 0 and browser._pending_key is None
+    assert (settings.show_hidden, settings.dynamic_select, settings.persist_marks) == before
+    assert depth["max"] == 1
+
+
+def test_z_typed_into_the_overlay_filter_stays_in_the_filter(win, folder):
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    filter_by(browser, "a")
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Z, NONE, "z"))
+    assert browser._filter_text == "az" and win._chord_prefix is None
+
+
 def test_the_overlay_takes_keys_the_window_forwards(win, folder):
     (folder / "a").mkdir()
     (folder / "b").mkdir()
