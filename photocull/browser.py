@@ -171,6 +171,7 @@ class _FolderList(QAbstractScrollArea):
         self.viewport().setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.verticalScrollBar().setSingleStep(20)
+        self.verticalScrollBar().actionTriggered.connect(self._scrolled_by_hand)
         width, radius = bar
         self.setStyleSheet(f"""
             QAbstractScrollArea{{border:none;background:{theme.bg_browser};}}
@@ -210,6 +211,9 @@ class _FolderList(QAbstractScrollArea):
             bar.setValue(bottom + self._MARGIN - view)
         else:
             bar.setValue(top - self._MARGIN)
+
+    def _scrolled_by_hand(self, _action: int) -> None:
+        self._shown = -1   # a resize now keeps the user's scroll, as QScrollArea did
 
     def _content_height(self) -> int:
         if self._rows:

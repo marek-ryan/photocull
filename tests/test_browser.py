@@ -2,8 +2,8 @@ import json
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QColor, QKeyEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QColor, QKeyEvent, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, theme
@@ -37,6 +37,15 @@ def send(widget, key, text="", mods=NONE):
 def type_keys(widget, keys: str):
     for ch in keys:
         send(widget, Qt.Key(ord(ch.upper())), ch)
+
+
+def wheel(folders, notches):
+    """Scrolls a list down by hand, as a mouse wheel does."""
+    view = folders.viewport()
+    pos = QPointF(view.rect().center())
+    QApplication.sendEvent(view, QWheelEvent(
+        pos, view.mapToGlobal(pos), QPoint(), QPoint(0, -120 * notches),
+        Qt.MouseButton.NoButton, NONE, Qt.ScrollPhase.NoScrollPhase, False))
 
 
 def hovered(browser):
@@ -494,6 +503,48 @@ def test_h_back_into_a_long_folder_shows_the_folder_it_left(browser, tree):
     settle()
     send(browser, Qt.Key.Key_H, "h")
     assert hovered(browser) == tree / "many" / "d39" and cursor_on_screen(browser)
+
+
+def test_a_list_scrolled_by_hand_stays_put_when_a_bar_opens_or_the_window_resizes(
+        browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many")
+    settle()
+    bar = pane(browser).verticalScrollBar()
+    wheel(pane(browser), 3)
+    scrolled = bar.value()
+    assert scrolled > 0 and not cursor_on_screen(browser)
+    for key, ch in ((Qt.Key.Key_M, "m"), (Qt.Key.Key_Escape, ""),
+                    (Qt.Key.Key_Apostrophe, "'"), (Qt.Key.Key_Escape, ""),
+                    (Qt.Key.Key_G, "g"), (Qt.Key.Key_Escape, ""),
+                    (Qt.Key.Key_N, "n"), (Qt.Key.Key_Escape, ""),
+                    (Qt.Key.Key_Slash, "/")):
+        send(browser, key, ch)
+        settle()
+        assert bar.value() == scrolled
+    host = browser.parent()
+    host.resize(host.width(), 300)
+    settle()
+    assert bar.value() == scrolled
+    send(browser, Qt.Key.Key_Escape)
+    send(browser, Qt.Key.Key_J, "j")
+    assert cursor_on_screen(browser)
+
+
+@overlay_only
+def test_overlay_parent_pane_scrolled_by_hand_stays_put_when_a_bar_opens(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many" / "d00")
+    settle()
+    bar = browser._left.verticalScrollBar()
+    wheel(browser._left, 3)
+    scrolled = bar.value()
+    assert scrolled > 0 and not here_on_screen(browser)
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    settle()
+    assert bar.value() == scrolled
 
 
 @overlay_only
