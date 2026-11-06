@@ -1,5 +1,5 @@
 import pytest
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
@@ -124,3 +124,56 @@ def test_the_help_sheet_fits_the_window_width(win, size):
     sheet.show_centered()
     QApplication.processEvents()
     assert sheet._body.minimumSizeHint().width() <= sheet._scroll.viewport().width()
+
+
+@pytest.mark.parametrize("size", [(1366, 768), (1920, 1080)])
+def test_the_help_sheet_shows_every_binding_without_scrolling(win, size):
+    win.resize(*size)
+    win.show()
+    QApplication.processEvents()
+    sheet = win._help_overlay
+    sheet.show_centered()
+    QApplication.processEvents()
+    assert sheet._body.sizeHint().height() <= sheet._scroll.viewport().height()
+    assert sheet._scroll.verticalScrollBar().maximum() == 0
+
+
+def _one_selection(win):
+    win.state.clear_selection(Mark.SELECT_B)
+    win.state.clear_selection(Mark.SELECT_C)
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Escape, Qt.Key.Key_Q])
+def test_closing_the_pick_overlay_drops_the_pending_move(win, key):
+    _one_selection(win)
+    press(win, Qt.Key.Key_M, text="m")
+    assert win._browser_active and win._pending_op == "move"
+    press(win, key)
+    assert not win._browser_active
+    assert win._pending_op is None and win._pending_sel is None
+    win._update_status()
+    assert "picking" not in win._status.currentMessage()
+
+
+def test_a_destination_picked_in_the_overlay_ends_the_pick(win, tmp_path):
+    _one_selection(win)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    press(win, Qt.Key.Key_C, text="c")
+    win._embedded_browser.destination_picked.emit(dest)
+    assert win._pending_op is None and win._pending_sel is None
+    deadline = 200
+    while win._ops_busy and deadline:
+        QApplication.processEvents()
+        QThread.msleep(10)
+        deadline -= 1
+    assert not win._ops_busy
+    win._flash_until = None
+    win._update_status()
+    assert "picking" not in win._status.currentMessage()
+
+
+def test_each_binding_is_listed_once():
+    from photocull.window import HelpOverlay
+    rows = [row for _, items in HelpOverlay._SECTIONS for row in items]
+    assert len({desc for _, desc in rows}) == len(rows)

@@ -10,6 +10,25 @@ def _base(var: str, fallback: str) -> Path:
     return Path(value) if os.path.isabs(value) else Path.home() / fallback
 
 
+def tilde(path: Path) -> str:
+    """`path` with the home folder written as ~."""
+    home = Path.home()
+    if path == home:
+        return "~"
+    try:
+        return "~/" + path.relative_to(home).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def per_folder(paths) -> dict[Path, list[Path]]:
+    """`paths` by the folder each sits in, in their order."""
+    groups: dict[Path, list[Path]] = {}
+    for path in paths:
+        groups.setdefault(path.parent, []).append(path)
+    return groups
+
+
 CACHE = _base("XDG_CACHE_HOME", ".cache") / "photocull"
 DATA = _base("XDG_DATA_HOME", ".local/share") / "photocull"
 

@@ -22,6 +22,11 @@ def is_hidden(path: Path) -> bool:
     return path.name.startswith(".")
 
 
+def visible(path: Path) -> bool:
+    """Listed under the hidden files setting. Takes an os.DirEntry too."""
+    return show_hidden or not is_hidden(path)
+
+
 def load_persisted() -> None:
     global show_hidden, dynamic_select, date_source, persist_marks, group_mode
     global group_similar, last_dir, last_recursive, browser_sort, browser_sort_reverse

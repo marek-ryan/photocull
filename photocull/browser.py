@@ -14,12 +14,13 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QAbstractScrollArea, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractScrollArea, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout,
+    QWidget,
 )
 
 from .exif import _EXIF_EXTS
 from .finder import Finder, Search
-from .state import SUPPORTED_EXTS, trash
+from .state import has_images, is_image_name, trash
 from . import paths, settings, theme
 
 
@@ -89,16 +90,6 @@ def _save_marks() -> None:
 _load_marks()
 
 
-def _tilde(path: Path) -> str:
-    home = Path.home()
-    if path == home:
-        return "~"
-    try:
-        return "~/" + str(path.relative_to(home))
-    except ValueError:
-        return str(path)
-
-
 # ── File operation worker ─────────────────────────────────────────────────────
 
 class _FileOpSignals(QObject):
@@ -159,12 +150,8 @@ class Entry(NamedTuple):
     is_dir: bool = True
 
 
-def _visible(path: Path | os.DirEntry) -> bool:
-    return settings.show_hidden or not settings.is_hidden(path)
-
-
 def _is_image(entry: os.DirEntry) -> bool:
-    return os.path.splitext(entry.name)[1].lower() in SUPPORTED_EXTS and entry.is_file()
+    return is_image_name(entry.name) and entry.is_file()
 
 
 def _by_name(path: Path) -> tuple[str, str]:
@@ -180,7 +167,7 @@ def _listing(path: Path) -> tuple[list[Path], list[Path]]:
     dirs, images = [], []
     with os.scandir(path) as it:
         for e in it:
-            if not _visible(e):
+            if not settings.visible(e):
                 continue
             try:
                 if e.is_dir():
@@ -200,7 +187,7 @@ def _subdirs(path: Path) -> list[Path]:
 def _image_count(path: Path) -> int:
     try:
         with os.scandir(path) as it:
-            return sum(1 for e in it if _visible(e) and _is_image(e))
+            return sum(1 for e in it if settings.visible(e) and _is_image(e))
     except OSError:
         return 0
 
@@ -226,9 +213,10 @@ def _pixel_size(path: Path, mtime_ns: int) -> str:
         return ""
 
 
-def sibling(path: Path, step: int) -> Path | None:
+def sibling(path: Path, step: int, recursive: bool = False) -> Path | None:
     """The nearest folder with images beside path, by name: after it for
-    step 1, before it for -1. Hidden ones only when hidden files are shown."""
+    step 1, before it for -1. With `recursive` the images may sit in any
+    folder below it. Hidden ones only when hidden files are shown."""
     if path.parent == path:
         return None
     try:
@@ -240,7 +228,8 @@ def sibling(path: Path, step: int) -> Path | None:
         ahead = [d for d in dirs if _by_name(d) > here]
     else:
         ahead = [d for d in reversed(dirs) if _by_name(d) < here]
-    return next((d for d in ahead if _image_count(d)), None)
+    holds = (lambda d: has_images(d, True)) if recursive else _image_count
+    return next((d for d in ahead if holds(d)), None)
 
 
 # ── Sorting (ranger's o chord) ────────────────────────────────────────────────
@@ -723,6 +712,30 @@ class _MarksPopup(QWidget):
 
 # ── Browser base ──────────────────────────────────────────────────────────────
 
+class _PathLabel(QLabel):
+    """The folder in the header. It elides from the left, so the end of the
+    path stays in view, and never asks the bar for the width it would take."""
+
+    def __init__(self):
+        super().__init__()
+        self._path = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_path(self, path: Path) -> None:
+        self._path = paths.tilde(path)
+        self.setToolTip(self._path)
+        self._fit()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.ensurePolished()
+        self.setText(self.fontMetrics().elidedText(
+            self._path, Qt.TextElideMode.ElideLeft, max(self.width(), 0)))
+
+
 _FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}   # with Ctrl
 
 class _BrowserBase(QWidget):
@@ -924,9 +937,8 @@ class _BrowserBase(QWidget):
         hdr, hl = self._bar(36, self._HDR)
         hl.setSpacing(self._HDR_GAP)
         self._mode_lbl = QLabel()
-        self._path_lbl = QLabel()
+        self._path_lbl = _PathLabel()
         self._path_lbl.setStyleSheet(f"color:{self._DIM};font:13px 'JetBrains Mono';")
-        self._path_lbl.setMinimumWidth(0)
         self._sort_lbl = QLabel()
         hl.addWidget(self._mode_lbl)
         hl.addWidget(self._path_lbl, 1)
@@ -1018,7 +1030,7 @@ class _BrowserBase(QWidget):
         self._mode_lbl.setStyleSheet(
             f"color:{accent};font:900 11px 'JetBrains Mono';letter-spacing:2px;"
         )
-        self._path_lbl.setText(str(self._current))
+        self._path_lbl.set_path(self._current)
         sort = _SORT_NAMES.get((settings.browser_sort, settings.browser_sort_reverse), "")
         self._sort_lbl.setText(sort)
         self._sort_lbl.setStyleSheet(f"color:{theme.accent_hex};font:11px 'JetBrains Mono';")
@@ -1053,7 +1065,7 @@ class _BrowserBase(QWidget):
         self._marks_panel.hide()
         self._ftxt.setText("")
         self._cursor = 0
-        self._path_lbl.setText(str(path))
+        self._path_lbl.set_path(path)
         self._scan()
         if came_from != path and came_from.parent == path:
             self._hover(came_from)
@@ -1325,7 +1337,7 @@ class _BrowserBase(QWidget):
         popup = self._marks_panel
         if popup.parentWidget() is not win:
             popup.setParent(win)
-        marks = [(ch, _tilde(path), path == self._current)
+        marks = [(ch, paths.tilde(path), path == self._current)
                  for ch, path in sorted(_MARKS.items())]
         empty = ("(no marks set — press a key to create one)" if pk == 'm'
                  else "(no marks set)")

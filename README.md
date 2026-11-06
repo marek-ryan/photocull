@@ -10,14 +10,15 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ### 1. Open a folder
 
-- `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo and no argument reopens the last folder I had open. The folder browser opens instead when that folder has no photos or has gone, and in my home folder on a first run.
-- `photocull -r DIR` (`--recursive`) opens the folder with every folder below it, for trees like `screenshots/<project>/<date-topic>/`. In the browser Shift+Enter opens the current folder that way and `E` the hovered one. Rounds reuse file names, so panels, the strip and the grid label those photos `round-2/A-1-morning.png` and the status bar shows the subfolder. Hidden folders are walked only while hidden files are shown, symlinked folders are not followed, and a no-arg launch reopens it with its subfolders.
+- `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo and no argument reopens the last folder I had open. The folder browser opens instead when that folder has no photos or has gone, and in my home folder on a first run. A named folder with no photos of its own opens in the browser too, where Shift+Enter opens it with its subfolders.
+- `photocull -r DIR` (`--recursive`) opens the folder with every folder below it, for trees like `screenshots/<project>/<date-topic>/`. In the browser Shift+Enter opens the current folder that way and `E` the hovered one. Rounds reuse file names, so panels and the strip label those photos `round-2/A-1-morning.png` and the status bar shows the subfolder. In the grid's folder bands the band names the folder and each cell just the file. Hidden folders are walked only while hidden files are shown, symlinked folders are not followed, and a no-arg launch reopens it with its subfolders.
+- The status bar and the browser header show home as `~` and cut a long path from the left, so its end stays in view. In the status bar the count, sort and notices after it stay in view too.
 - `o` opens the three-pane folder browser and `b` the sidebar one. Both list a folder's photos under its subfolders, ranger style, and Enter, `l` or `e` on a photo opens its folder at that photo. The three-pane one previews the photo under the cursor in its right pane, or lists what the hovered folder holds. `zh` or Ctrl+H shows hidden files.
 - Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
 - `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
-- `gj` / `gk` open the next or previous folder beside this one, by name, skipping folders with no photos. A set of rounds side by side can be walked without the browser.
+- `gj` / `gk` open the next or previous folder beside this one, by name, skipping folders with no photos. A set of rounds side by side can be walked without the browser. From a subfolder open they open the next folder as a tree too, counting photos anywhere below it, so one project's rounds lead to the next project's.
 - Launching it again hands the path to the window already open instead of starting a second one. Without a path it just brings that window forward.
-- The open folder stays live. Photos written into it slot in at their sort place and photos deleted or moved away drop out with their marks. Every panel, the grid cursor and the strip stay on the photo they show, so a folder a screenshot tool or a tethered camera keeps writing to can be culled as it fills.
+- The open folder stays live. Photos written into it slot in at their sort place and photos deleted or moved away drop out with their marks. Every panel, the grid cursor and the strip stay on the photo they show, so a folder a screenshot tool or a tethered camera keeps writing to can be culled as it fills. A photo written over under its own name, in place or by a rename, reloads where it is shown and keeps its place and marks.
 - JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
 
 ### 2. Find the bursts and the copies
@@ -59,13 +60,13 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
 - Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
-`?` shows all 83 bindings and `/` searches them.
+`?` shows all 82 bindings and `/` searches them.
 
 ![Keyboard shortcut sheet](images/help.png)
 
 ## How it works
 
-- 7,860 lines of Python over 20 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- 9,344 lines of Python over 21 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
 - Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
 - Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. An edited file invalidates its own cache entries.
 - Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
@@ -75,7 +76,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Marks are saved to `~/.local/share/photocull/sessions.json` (or under `$XDG_DATA_HOME`) with each file's mtime and size, so a photo edited elsewhere drops its stale mark instead of carrying it. Writes are atomic with fsync, and two windows on the same folder merge their marks rather than the last one winning.
 - Rotation folds any existing EXIF orientation into the pixels and resets the tag, so every viewer shows the same thing.
 - A drag carries file URLs and plain paths but no image bytes, so a browser uploads the file itself rather than a nameless copy. Hyprland passes no copy or move result back to the app, and Thunar turns any drag that allows a move into one on the same disk, so only Shift+drag offers it. The app then watches the folder and drops each dragged file once it is gone, however long the move takes.
-- Live refresh is a `QFileSystemWatcher` on the open folder, and in a subfolder open on every folder the walk looks in, empty ones too, so a folder made for a new round is picked up as well. It lists the folder again once changes go quiet for 400 ms, or every 2 s while they keep coming. A new file waits until its size and mtime hold still between two looks and it decodes, so a half-written PNG never shows up broken. A confirm, a file operation, a drag or the folder browser holds the refresh until it closes, and by then the app's own trashes and moves are already out of the list, so nothing is removed twice. `live_refresh=false` under `[General]` in `~/.config/photocull/photocull.conf` turns it off.
+- Live refresh is a `QFileSystemWatcher` on the open folder, and in a subfolder open on every folder the walk looks in, empty ones too, so a folder made for a new round is picked up as well, and on every listed photo, since a write in place reaches only a watch on the file itself. It lists the folder again once changes go quiet for 400 ms, or every 2 s while they keep coming. A new file waits until its size and mtime hold still between two looks and it decodes, so a half-written PNG never shows up broken. A listed photo whose size or mtime moved waits the same way, then drops its cached thumbnail, full image, capture time and fingerprint, and every view showing it loads it again. A confirm, a file operation, a drag or the folder browser holds the refresh until it closes, and by then the app's own trashes and moves are already out of the list, so nothing is removed twice. `live_refresh=false` under `[General]` in `~/.config/photocull/photocull.conf` turns it off.
 - Trash, move, copy, undo and quit all go through a y/n prompt that defaults to no. A stray Enter or Esc does nothing.
 
 ## Run it
@@ -94,7 +95,7 @@ python scripts/build_demo.py demo     # downloads 30 Unsplash photos
 photocull "demo/Pictures/Trip 2025"
 ```
 
-Tests: `pip install -e '.[test]'`, then `pytest`. 90 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, panel keys, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
+Tests: `pip install -e '.[test]'`, then `pytest`. The tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, panel keys, the 3-up layout, both folder browsers, the fuzzy finder, subfolder opens, live refresh, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
 
 Optional:
 

@@ -11,7 +11,7 @@ def find(folder: Path, marked=None) -> list[list[str]]:
     for path in paths:
         if not path.is_symlink():
             cache_thumb(path)
-    return [[p.name for p in group] for group in dupes.find(paths, folder, marked)]
+    return [[p.name for p in group] for group in dupes.find(paths, marked)]
 
 
 def test_a_byte_identical_copy_is_found_and_the_plainer_name_kept(folder):

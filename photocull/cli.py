@@ -9,7 +9,7 @@ from photocull import settings as _settings
 from photocull import theme as _theme
 from photocull.ipc import IPCServer, try_send
 from photocull.loader import ImageLoader
-from photocull.state import AppState, SUPPORTED_EXTS
+from photocull.state import AppState, is_image_name
 from photocull.window import MainWindow
 
 
@@ -24,7 +24,7 @@ def _resolve(args: list[str]) -> tuple[Path, Path | None]:
         return paths[0].parent, paths[0]
 
     # Multiple paths — use parent of the first file as the directory
-    files = [p for p in paths if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS]
+    files = [p for p in paths if p.is_file() and is_image_name(p.name)]
     if files:
         return files[0].parent, files[0]
 
@@ -83,11 +83,9 @@ def main():
     _settings.load_persisted()
 
     if directory is not None:
+        # A folder with no photos of its own opens in the browser, as a
+        # reopen does, so a subfolder or the whole tree can be opened there.
         state = AppState.from_directory(directory, recursive)
-        if not state.images:
-            print("No supported images found.")
-            sys.exit(1)
-
         initial_idx = 0
         if focus_file and focus_file in state.images:
             initial_idx = state.images.index(focus_file)

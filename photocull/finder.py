@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
-from .state import SUPPORTED_EXTS
+from .state import is_image_name
 
 SKIP = ("node_modules", "__pycache__")
 KERNEL = ("proc", "sys", "dev", "run")   # skipped in a find from /
@@ -41,10 +41,6 @@ def _fd() -> str | None:
         return exe if int(out.split()[1].split(".")[0]) >= 9 else None
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
-
-
-def _is_image(name: str) -> bool:
-    return os.path.splitext(name)[1].lower() in SUPPORTED_EXTS
 
 
 def _chunks(items, cancel: threading.Event):
@@ -87,7 +83,7 @@ def walk_fd(root: Path, hidden: bool, cancel: threading.Event):
                 continue
             if line.endswith("/"):
                 yield line[len(prefix):-1], True
-            elif _is_image(line):
+            elif is_image_name(line):
                 yield line[len(prefix):], False
 
     try:
@@ -119,7 +115,7 @@ def walk_python(root: Path, hidden: bool, cancel: threading.Event):
                         if name not in SKIP:
                             yield rel + name, True
                             todo.append((e.path, rel + name + "/"))
-                    elif _is_image(name) and e.is_file(follow_symlinks=False):
+                    elif is_image_name(name) and e.is_file(follow_symlinks=False):
                         yield rel + name, False
                 except OSError:
                     pass

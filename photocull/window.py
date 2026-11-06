@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker, sibling
 from . import settings, theme
+from .paths import tilde
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
 from .grid_panel import GridPanel, next_section, section_of, section_title
@@ -325,7 +326,7 @@ class HelpOverlay(_BaseOverlay):
             ("j · h",        "prev image"),
             ("k · l",        "next image"),
             ("gg",           "first image"),
-            ("gj / gk",      "next / prev folder"),
+            ("gj / gk",      "next / prev folder or tree"),
             ("n / N",        "next / prev day or folder"),
             ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
@@ -390,31 +391,32 @@ class HelpOverlay(_BaseOverlay):
             ("o",            "overlay browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
-            ("H / L (in browser)", "back / forward in history"),
+            ("H / L (in browser)", "history back / fwd"),
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
-            ("e (in browser)", "open dir (drills in if empty)"),
+            ("e (in browser)", "open dir (or drill in)"),
             ("⇧ ↵ / E",      "the same, with all subfolders"),
-            ("↵ · l · e (image)", "open its folder at the image"),
+            ("↵ · l · e (image)", "open its folder at it"),
+            ("\'\'",           "jump to prev location"),
+            ("gh",           "go to home dir"),
+            ("Esc / q (in browser)", "close browser"),
+        ]),
+        ("BROWSE: MARK, FIND, SORT", [
             ("n (in browser)", "new directory"),
             ("m{c} / \'{c}",  "set / jump to mark"),
             ("um{c}",        "delete mark"),
-            ("\'\'",           "jump to prev location"),
-            ("gh",           "go to home dir"),
             ("f (in browser)", "filter entries by name"),
             ("/ (in browser)", "find folders, images below"),
-            ("Ctrl+j/k · Ctrl+n/p · ↑ ↓", "move in find results"),
-            ("on om os oe",  "sort: name, modified, size, ext"),
+            ("Ctrl+j/k · Ctrl+n/p", "find results, or ↑ ↓"),
+            ("on om os oe",  "sort: name, mtime, size, ext"),
             ("oN oM oS oE",  "same sort the other way round"),
             ("or",           "reverse the sort"),
             ("zh · Ctrl+H",  "toggle hidden files"),
-            ("Esc / q (in browser)", "close browser"),
         ]),
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
             ("z",            "menu of the z options"),
-            ("zh",           "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
             ("zg",           "grid bands: folder, date, off"),
@@ -428,6 +430,7 @@ class HelpOverlay(_BaseOverlay):
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
+        self._dense = False   # tighter rows, so a laptop screen holds the whole sheet
         self._build()
         self._populate("")
 
@@ -436,6 +439,7 @@ class HelpOverlay(_BaseOverlay):
         w = max(700, int(win.width()  * 0.92))
         h = max(500, int(win.height() * 0.92))
         self.resize(w, h)
+        self._dense = h < 900
         x = max(0, (win.width()  - w) // 2)
         y = max(0, (win.height() - h) // 2)
         self.move(x, y)
@@ -516,12 +520,10 @@ class HelpOverlay(_BaseOverlay):
         self._body = QWidget()
         self._body.setStyleSheet(f"background:{self._BG};")
         lanes = QHBoxLayout(self._body)
-        lanes.setContentsMargins(14, 14, 14, 14)
         lanes.setSpacing(10)
         self._lanes: list[QVBoxLayout] = []
         for _ in range(self._COLS):
             lane = QVBoxLayout()
-            lane.setSpacing(10)
             lanes.addLayout(lane, stretch=1)
             self._lanes.append(lane)
 
@@ -576,6 +578,11 @@ class HelpOverlay(_BaseOverlay):
                     w.setParent(None)  # type: ignore[call-overload]
                     w.deleteLater()
 
+        gap = 6 if self._dense else 10
+        self._body.layout().setContentsMargins(*(10 if self._dense else 14,) * 4)
+        for lane in self._lanes:
+            lane.setSpacing(gap)
+
         sections = self._filtered(query)
         shown = sum(len(items) for _, items in sections)
         total = sum(len(items) for _, items in self._SECTIONS)
@@ -615,13 +622,14 @@ class HelpOverlay(_BaseOverlay):
                 border-radius:4px;
             }}
         """)
+        dense = self._dense
         vbox = QVBoxLayout(outer)
-        vbox.setContentsMargins(10, 8, 10, 10)
-        vbox.setSpacing(3)
+        vbox.setContentsMargins(10, 5 if dense else 8, 10, 6 if dense else 10)
+        vbox.setSpacing(0 if dense else 3)
         sec_title = QLabel(title)
         sec_title.setStyleSheet(f"""
             color:{theme.accent_hex};font-family:monospace;font-size:12px;
-            font-weight:900;letter-spacing:1px;padding-bottom:5px;
+            font-weight:900;letter-spacing:1px;padding-bottom:{3 if dense else 5}px;
             border-bottom:1px solid {self._BORDER};background:transparent;
         """)
         vbox.addWidget(sec_title)
@@ -629,14 +637,14 @@ class HelpOverlay(_BaseOverlay):
             row = QWidget()
             row.setStyleSheet("background:transparent;")
             r_lay = QHBoxLayout(row)
-            r_lay.setContentsMargins(0, 2, 0, 2)
+            r_lay.setContentsMargins(0, 1 if dense else 2, 0, 1 if dense else 2)
             r_lay.setSpacing(8)
             key_lbl = QLabel(key_text)
             key_lbl.setStyleSheet(f"""
                 color:{self._KEY_FG};background:{self._KEY_BG};
                 border:1px solid {self._KEY_BORDER};border-radius:3px;
                 font-family:monospace;font-size:11px;font-weight:700;
-                padding:2px 6px;
+                padding:{1 if dense else 2}px 6px;
             """)
             desc_lbl = QLabel(desc_text)
             desc_lbl.setStyleSheet(f"""
@@ -1004,6 +1012,8 @@ class MainWindow(QMainWindow):
         self._gone_timer.timeout.connect(self._drop_gone)
         self._folder_watch = QFileSystemWatcher(self)
         self._folder_watch.directoryChanged.connect(self._on_folder_changed)
+        # A write in place reaches only a watch on the file itself.
+        self._folder_watch.fileChanged.connect(self._on_folder_changed)
         self._relist_timer = QTimer(self)
         self._relist_timer.setSingleShot(True)
         self._relist_timer.setInterval(RELIST_MS)
@@ -1015,7 +1025,9 @@ class MainWindow(QMainWindow):
         self._folder_ids: dict[str, tuple] = {}   # watched folder -> the directory it was then
         self._walked: list[str] = []   # the folders the last listing looked in
         self._listed_id: tuple | None = None   # the open folder's directory when last listed
-        self._arriving: dict[Path, tuple] = {}   # new file -> (stat last seen, since when)
+        self._arriving: dict[Path, tuple] = {}   # new or rewritten file -> (stat seen, since when)
+        self._sigs: dict[Path, tuple | None] = {}   # listed photo -> its stat when last loaded
+        self._unwatched: set[str] = set()   # photos the watch refused, tried again on a relist
         self._session_carried: dict = {}
         self._session_carried_for: tuple | None = None   # (directory, recursive)
         self._pending_yank: Path | None = None
@@ -1225,7 +1237,7 @@ class MainWindow(QMainWindow):
         self._embedded_browser.tree_selected.connect(
             lambda path: self._on_embedded_dir(path, True))
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
-        self._embedded_browser.dismissed.connect(self._close_browser)
+        self._embedded_browser.dismissed.connect(self._on_embedded_dismissed)
         self._sidebar.sort_changed.connect(self._embedded_browser.resort)
         self._embedded_browser.sort_changed.connect(self._sidebar.resort)
 
@@ -1432,6 +1444,7 @@ class MainWindow(QMainWindow):
         settings.set_last_dir(directory, recursive)
         self._leave_watch.clear()
         self._gone.clear()
+        self._sigs.clear()
 
         # Different directory — full reload
         self._exit_all_modes()
@@ -1469,13 +1482,15 @@ class MainWindow(QMainWindow):
         self.bring_forward()
 
     def _open_sibling(self, step: int) -> None:
-        """gj / gk: the next or previous folder beside this one that has images."""
-        target = sibling(self.state.directory, step)
+        """gj / gk: the next or previous folder beside this one that has images.
+        From a subfolder open it opens the next tree, its photos anywhere below."""
+        recursive = self.state.recursive
+        target = sibling(self.state.directory, step, recursive)
         if target is None:
             self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
             return
-        self.load_path(target)
-        if self.state.directory == target:
+        self.load_path(target, recursive)
+        if self._is_open(target, recursive):
             self._flash(f"{target.name}/", 1500)   # also clears a no-folder flash still up
 
     def _exit_all_modes(self) -> None:
@@ -1561,6 +1576,12 @@ class MainWindow(QMainWindow):
         self._apply_mode()  # cleans up comp_holder and restores panel stacks
         self.setFocus()
 
+    def _on_embedded_dismissed(self) -> None:
+        self._close_browser()
+        if self._pending_op:
+            self._cancel_pick_mode()
+            self._update_status()
+
     def _on_embedded_dir(self, path: Path, recursive: bool = False) -> None:
         self._close_browser()
         self.load_path(path, recursive)
@@ -1569,6 +1590,7 @@ class MainWindow(QMainWindow):
         op = self._pending_op
         sel = self._pending_sel
         self._close_browser()
+        self._cancel_pick_mode()
         if op and sel:
             self._execute_file_op(path, op, sel)
 
@@ -1766,7 +1788,7 @@ class MainWindow(QMainWindow):
         if path is None:
             return
         images = self.state.images
-        similar.load_dir(self.state.directory, images)
+        similar.load_dir(images)
         self._ensure_exif()
         days = ([exif.day_of(p) for p in images]
                 if settings.grouping(self.state.recursive) == "date" else None)
@@ -2115,7 +2137,24 @@ class MainWindow(QMainWindow):
         failed = set(self._folder_watch.addPaths(add)) if add else set()
         kept = {d: i for d, i in self._folder_ids.items() if d in have & want and d not in stale}
         self._folder_ids = kept | {d: ids[d] for d in add if d not in failed}
+        self._watch_files(listed)
         return len(failed) < len(add)
+
+    def _watch_files(self, listed: bool) -> None:
+        """Watch every listed photo, and note the stat of the ones new to the
+        list, so a rewrite under the same name is told from the file it was.
+        A file replaced by a rename loses its watch and gets a new one here."""
+        shown = self.state.full_images or self.state.images
+        self._sigs = {p: self._sigs[p] if p in self._sigs else _file_sig(p) for p in shown}
+        want = {str(p) for p in shown}
+        have = set(self._folder_watch.files())
+        if have - want:
+            self._folder_watch.removePaths(sorted(have - want))
+        if listed:
+            self._unwatched.clear()
+        add = sorted(want - have - self._unwatched)
+        if add:
+            self._unwatched.update(self._folder_watch.addPaths(add))
 
     def _check_folders(self) -> None:
         """The watch lets go of a folder that is deleted or unmounted, and
@@ -2166,18 +2205,22 @@ class MainWindow(QMainWindow):
             # A folder swapped in at the path may still be filling up: keep their records.
             self._files_left(gone, keep_saved=swapped)   # a focus left empty says so over this
         known = set(self.state.full_images or self.state.images)
-        ready = self._settled([p for p in listed if p not in known])
-        if ready:
-            self._files_arrived(ready)
+        rewritten = [p for p in listed if p in known and p in self._sigs
+                     and _file_sig(p) != self._sigs[p]]
+        ready = self._settled([p for p in listed if p not in known] + rewritten)
+        if any(p not in known for p in ready):
+            self._files_arrived([p for p in ready if p not in known])
+        if any(p in known for p in ready):
+            self._files_rewritten([p for p in ready if p in known])
         # A folder new to the watch may have had files land in it after the
         # walk; look again, as for the ones still being written.
         if self._watch_folder() or self._arriving:
             self._relist_timer.start()
 
     def _settled(self, paths: list) -> list:
-        """The new files done being written: the same size and mtime as on the
-        last look, and decoding. One that never decodes shows up in the end,
-        as a reopen would list it."""
+        """The new or rewritten files done being written: the same size and
+        mtime as on the last look, and decoding. One that never decodes shows
+        up in the end, as a reopen would list it."""
         now = time.monotonic()
         ready, arriving = [], {}
         for path in paths:
@@ -2236,6 +2279,33 @@ class MainWindow(QMainWindow):
                 restored = True
         return restored
 
+    def _files_rewritten(self, paths: list) -> None:
+        """Photos written over under their own name: every view drops what it
+        held of them and loads them again. Each keeps the old picture until
+        the new one lands, and the list keeps its order."""
+        for path in paths:
+            self._sigs[path] = _file_sig(path)
+            self.loader.invalidate(path)
+            exif.invalidate(path)
+            similar.invalidate(path)
+        self._ensure_exif()
+        for path in paths:
+            self.loader.request_thumbnail(path)   # the strip and the grids repaint on it
+        for slot in range(self.mode):
+            shown = self._current_path(slot)
+            if shown in paths:
+                if self._slot_mode[slot] == "image":
+                    self.loader.request_full(shown)
+                self._update_info_overlay(slot)
+        if any(p in self.state.marks or p in self.state.selections for p in paths):
+            self._session_sig = None   # the saved stat is the old file's
+            self._touch_session()
+
+    def _restamp(self, path: Path) -> None:
+        """The app rewrote `path` itself and reloads it already."""
+        if path in self._sigs:
+            self._sigs[path] = _file_sig(path)
+
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,
                          st=None, twins: set | None = None, stayed: int = 0) -> None:
@@ -2278,6 +2348,8 @@ class MainWindow(QMainWindow):
         self._list_landed([self._op_dest / p.name for p in moved])
         self._refresh_file_selection()
         if over:
+            listed = set(self.state.full_images or self.state.images)
+            self._files_rewritten([p for p in over if p in listed])
             self._repaint_mark_views()
             self.thumb_bar.refresh_marks()
         verb = "Moved" if op == "move" else "Copied"
@@ -2314,7 +2386,7 @@ class MainWindow(QMainWindow):
     def _ensure_exif(self) -> None:
         """Grouping reads capture times; make sure they are cached before paint."""
         if settings.grouping(self.state.recursive) == "date" and self.state.images:
-            exif.load_dir(self.state.directory, self.state.full_images or self.state.images)
+            exif.load_dir(self.state.full_images or self.state.images)
 
     def _restore_session(self) -> bool:
         if not settings.persist_marks:
@@ -2400,7 +2472,7 @@ class MainWindow(QMainWindow):
         self._flash("Scanning for duplicates…", 30000)
         QApplication.processEvents()
         marked = {p for p in images if self.state.is_delete(p)}
-        sets = dupes.find(images, self.state.directory, marked)
+        sets = dupes.find(images, marked)
         paired = {p for group in sets for p in group}
         unscanned = sum(1 for p in images
                         if p not in paired and similar.hash_of(p) is None)
@@ -2619,6 +2691,7 @@ class MainWindow(QMainWindow):
             (self._history.push_redo if forward else self._history.push_undo)(rec)
             self._flash(f"Rotate failed: {exc}", 4000)
             return
+        self._restamp(item.src)
         self.loader.request_thumbnail(item.src)
         self.loader.request_full(item.src)
         self._refresh_all()
@@ -2831,7 +2904,7 @@ class MainWindow(QMainWindow):
         pos = f"{active_idx + 1}/{n}" if active_idx is not None else f"—/{n}"
         d = self.state.delete_count()
         slot_mode = self._slot_mode[self.active_panel]
-        parts = [str(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
+        parts = [tilde(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
         if self.state.recursive:
             parts[0] += "  (+ subfolders)"
             if active_idx is not None and active_idx < n:
@@ -2867,7 +2940,23 @@ class MainWindow(QMainWindow):
         if d:
             parts.append(f"{d} marked x — Ctrl+D confirms")
         parts.append("? help")
-        self._status.showMessage("   |   ".join(parts))
+        self._status.showMessage(self._fit_status(parts))
+
+    def _fit_status(self, parts: list) -> str:
+        """The parts joined. Past the bar's width the folder gives way, elided
+        from the left, so what follows it stays in view."""
+        msg = "   |   ".join(parts)
+        fm = self._status.fontMetrics()
+        over = fm.horizontalAdvance(msg) - (self.width() - 24)   # size grip, margins
+        if over > 0:
+            room = max(fm.horizontalAdvance(parts[0]) - over, fm.horizontalAdvance("…"))
+            head = fm.elidedText(parts[0], Qt.TextElideMode.ElideLeft, room)
+            msg = "   |   ".join([head, *parts[1:]])
+        return msg
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_status()   # the folder gets more room, or less
 
     # ── navigation (image mode) ───────────────────────────────────────────────
 
@@ -3053,6 +3142,7 @@ class MainWindow(QMainWindow):
         except (RotateError, OSError) as exc:
             self._flash(f"Rotate failed: {exc}", 4000)
             return
+        self._restamp(path)
         self.loader.request_thumbnail(path)
         self.loader.request_full(path)
         for i in range(self.mode):
