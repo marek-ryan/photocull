@@ -194,12 +194,11 @@ def _size(entry: Entry) -> int:
         return 0
 
 
-# Each in its natural order (A-Z, newest first, largest first), ties by name
+# Each in its natural order: newest first, largest first, extension A-Z
 _SORT_KEYS = {
-    "name": lambda e: _by_name(e.path),
-    "mtime": lambda e: (-_mtime(e.path), e.path.name.lower()),
-    "size": lambda e: (-_size(e), e.path.name.lower()),
-    "ext": lambda e: (e.path.suffix.lower(), e.path.name.lower()),
+    "mtime": lambda e: -_mtime(e.path),
+    "size": lambda e: -_size(e),
+    "ext": lambda e: e.path.suffix.lower(),
 }
 _SORT_CHORDS = {"n": "name", "m": "mtime", "s": "size", "e": "ext"}
 _SORT_NAMES = {   # header text; the default, name A-Z, shows none
@@ -210,12 +209,19 @@ _SORT_NAMES = {   # header text; the default, name A-Z, shows none
 }
 
 
+def _sorted(group: list[Entry]) -> list[Entry]:
+    by, rev = settings.browser_sort, settings.browser_sort_reverse
+    out = sorted(group, key=lambda e: _by_name(e.path), reverse=rev and by == "name")
+    if by in _SORT_KEYS:
+        out.sort(key=_SORT_KEYS[by], reverse=rev)   # stable, so ties stay A-Z
+    return out
+
+
 def _sort_entries(entries: list[Entry]) -> list[Entry]:
     """Entries in the browser sort: the ../ row on top, then folders, then files."""
-    key, rev = _SORT_KEYS[settings.browser_sort], settings.browser_sort_reverse
     up = [e for e in entries if e.count == -1]
-    dirs = sorted((e for e in entries if e.is_dir and e.count != -1), key=key, reverse=rev)
-    files = sorted((e for e in entries if not e.is_dir), key=key, reverse=rev)
+    dirs = _sorted([e for e in entries if e.is_dir and e.count != -1])
+    files = _sorted([e for e in entries if not e.is_dir])
     return up + dirs + files
 
 

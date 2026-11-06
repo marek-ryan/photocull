@@ -201,9 +201,9 @@ def aged(tree):
     ("om", "beta gamma alpha x.b y.a"),
     ("oM", "y.a x.b alpha gamma beta"),
     ("os", "alpha gamma beta x.b y.a"),     # folders by image count
-    ("oS", "y.a x.b beta gamma alpha"),
+    ("oS", "beta x.b y.a gamma alpha"),     # ties stay A-Z either way
     ("oe", "alpha beta gamma y.a x.b"),
-    ("oE", "x.b y.a gamma beta alpha"),
+    ("oE", "x.b y.a alpha beta gamma"),
 ])
 def test_o_chords_sort_the_folders(browser, aged, chord, order):
     browser.set_directory(aged)
