@@ -202,6 +202,15 @@ def test_walks_list_folders_and_images_and_hidden_ones_only_when_shown(walk, fil
     assert found == (VISIBLE | HIDDEN if hidden else VISIBLE)
 
 
+def test_walks_from_a_symlinked_root_or_below_one(walk, files, tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(files, target_is_directory=True)
+    found = {item for batch in walk(link, False, threading.Event()) for item in batch}
+    assert found == VISIBLE
+    below = {item for batch in walk(link / "trips", False, threading.Event()) for item in batch}
+    assert below == {("tatry", True), ("tatry/IMG_1.JPG", False)}
+
+
 def test_walks_stop_when_canceled(walk, files):
     cancel = threading.Event()
     cancel.set()

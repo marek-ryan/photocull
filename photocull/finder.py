@@ -73,6 +73,7 @@ def fd_command(root: Path, hidden: bool) -> list[str]:
 
 
 def walk_fd(root: Path, hidden: bool, cancel: threading.Event):
+    root = root.resolve()   # fd -a prints real paths, so a symlinked root would match none
     prefix = str(root).rstrip("/") + "/"
     proc = subprocess.Popen(fd_command(root, hidden), stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, errors="surrogateescape")
