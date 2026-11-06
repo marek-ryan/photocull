@@ -314,9 +314,18 @@ def test_panels_grid_and_strip_label_photos_below_the_root(win, monkeypatch):
     label = drawn(cells[1], monkeypatch)[-1]
     assert label.endswith("C-3-night.png") and "/" in label
 
+    monkeypatch.setattr(settings, "group_mode", "date")
     win._enter_grid(0)
     shown = drawn(win._grid_panels[0], monkeypatch)
     assert {"top.png", "round-2/C-3-night.png", "round-1/A-1-morning.png"} <= set(shown)
+
+
+def test_folder_banded_grid_cells_leave_the_folder_to_the_band(grid, monkeypatch):
+    shown = drawn(grid._grid_panels[0], monkeypatch)
+    assert {"round-2/", "round-1/", "top.png", "C-3-night.png", "A-1-morning.png"} <= set(shown)
+    assert not any("/" in s and s.endswith(".png") for s in shown)
+    cell = grid.thumb_bar._cells[1]
+    assert "/" in drawn(cell, monkeypatch)[-1]   # the strip has no bands to say it
 
 
 def settle(win) -> None:
