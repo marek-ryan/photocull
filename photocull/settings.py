@@ -6,10 +6,13 @@ show_hidden: bool = False
 dynamic_select: bool = False  # marking an image also advances to the next one
 date_source: str = "capture"  # "capture" (EXIF) or "mtime" for date sorting
 persist_marks: bool = True    # remember marks/selections per directory
-group_by_date: bool = True    # date headers in the grid
+group_mode: str = "folder"    # grid bands: folder (by date in a flat open), date or off
 group_similar: bool = True    # highlight runs of near-identical shots
 last_dir: str = ""            # reopened when launched without a path
 last_recursive: bool = False  # ...with its subfolders
+
+
+_GROUP_MODES = ("folder", "date", "off")
 
 
 def is_hidden(path: Path) -> bool:
@@ -17,7 +20,7 @@ def is_hidden(path: Path) -> bool:
 
 
 def load_persisted() -> None:
-    global show_hidden, dynamic_select, date_source, persist_marks, group_by_date
+    global show_hidden, dynamic_select, date_source, persist_marks, group_mode
     global group_similar, last_dir, last_recursive
     try:
         s = QSettings("photocull", "photocull")
@@ -25,7 +28,10 @@ def load_persisted() -> None:
         dynamic_select = s.value("dynamic_select", False) in (True, "true")
         date_source = "mtime" if s.value("date_source", "capture") == "mtime" else "capture"
         persist_marks = s.value("persist_marks", True) not in (False, "false")
-        group_by_date = s.value("group_by_date", True) not in (False, "false")
+        mode = s.value("group_mode", "")
+        if mode not in _GROUP_MODES:   # saved before the mode: a switch for date bands
+            mode = "folder" if s.value("group_by_date", True) not in (False, "false") else "off"
+        group_mode = mode
         group_similar = s.value("group_similar", True) not in (False, "false")
         last_dir = str(s.value("last_dir", "") or "")
         last_recursive = s.value("last_recursive", False) in (True, "true")
@@ -89,18 +95,28 @@ def toggle_persist_marks() -> bool:
     return persist_marks
 
 
-def set_group_by_date(value: bool) -> None:
-    global group_by_date
-    group_by_date = value
+def grouping(recursive: bool) -> str:
+    """The grid bands in effect. A flat folder has no subfolders to band by."""
+    return "date" if group_mode == "folder" and not recursive else group_mode
+
+
+def set_group_mode(value: str) -> None:
+    global group_mode
+    group_mode = value if value in _GROUP_MODES else "folder"
     try:
-        QSettings("photocull", "photocull").setValue("group_by_date", value)
+        QSettings("photocull", "photocull").setValue("group_mode", group_mode)
     except Exception:
         pass
 
 
-def toggle_group_by_date() -> bool:
-    set_group_by_date(not group_by_date)
-    return group_by_date
+def cycle_grouping(recursive: bool) -> str:
+    """zg: folder, date, off with subfolders open; date and off in a flat one.
+    Turning a flat folder's bands back on lets the next tree band by folder."""
+    if recursive:
+        set_group_mode(_GROUP_MODES[(_GROUP_MODES.index(group_mode) + 1) % len(_GROUP_MODES)])
+    else:
+        set_group_mode("off" if grouping(False) == "date" else "folder")
+    return grouping(recursive)
 
 
 def set_group_similar(value: bool) -> None:

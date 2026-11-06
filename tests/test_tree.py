@@ -8,7 +8,7 @@ import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 
-from photocull import session, settings
+from photocull import grid_panel, session, settings
 from photocull.state import AppState, Mark
 
 from conftest import save_photo, scene
@@ -118,3 +118,105 @@ def test_both_browsers_open_a_folder_with_its_subfolders(open_window, tree, whic
     assert w.state.recursive and len(w.state.images) == 7
     getattr(w, which).directory_selected.emit(tree)
     assert not w.state.recursive and rels(w) == ["top.png"]
+
+
+def headers(win, slot: int = 0) -> list[str]:
+    gp = win._grid_panels[slot]
+    gp._build_layout()
+    return [grid_panel.section_title(win.state, payload)
+            for kind, payload in gp._rows if kind == "h"]
+
+
+def zg(win):
+    press(win, Qt.Key.Key_Z, text="z")
+    press(win, Qt.Key.Key_G, text="g")
+
+
+@pytest.fixture
+def grid(win, monkeypatch):
+    monkeypatch.setattr(settings, "group_mode", "folder")
+    monkeypatch.setattr(settings, "set_group_mode",
+                        lambda value: setattr(settings, "group_mode", value))
+    win.resize(1400, 900)
+    win._enter_grid(0)
+    return win
+
+
+def test_the_grid_bands_a_tree_by_folder(grid):
+    assert headers(grid) == ["photos/", "round-2/", "round-1/"]
+    assert "ungrouped" not in grid._status.currentMessage()
+
+
+def test_zg_cycles_folder_date_and_off_in_a_tree(grid):
+    zg(grid)
+    assert settings.group_mode == "date"
+    assert headers(grid) and all(not h.endswith("/") for h in headers(grid))
+    zg(grid)
+    assert settings.group_mode == "off" and headers(grid) == []
+    assert grid._status.currentMessage() == "Grid grouping: off"
+    grid._flash_until = None
+    grid._update_status()
+    assert "ungrouped" in grid._status.currentMessage()
+    zg(grid)
+    assert settings.group_mode == "folder" and headers(grid)[0] == "photos/"
+
+
+def test_zg_toggles_date_and_off_in_a_flat_folder(open_window, tree, monkeypatch):
+    monkeypatch.setattr(settings, "group_mode", "folder")
+    monkeypatch.setattr(settings, "set_group_mode",
+                        lambda value: setattr(settings, "group_mode", value))
+    w = open_window(tree)
+    w._enter_grid(0)
+    assert settings.grouping(False) == "date" and len(headers(w)) == 1
+    zg(w)
+    assert settings.grouping(False) == "off" and headers(w) == []
+    zg(w)
+    assert settings.grouping(False) == "date"
+    assert settings.grouping(True) == "folder"   # and a tree opens banded by folder again
+
+
+def test_n_and_shift_n_jump_from_folder_to_folder(grid):
+    gp = grid._grid_panels[0]
+    gp.set_selection(0)
+    seen = []
+    for _ in range(3):
+        press(grid, Qt.Key.Key_N, text="n")
+        seen.append(gp.selection)
+    assert seen == [1, 4, 4]
+    press(grid, Qt.Key.Key_N, SHIFT, "N")
+    assert gp.selection == 1
+    grid._exit_grid(0)
+    grid.panel_imgs[0] = 6
+    press(grid, Qt.Key.Key_N, SHIFT, "N")
+    assert grid.panel_imgs[0] == 1
+
+
+def test_the_grid_layout_follows_paths_not_names(grid):
+    assert len(headers(grid)) == 3
+    images = grid.state.images
+    i = images.index(grid.state.directory / "round-1" / "A-1-morning.png")
+    j = images.index(grid.state.directory / "round-2" / "A-1-morning.png")
+    images[i], images[j] = images[j], images[i]   # same names, other folders
+    assert len(headers(grid)) == 4
+
+
+def test_the_old_date_switch_carries_over(monkeypatch):
+    from PyQt6.QtCore import QSettings
+    for name in ("show_hidden", "dynamic_select", "date_source", "persist_marks",
+                 "group_mode", "group_similar", "last_dir", "last_recursive"):
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    qs = QSettings("photocull", "photocull")
+    keep = {k: qs.value(k) for k in ("group_mode", "group_by_date") if qs.contains(k)}
+    try:
+        qs.remove("group_mode")
+        qs.setValue("group_by_date", False)
+        settings.load_persisted()
+        assert settings.group_mode == "off"
+        qs.setValue("group_by_date", True)
+        settings.load_persisted()
+        assert settings.group_mode == "folder"
+    finally:
+        qs.remove("group_mode")
+        qs.remove("group_by_date")
+        for k, v in keep.items():
+            qs.setValue(k, v)

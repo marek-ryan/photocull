@@ -26,7 +26,7 @@ from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWor
 from . import settings, theme
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
-from .grid_panel import GridPanel
+from .grid_panel import GridPanel, next_section, section_of, section_title
 from .image_panel import ImagePanel
 from .loader import ImageLoader
 from . import dupes, exif, session, similar
@@ -34,6 +34,9 @@ from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
 from .state import DEFAULT_SORT, AppState, Mark, SortKey
 from .thumb_bar import ThumbBar
+
+
+_BANDS = {"folder": "by folder", "date": "by date", "off": "off"}
 
 
 # ── metadata helper ───────────────────────────────────────────────────────────
@@ -285,7 +288,7 @@ class HelpOverlay(_BaseOverlay):
             ("j · h",        "prev image"),
             ("k · l",        "next image"),
             ("gg",           "first image"),
-            ("n / N",        "next / prev day"),
+            ("n / N",        "next / prev day or folder"),
             ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
         ]),
@@ -367,7 +370,7 @@ class HelpOverlay(_BaseOverlay):
             ("zh",           "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
-            ("zg",           "group grid by date"),
+            ("zg",           "grid bands: folder, date, off"),
             ("zb",           "highlight lookalike runs"),
             ("zf",           "find duplicate copies"),
             ("?",            "this help"),
@@ -1019,7 +1022,7 @@ class MainWindow(QMainWindow):
             ("d", "marking", "dynamic" if settings.dynamic_select else "static"),
             ("s", "date sort", "shot time" if settings.date_source == "capture" else "file time"),
             ("m", "remember marks", "on" if settings.persist_marks else "off"),
-            ("g", "group by day", "on" if settings.group_by_date else "off"),
+            ("g", "grid bands", _BANDS[settings.grouping(self.state.recursive)]),
             ("b", "lookalike runs", "on" if settings.group_similar else "off"),
             ("f", "find duplicates", ""),
         ])
@@ -1686,7 +1689,8 @@ class MainWindow(QMainWindow):
         images = self.state.images
         similar.load_dir(self.state.directory, images)
         self._ensure_exif()
-        days = [exif.day_of(p) for p in images] if settings.group_by_date else None
+        days = ([exif.day_of(p) for p in images]
+                if settings.grouping(self.state.recursive) == "date" else None)
         if similar.hash_of(path) is None:
             # Fingerprints come from thumbnails; a fresh folder may not have them yet.
             self._flash("No thumbnail for this photo yet, so no run to show.", 2500)
@@ -2018,7 +2022,7 @@ class MainWindow(QMainWindow):
 
     def _ensure_exif(self) -> None:
         """Grouping reads capture times; make sure they are cached before paint."""
-        if settings.group_by_date and self.state.images:
+        if settings.grouping(self.state.recursive) == "date" and self.state.images:
             exif.load_dir(self.state.directory, self.state.full_images or self.state.images)
 
     def _restore_session(self) -> bool:
@@ -2168,46 +2172,37 @@ class MainWindow(QMainWindow):
         if bounds:
             self._flash(f"{bounds[1] - bounds[0] + 1} similar shots", 2000)
 
-    def _toggle_group_by_date(self) -> None:
-        on = settings.toggle_group_by_date()
-        if on:
+    def _cycle_grouping(self) -> None:
+        mode = settings.cycle_grouping(self.state.recursive)
+        if mode == "date":
             self._ensure_exif()
         for gp in self._grid_panels:
             gp.invalidate_layout()
         self._update_status()
-        self._flash(f"Grid grouping: {'by date' if on else 'off'}", 2500)
+        self._flash(f"Grid grouping: {_BANDS[mode]}", 2500)
 
-    def _jump_day(self, slot: int, forward: bool) -> None:
+    def _jump_section(self, slot: int, forward: bool) -> None:
+        """n / N: the next or previous band, a folder or a day as the grid has it."""
+        what = "folders" if settings.grouping(self.state.recursive) == "folder" else "days"
         if self._slot_mode[slot] == "grid":
             gp = self._grid_panels[slot]
-            target = gp.jump_day(forward)
+            target = gp.jump_section(forward)
             if target is None:
-                self._flash("No more days that way.", 2000)
+                self._flash(f"No more {what} that way.", 2000)
                 return
             gp.set_selection(target)
         else:
             idx = self.panel_imgs[slot]
             if idx is None or not self.state.images:
                 return
-            here = exif.day_of(self.state.images[idx])
-            rng = (range(idx + 1, len(self.state.images)) if forward
-                   else range(idx - 1, -1, -1))
-            target = None
-            for i in rng:
-                if exif.day_of(self.state.images[i]) != here:
-                    target = i
-                    if not forward:
-                        day = exif.day_of(self.state.images[i])
-                        while target > 0 and exif.day_of(self.state.images[target - 1]) == day:
-                            target -= 1
-                    break
+            target = next_section(self.state, idx, forward)
             if target is None:
-                self._flash("No more days that way.", 2000)
+                self._flash(f"No more {what} that way.", 2000)
                 return
             self._jump_panel(slot, target)
         path = self._current_path(slot)
         if path is not None:
-            self._flash(exif.day_of(path).strftime("%a %-d %b %Y"), 2000)
+            self._flash(section_title(self.state, section_of(self.state, path)), 2000)
 
     def _mark_row(self, slot: int, mark: Mark | None) -> None:
         """Apply a mark to the whole grid row under the cursor, or clear it if
@@ -2560,7 +2555,7 @@ class MainWindow(QMainWindow):
             parts.append("dyn")
         if not settings.persist_marks:
             parts.append("no-save")
-        if not settings.group_by_date:
+        if settings.grouping(self.state.recursive) == "off":
             parts.append("ungrouped")
         if not settings.group_similar:
             parts.append("no-lookalike")
@@ -2972,7 +2967,7 @@ class MainWindow(QMainWindow):
             elif key == Qt.Key.Key_M and not ctrl and not shift:
                 self._toggle_persist_marks()
             elif key == Qt.Key.Key_G and not ctrl and not shift:
-                self._toggle_group_by_date()
+                self._cycle_grouping()
             elif key == Qt.Key.Key_B and not ctrl and not shift:
                 self._toggle_group_similar()
             elif key == Qt.Key.Key_F and not ctrl and not shift:
@@ -3172,7 +3167,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Y:
             self._start_yank_chord()
         elif key == Qt.Key.Key_N:
-            self._jump_day(slot, not shift)
+            self._jump_section(slot, not shift)
         elif key == Qt.Key.Key_Q:
             self._confirm_quit()
 
@@ -3293,7 +3288,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Y:
             self._start_yank_chord()
         elif key == Qt.Key.Key_N:
-            self._jump_day(slot, not shift)
+            self._jump_section(slot, not shift)
         elif key == Qt.Key.Key_Q:
             self._confirm_quit()
 

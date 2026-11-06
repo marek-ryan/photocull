@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QRect, QTimer, pyqtSignal
@@ -13,7 +14,7 @@ CELL_H = 140      # image portion
 TEXT_H = 18       # filename row below image
 FULL_H = CELL_H + TEXT_H  # total cell height including label
 PAD = 6
-HEADER_H = 34     # date band when grouping is on
+HEADER_H = 34     # folder or date band when grouping is on
 DAY_GAP  = 10     # extra breathing room before a new day
 
 _BG          = theme.bg
@@ -34,6 +35,35 @@ _FILE_SEL_BADGE_FIXED = {
     Mark.SELECT_B: (theme.mark_b,  theme.mark_b_fg, "B"),
     Mark.SELECT_C: (theme.mark_c,  theme.mark_c_fg, "C"),
 }
+
+
+def section_of(state: AppState, path: Path):
+    """What the grid bands a photo under: its folder, or the day it was taken."""
+    if settings.grouping(state.recursive) == "folder":
+        return path.parent
+    return exif.day_of(path)
+
+
+def section_title(state: AppState, key) -> str:
+    if isinstance(key, date):
+        return key.strftime("%a %-d %b %Y")
+    rel = state.rel(key)
+    return (state.directory.name if rel == "." else rel) + "/"
+
+
+def next_section(state: AppState, idx: int, forward: bool) -> int | None:
+    """First photo of the band after, or before, the one at `idx`."""
+    images = state.images
+    here = section_of(state, images[idx])
+    rng = range(idx + 1, len(images)) if forward else range(idx - 1, -1, -1)
+    for i in rng:
+        key = section_of(state, images[i])
+        if key != here:
+            if not forward:
+                while i > 0 and section_of(state, images[i - 1]) == key:
+                    i -= 1
+            return i
+    return None
 
 
 class GridPanel(QWidget):
@@ -111,22 +141,11 @@ class GridPanel(QWidget):
         cells = self._rows[target][1]
         self.set_selection(cells[min(col, len(cells) - 1)])
 
-    def jump_day(self, forward: bool) -> int | None:
-        """Index of the first image of the next/previous day, or None."""
-        images = self.state.images
-        if not images:
+    def jump_section(self, forward: bool) -> int | None:
+        """Index of the first image of the next/previous band, or None."""
+        if not self.state.images:
             return None
-        here = exif.day_of(images[self._sel])
-        rng = range(self._sel + 1, len(images)) if forward else range(self._sel - 1, -1, -1)
-        for i in rng:
-            if exif.day_of(images[i]) != here:
-                if forward:
-                    return i
-                day = exif.day_of(images[i])
-                while i > 0 and exif.day_of(images[i - 1]) == day:
-                    i -= 1
-                return i
-        return None
+        return next_section(self.state, self._sel, forward)
 
     # ── geometry helpers ─────────────────────────────────────────────────────
 
@@ -152,25 +171,24 @@ class GridPanel(QWidget):
         cols = self._n_cols()
         images = self.state.images
         n = len(images)
-        grouped = settings.group_by_date
-        order = hash(tuple(p.name for p in images))
-        sig = (n, cols, grouped, order, self.state.sort_key, settings.date_source)
+        mode = settings.grouping(self.state.recursive)
+        sig = (n, cols, mode, hash(tuple(images)), self.state.sort_key, settings.date_source)
         if sig == self._sig:
             return
         self._sig = sig
 
         rows: list[tuple] = []
-        if grouped:
-            day = None
+        if mode != "off":
+            section = None
             run: list[int] = []
             for idx in range(n):
-                d = exif.day_of(images[idx])
-                if d != day:
+                key = section_of(self.state, images[idx])
+                if key != section:
                     if run:
                         rows.extend(("i", run[i:i + cols]) for i in range(0, len(run), cols))
                         run = []
-                    day = d
-                    rows.append(("h", d))
+                    section = key
+                    rows.append(("h", key))
                 run.append(idx)
             if run:
                 rows.extend(("i", run[i:i + cols]) for i in range(0, len(run), cols))
@@ -203,14 +221,14 @@ class GridPanel(QWidget):
             self._group_sig = None
             return
         similar.load_dir(self.state.directory, images)
-        sig = (settings.group_by_date, self._thumbs_seen,
-               hash(tuple(p.name for p in images)))
+        mode = settings.grouping(self.state.recursive)
+        sig = (mode, self._thumbs_seen, hash(tuple(images)))
         if sig == self._group_sig:
             return
         self._group_sig = sig
 
         groups: dict[int, tuple[int, int, int]] = {}
-        days = [exif.day_of(p) for p in images] if settings.group_by_date else None
+        days = [exif.day_of(p) for p in images] if mode == "date" else None
         for gid, (first, last) in enumerate(similar.runs(images, days)):
             for idx in range(first, last + 1):
                 groups[idx] = (gid, last - first + 1, idx - first)
@@ -238,7 +256,7 @@ class GridPanel(QWidget):
         return HEADER_H + (DAY_GAP if row else 0) if self._rows[row][0] == "h" else FULL_H
 
     def _step_image_row(self, row: int, drow: int) -> int | None:
-        """Next image row in the given direction, skipping date headers."""
+        """Next image row in the given direction, skipping band headers."""
         if not drow:
             return row if 0 <= row < len(self._rows) else None
         step = 1 if drow > 0 else -1
@@ -264,7 +282,7 @@ class GridPanel(QWidget):
         self._build_layout()
         row, _ = self._pos.get(self._sel, (0, 0))
         if row < self._scroll_row:
-            # Pull the date header above it into view as well.
+            # Pull the band header above it into view as well.
             self._scroll_row = row - 1 if row and self._rows[row - 1][0] == "h" else row
             return
         while row >= self._scroll_row + self._visible_rows():
@@ -326,7 +344,7 @@ class GridPanel(QWidget):
                 p.setFont(header_font)
                 p.setPen(QColor(theme.accent_hex))
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                           payload.strftime("%a %-d %b %Y"))
+                           section_title(self.state, payload))
                 p.setPen(_HEADER_FG)
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                            f"{self._day_count(row)} photos")
