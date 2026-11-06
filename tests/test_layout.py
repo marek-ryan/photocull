@@ -97,6 +97,68 @@ def test_switching_between_layouts(win, start, end):
     assert win.panel_imgs == [3 if s < end else None for s in range(4)]
 
 
+@pytest.mark.parametrize("mods", [CTRL, SHIFT])
+def test_h_and_l_walk_the_row(win, mods):
+    three_up(win, active=0)
+    seen = []
+    for key in (Qt.Key.Key_L, Qt.Key.Key_L, Qt.Key.Key_L, Qt.Key.Key_H, Qt.Key.Key_H, Qt.Key.Key_H):
+        press(win, key, mods)
+        seen.append(win.active_panel)
+    assert seen == [1, 2, 2, 1, 0, 0]
+    assert win.panel_imgs[:3] == [2, 4, 6]   # nothing paged
+
+
+@pytest.mark.parametrize("mods", [CTRL, SHIFT])
+def test_j_and_k_stay_in_the_row(win, mods):
+    three_up(win, active=2)
+    for key in (Qt.Key.Key_J, Qt.Key.Key_K):
+        press(win, key, mods)
+        assert win.active_panel == 2
+
+
+def test_tab_cycles_the_three(win):
+    three_up(win, active=0)
+    seen = []
+    for key in (Qt.Key.Key_Tab,) * 3 + (Qt.Key.Key_Backtab,):
+        press(win, key)
+        seen.append(win.active_panel)
+    assert seen == [1, 2, 0, 2]
+
+
+def test_ctrl_hl_leave_a_grid_in_the_row(win):
+    three_up(win, active=1)
+    win._enter_grid(1)
+    win._grid_panels[1].set_selection(6)
+    press(win, Qt.Key.Key_L, CTRL)
+    assert win.active_panel == 2
+    press(win, Qt.Key.Key_H, CTRL)
+    press(win, Qt.Key.Key_J, SHIFT)   # a row has nothing below
+    assert win.active_panel == 1 and win._grid_panels[1].selection == 6
+
+
+def test_ctrl_h_reaches_the_sidebar_from_the_left_panel_only(shown):
+    shown._open_sidebar()
+    three_up(shown, active=2)
+    shown.setFocus()
+    QApplication.processEvents()
+    press(shown, Qt.Key.Key_H, CTRL)
+    assert shown.active_panel == 1 and not shown._sidebar_has_focus()
+    press(shown, Qt.Key.Key_H, CTRL)
+    assert shown.active_panel == 0 and not shown._sidebar_has_focus()
+    press(shown, Qt.Key.Key_H, CTRL)
+    assert shown._sidebar_has_focus()
+
+
+def test_ctrl_h_reaches_the_sidebar_from_the_left_column_of_4_up(shown):
+    shown._open_sidebar()
+    press(shown, Qt.Key.Key_4)
+    shown._set_active(2)
+    shown.setFocus()
+    QApplication.processEvents()
+    press(shown, Qt.Key.Key_H, CTRL)
+    assert shown._sidebar_has_focus()
+
+
 def test_p_from_3_up_drops_to_2_up(shown):
     three_up(shown, active=2)
     press(shown, Qt.Key.Key_P)

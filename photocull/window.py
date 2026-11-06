@@ -3020,16 +3020,17 @@ class MainWindow(QMainWindow):
             if key == Qt.Key.Key_L and not self._sidebar_pick_mode:
                 self.setFocus()
             return
-        if key == Qt.Key.Key_H and self._sidebar.isVisible() and self.active_panel % 2 == 0:
+        col = self.active_panel % 2 if self.mode == 4 else self.active_panel
+        if key == Qt.Key.Key_H and self._sidebar.isVisible() and col == 0:
             self._sidebar.setFocus()
             return
         if self.mode == 1 or self._preview_fullscreen:
             return
-        if self.mode == 2:
+        if self.mode in (2, 3):   # one row
             if key == Qt.Key.Key_H:
-                self._set_active(0)
+                self._set_active(max(0, col - 1))
             elif key == Qt.Key.Key_L:
-                self._set_active(1)
+                self._set_active(min(self.mode - 1, col + 1))
         else:  # 4-up: 2×2, panel index = row*2 + col
             row, col = divmod(self.active_panel, 2)
             if key == Qt.Key.Key_H:
