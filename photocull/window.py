@@ -326,7 +326,7 @@ class HelpOverlay(_BaseOverlay):
             ("j · h",        "prev image"),
             ("k · l",        "next image"),
             ("gg",           "first image"),
-            ("gj / gk",      "next / prev folder"),
+            ("gj / gk",      "next / prev folder or tree"),
             ("n / N",        "next / prev day or folder"),
             ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
@@ -391,25 +391,27 @@ class HelpOverlay(_BaseOverlay):
             ("o",            "overlay browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
-            ("H / L (in browser)", "back / forward in history"),
+            ("H / L (in browser)", "history back / fwd"),
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
-            ("e (in browser)", "open dir (drills in if empty)"),
+            ("e (in browser)", "open dir (or drill in)"),
             ("⇧ ↵ / E",      "the same, with all subfolders"),
-            ("↵ · l · e (image)", "open its folder at the image"),
+            ("↵ · l · e (image)", "open its folder at it"),
+            ("\'\'",           "jump to prev location"),
+            ("gh",           "go to home dir"),
+            ("Esc / q (in browser)", "close browser"),
+        ]),
+        ("BROWSE: MARK, FIND, SORT", [
             ("n (in browser)", "new directory"),
             ("m{c} / \'{c}",  "set / jump to mark"),
             ("um{c}",        "delete mark"),
-            ("\'\'",           "jump to prev location"),
-            ("gh",           "go to home dir"),
             ("f (in browser)", "filter entries by name"),
             ("/ (in browser)", "find folders, images below"),
-            ("Ctrl+j/k · Ctrl+n/p · ↑ ↓", "move in find results"),
-            ("on om os oe",  "sort: name, modified, size, ext"),
+            ("Ctrl+j/k/n/p · ↑ ↓", "move in find results"),
+            ("on om os oe",  "sort: name, mtime, size, ext"),
             ("oN oM oS oE",  "same sort the other way round"),
             ("or",           "reverse the sort"),
             ("zh · Ctrl+H",  "toggle hidden files"),
-            ("Esc / q (in browser)", "close browser"),
         ]),
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
@@ -428,6 +430,7 @@ class HelpOverlay(_BaseOverlay):
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
+        self._dense = False   # tighter rows, so a laptop screen holds the whole sheet
         self._build()
         self._populate("")
 
@@ -436,6 +439,7 @@ class HelpOverlay(_BaseOverlay):
         w = max(700, int(win.width()  * 0.92))
         h = max(500, int(win.height() * 0.92))
         self.resize(w, h)
+        self._dense = h < 900
         x = max(0, (win.width()  - w) // 2)
         y = max(0, (win.height() - h) // 2)
         self.move(x, y)
@@ -516,12 +520,10 @@ class HelpOverlay(_BaseOverlay):
         self._body = QWidget()
         self._body.setStyleSheet(f"background:{self._BG};")
         lanes = QHBoxLayout(self._body)
-        lanes.setContentsMargins(14, 14, 14, 14)
         lanes.setSpacing(10)
         self._lanes: list[QVBoxLayout] = []
         for _ in range(self._COLS):
             lane = QVBoxLayout()
-            lane.setSpacing(10)
             lanes.addLayout(lane, stretch=1)
             self._lanes.append(lane)
 
@@ -576,6 +578,11 @@ class HelpOverlay(_BaseOverlay):
                     w.setParent(None)  # type: ignore[call-overload]
                     w.deleteLater()
 
+        gap = 6 if self._dense else 10
+        self._body.layout().setContentsMargins(*(10 if self._dense else 14,) * 4)
+        for lane in self._lanes:
+            lane.setSpacing(gap)
+
         sections = self._filtered(query)
         shown = sum(len(items) for _, items in sections)
         total = sum(len(items) for _, items in self._SECTIONS)
@@ -615,13 +622,14 @@ class HelpOverlay(_BaseOverlay):
                 border-radius:4px;
             }}
         """)
+        dense = self._dense
         vbox = QVBoxLayout(outer)
-        vbox.setContentsMargins(10, 8, 10, 10)
-        vbox.setSpacing(3)
+        vbox.setContentsMargins(10, 5 if dense else 8, 10, 6 if dense else 10)
+        vbox.setSpacing(0 if dense else 3)
         sec_title = QLabel(title)
         sec_title.setStyleSheet(f"""
             color:{theme.accent_hex};font-family:monospace;font-size:12px;
-            font-weight:900;letter-spacing:1px;padding-bottom:5px;
+            font-weight:900;letter-spacing:1px;padding-bottom:{3 if dense else 5}px;
             border-bottom:1px solid {self._BORDER};background:transparent;
         """)
         vbox.addWidget(sec_title)
@@ -629,14 +637,14 @@ class HelpOverlay(_BaseOverlay):
             row = QWidget()
             row.setStyleSheet("background:transparent;")
             r_lay = QHBoxLayout(row)
-            r_lay.setContentsMargins(0, 2, 0, 2)
+            r_lay.setContentsMargins(0, 1 if dense else 2, 0, 1 if dense else 2)
             r_lay.setSpacing(8)
             key_lbl = QLabel(key_text)
             key_lbl.setStyleSheet(f"""
                 color:{self._KEY_FG};background:{self._KEY_BG};
                 border:1px solid {self._KEY_BORDER};border-radius:3px;
                 font-family:monospace;font-size:11px;font-weight:700;
-                padding:2px 6px;
+                padding:{1 if dense else 2}px 6px;
             """)
             desc_lbl = QLabel(desc_text)
             desc_lbl.setStyleSheet(f"""

@@ -126,6 +126,18 @@ def test_the_help_sheet_fits_the_window_width(win, size):
     assert sheet._body.minimumSizeHint().width() <= sheet._scroll.viewport().width()
 
 
+@pytest.mark.parametrize("size", [(1366, 768), (1920, 1080)])
+def test_the_help_sheet_shows_every_binding_without_scrolling(win, size):
+    win.resize(*size)
+    win.show()
+    QApplication.processEvents()
+    sheet = win._help_overlay
+    sheet.show_centered()
+    QApplication.processEvents()
+    assert sheet._body.sizeHint().height() <= sheet._scroll.viewport().height()
+    assert sheet._scroll.verticalScrollBar().maximum() == 0
+
+
 def _one_selection(win):
     win.state.clear_selection(Mark.SELECT_B)
     win.state.clear_selection(Mark.SELECT_C)
