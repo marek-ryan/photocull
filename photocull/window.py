@@ -1225,7 +1225,7 @@ class MainWindow(QMainWindow):
         self._embedded_browser.tree_selected.connect(
             lambda path: self._on_embedded_dir(path, True))
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
-        self._embedded_browser.dismissed.connect(self._close_browser)
+        self._embedded_browser.dismissed.connect(self._on_embedded_dismissed)
         self._sidebar.sort_changed.connect(self._embedded_browser.resort)
         self._embedded_browser.sort_changed.connect(self._sidebar.resort)
 
@@ -1561,6 +1561,12 @@ class MainWindow(QMainWindow):
         self._apply_mode()  # cleans up comp_holder and restores panel stacks
         self.setFocus()
 
+    def _on_embedded_dismissed(self) -> None:
+        self._close_browser()
+        if self._pending_op:
+            self._cancel_pick_mode()
+            self._update_status()
+
     def _on_embedded_dir(self, path: Path, recursive: bool = False) -> None:
         self._close_browser()
         self.load_path(path, recursive)
@@ -1569,6 +1575,7 @@ class MainWindow(QMainWindow):
         op = self._pending_op
         sel = self._pending_sel
         self._close_browser()
+        self._cancel_pick_mode()
         if op and sel:
             self._execute_file_op(path, op, sel)
 
