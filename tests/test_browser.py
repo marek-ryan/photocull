@@ -659,9 +659,11 @@ def test_keys_it_does_not_use_reach_the_window(browser, tree):
     for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s"), (Qt.Key.Key_Q, "q")):
         send(browser, key, ch)
     send(browser, Qt.Key.Key_H, mods=CTRL)
+    send(browser, Qt.Key.Key_U, "U", SHIFT)   # clears every selection, unlike u
     assert browser.parent().keys == [
         (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_Q, NONE),
-        (Qt.Key.Key_H, CTRL)]
+        (Qt.Key.Key_H, CTRL), (Qt.Key.Key_U, SHIFT)]
+    assert browser._pending_key is None
     assert browser._current == tree
 
 
