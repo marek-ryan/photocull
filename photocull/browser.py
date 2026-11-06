@@ -822,6 +822,7 @@ class _BrowserBase(QWidget):
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
     sort_changed = pyqtSignal()
+    image_hovered = pyqtSignal(Path)        # the cursor landed on it: a key, a relist or a find
 
     _BG   = theme.bg_browser
     _HDR  = theme.bg_header
@@ -1181,7 +1182,9 @@ class _BrowserBase(QWidget):
 
     def _relist_changed(self) -> None:
         if self.isVisible():
+            shown = self._hovered_image()
             self.relist()
+            self._report_hover(shown)
 
     # ── directory scanning ────────────────────────────────────────────────────
 
@@ -1257,6 +1260,18 @@ class _BrowserBase(QWidget):
             return Entry(path, _image_count(path) if hit.is_dir else 0, hit.is_dir)
         return self._entries[self._filtered[self._cursor]] if self._filtered else None
 
+    def _hovered_image(self) -> Path | None:
+        """The image row under the cursor. A find reports its hits in _preview_hit."""
+        if self._finding or not self._filtered:
+            return None
+        entry = self._entries[self._filtered[self._cursor]]
+        return None if entry.is_dir else entry.path
+
+    def _report_hover(self, before: Path | None) -> None:
+        path = self._hovered_image()
+        if path is not None and path != before:
+            self.image_hovered.emit(path)
+
     @staticmethod
     def _row(entry: Entry) -> _Row:
         if not entry.is_dir:
@@ -1268,6 +1283,11 @@ class _BrowserBase(QWidget):
     # ── key handling ──────────────────────────────────────────────────────────
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        shown = self._hovered_image()
+        self._key(event)
+        self._report_hover(shown)
+
+    def _key(self, event: QKeyEvent) -> None:
         key = event.key()
 
         # A z chord armed in the main window owns the next key — otherwise zm
@@ -1658,7 +1678,7 @@ class FileBrowserWidget(_BrowserBase):
 
     _MARKS_SPAN = True
 
-    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  "
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show photo  ↵ open here  e child  "
               "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
               "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
     _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
@@ -1683,6 +1703,11 @@ class FileBrowserWidget(_BrowserBase):
 
     def _list_pane(self) -> _FolderList:
         return self._list
+
+    def _preview_hit(self) -> None:
+        hit = self._hits[self._hit] if self._hits else None
+        if hit is not None and not hit.is_dir:
+            self.image_hovered.emit(self._current / hit.path)
 
 
 # ── 3-pane file browser (overlay) ────────────────────────────────────────────

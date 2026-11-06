@@ -392,7 +392,7 @@ class HelpOverlay(_BaseOverlay):
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
             ("H / L (in browser)", "history back / fwd"),
-            ("j / k",        "move cursor"),
+            ("j / k",        "move cursor, sidebar shows photo"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (or drill in)"),
             ("⇧ ↵ / E",      "the same, with all subfolders"),
@@ -1229,6 +1229,7 @@ class MainWindow(QMainWindow):
         self._sidebar.tree_selected.connect(lambda path: self._on_sidebar_dir(path, True))
         self._sidebar.destination_picked.connect(self._on_sidebar_dest)
         self._sidebar.dismissed.connect(self._on_sidebar_dismissed)
+        self._sidebar.image_hovered.connect(self._show_hovered)
 
         self._embedded_browser = ThreePaneBrowser(mode="open")
         self._embedded_browser.set_loader(self.loader)
@@ -1548,6 +1549,19 @@ class MainWindow(QMainWindow):
         if path is not None and (path.parent == bar._current
                                  or self._lists(bar._current / path.name)):
             bar.follow(path)
+
+    def _show_hovered(self, path: Path) -> None:
+        """An open photo the focused sidebar's cursor lands on shows in the
+        active panel, or under its grid cursor. The focus stays in the sidebar."""
+        if not self._sidebar_has_focus() or path not in self.state.images:
+            return
+        slot, idx = self.active_panel, self.state.images.index(path)
+        if self._slot_mode[slot] == "grid":
+            if self._grid_panels[slot].selection != idx:
+                self._grid_panels[slot].set_selection(idx)
+        elif self.panel_imgs[slot] != idx:
+            self._jump_panel(slot, idx)
+            self._prefetch_visible()
 
     def _on_sidebar_dismissed(self) -> None:
         if self._sidebar_pick_mode:

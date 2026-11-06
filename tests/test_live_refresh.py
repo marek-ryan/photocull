@@ -727,3 +727,23 @@ def test_the_sidebar_follows_the_landing_after_a_photo_is_deleted_outside(win, p
     now = win.state.images[win.panel_imgs[0]]
     assert wait_for(lambda: hovered() == now and shown not in [e.path for e in bar._entries])
     assert hovered() == now
+
+
+def test_a_relist_under_the_focused_sidebar_shows_the_photo_its_cursor_lands_on(win, photos):
+    win.show()
+    win.activateWindow()
+    QApplication.processEvents()
+    win._toggle_sidebar()
+    bar = win._sidebar
+    assert win._sidebar_has_focus()
+    hovered = lambda: bar._entries[bar._filtered[bar._cursor]].path
+    shown = lambda: win.state.images[win.panel_imgs[0]]
+    for _ in range(3):   # from the photo in view, IMG_5, up by name
+        bar.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_K,
+                                    Qt.KeyboardModifier.NoModifier, "k"))
+    assert hovered() == photos / "IMG_2.jpg"
+    assert shown() == photos / "IMG_2.jpg"
+    (photos / "IMG_2.jpg").unlink()
+    # The panel lands on the next by date; the sidebar's row beside it is by name
+    assert wait_for(lambda: hovered() == photos / "IMG_3.jpg" == shown())
+    assert win._sidebar_has_focus()

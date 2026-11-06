@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, state, theme
 from photocull.browser import Entry, FileBrowserWidget, ThreePaneBrowser
+from photocull.state import Mark
 from photocull.loader import THUMB_SIZE
 
 from conftest import save_photo, scene
@@ -2097,3 +2098,102 @@ def test_in_a_tree_open_b_and_o_open_in_the_photos_round(open_window, rounds):
     win._close_browser()
     win._open_overlay("pick")
     assert browser._current == rounds   # a destination starts from the open folder, as before
+
+
+# ── the sidebar cursor shows the photo ────────────────────────────────────────
+
+def focus_sidebar(win):
+    win._toggle_sidebar()   # b on an open sidebar focuses it
+    assert win._sidebar_has_focus()
+    return win._sidebar
+
+
+def strip_on(win) -> set:
+    return {c.path for c in win.thumb_bar._cells if c._selected}
+
+
+def test_sidebar_k_onto_a_photo_shows_it_and_keeps_the_focus(beside):
+    bar = focus_sidebar(beside)
+    start = photo(beside)
+    for _ in range(2):
+        send(bar, Qt.Key.Key_K, "k")
+        assert hovered(bar) != start and photo(beside) == hovered(bar)
+        assert strip_on(beside) == {photo(beside)} and beside._sidebar_has_focus()
+    assert photo(beside) == beside.state.images[2]
+
+
+def test_sidebar_k_moves_the_grid_cursor(beside):
+    press(beside, Qt.Key.Key_Return)
+    bar = focus_sidebar(beside)
+    send(bar, Qt.Key.Key_K, "k")
+    assert beside._slot_mode[0] == "grid" and photo(beside) == hovered(bar)
+    assert beside._grid_panels[0].selection == 1 and beside._sidebar_has_focus()
+
+
+def test_a_filter_narrowing_onto_a_photo_shows_it(beside, shots):
+    bar = focus_sidebar(beside)
+    filter_by(bar, "IMG_07")
+    assert hovered(bar) == shots / "IMG_07.jpg" == photo(beside)
+
+
+def test_a_photo_that_is_not_open_changes_nothing(beside, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    save_photo(scene(70, (64, 48)), other / "a.jpg")
+    bar = focus_sidebar(beside)
+    send(bar, Qt.Key.Key_K, "k")
+    shown = photo(beside)
+    assert shown == hovered(bar)
+    bar.set_directory(other)
+    send(bar, Qt.Key.Key_J, "j")
+    assert hovered(bar) == other / "a.jpg" and photo(beside) == shown
+
+
+def test_a_photo_outside_a_focus_changes_nothing(beside, shots):
+    newest, next_one = shots / "IMG_29.jpg", shots / "IMG_28.jpg"
+    for path in (newest, next_one):
+        beside.state.toggle_select(path, Mark.SELECT_A)
+    press(beside, Qt.Key.Key_V, "v")
+    assert set(beside.state.images) == {newest, next_one}
+    beside._jump_panel(beside.active_panel, beside.state.images.index(newest))
+    bar = focus_sidebar(beside)
+    assert hovered(bar) == newest
+    send(bar, Qt.Key.Key_K, "k")
+    assert photo(beside) == next_one
+    send(bar, Qt.Key.Key_K, "k")
+    assert hovered(bar) == shots / "IMG_27.jpg" and photo(beside) == next_one
+
+
+def test_folder_rows_change_nothing(beside, shots):
+    bar = focus_sidebar(beside)
+    for _ in range(len(bar._filtered)):
+        if hovered(bar) == shots / "sub":
+            break
+        send(bar, Qt.Key.Key_K, "k")
+    assert photo(beside) == shots / "IMG_00.jpg"   # the last photo it passed
+    send(bar, Qt.Key.Key_K, "k")
+    assert hovered(bar) == shots.parent and photo(beside) == shots / "IMG_00.jpg"
+
+
+def test_a_found_photo_shows_too(beside, shots):
+    bar = focus_sidebar(beside)
+    send(bar, Qt.Key.Key_Slash, "/")
+    type_keys(bar, "05.jpg")
+    wait_until(lambda: photo(beside) == shots / "IMG_05.jpg")
+    assert bar._finding and beside._sidebar_has_focus()
+
+
+def test_no_loop_between_the_sidebar_and_the_main_view(beside, monkeypatch):
+    bar = beside._sidebar
+    emitted, followed = [], []
+    bar.image_hovered.connect(emitted.append)
+    real = bar.follow
+    monkeypatch.setattr(bar, "follow", lambda path: followed.append(path) or real(path))
+    for _ in range(3):
+        press(beside, Qt.Key.Key_K, "k")
+    assert len(followed) >= 3 and not emitted
+    followed.clear()
+    focus_sidebar(beside)
+    for _ in range(3):
+        send(bar, Qt.Key.Key_K, "k")
+    assert len(emitted) == 3 and not followed and photo(beside) == hovered(bar)
