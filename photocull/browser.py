@@ -1753,11 +1753,12 @@ class ThreePaneBrowser(_BrowserBase):
         if self._hovered() != shown:   # the filter left the cursor on another entry
             self._rebuild_right()
 
+    _peek_dir: Path | None = None   # the folder the right pane lists
+
     def _watched(self) -> set[Path]:
         watched = super()._watched() | {self._current.parent}
-        entry = self._hovered()
-        if entry is not None and entry.is_dir:
-            watched.add(entry.path)
+        if self._peek_dir is not None:
+            watched.add(self._peek_dir)
         return watched
 
     def _rebuild_left(self) -> None:
@@ -1777,8 +1778,9 @@ class ThreePaneBrowser(_BrowserBase):
             self._left.scroll_to(dirs.index(self._current))
 
     def _rebuild_right(self) -> None:
-        self._update_watch()   # the hovered folder, which this pane lists
         entry = self._hovered()
+        self._peek_dir = entry.path if entry is not None and entry.is_dir else None
+        self._update_watch()
         if entry is not None and not entry.is_dir:
             self._preview_image(entry.path)
             return
