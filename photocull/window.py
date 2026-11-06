@@ -1836,16 +1836,22 @@ class MainWindow(QMainWindow):
         if not paths:
             self._flash("Destination is the folder you are already in.", 3000)
             return
-        self._op_dest = dest
-        names, twins = set(), set()   # the worker refuses a second file of one name
+        # The worker refuses a second file of one name, the first being one
+        # that stays put when the batch has one there.
+        held = {p.name for p in here}
+        names, twins = set(held), set()
         for path in paths:
             if path.name in names:
                 twins.add(path)
             names.add(path.name)
         n = len(paths) - len(twins)
+        if not n:
+            self._flash("That folder already holds files of those names.", 3000)
+            return
+        self._op_dest = dest
         op_name = "Move" if op == "move" else "Copy"
         # shutil.move/copy2 clobber a same-named file without a word — say so first.
-        clash = {p.name for p in paths if (dest / p.name).exists()}
+        clash = {p.name for p in paths if p not in twins and (dest / p.name).exists()}
         notes = []
         if clash:
             notes.append(f"{len(clash)} file{'s' if len(clash) != 1 else ''} already at "
@@ -1864,7 +1870,7 @@ class MainWindow(QMainWindow):
             return
         self._ops_busy = True
         st = self.state
-        worker = FileOpWorker(paths, dest, op)
+        worker = FileOpWorker(paths, dest, op, held)
         worker.signals.done.connect(
             lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths,
                                                          clash, st, twins, len(here))

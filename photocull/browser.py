@@ -59,17 +59,19 @@ class _FileOpSignals(QObject):
 class FileOpWorker(QRunnable):
     """Executes a move or copy operation in a thread pool. Every file lands
     straight in dest, so of two with one name (rounds of a subfolder open)
-    only the first goes and the second is refused."""
+    only the first goes and the second is refused. `taken` names a batch
+    file that already sits in dest holds, which refuses its namesakes too."""
 
-    def __init__(self, paths: list[Path], dest: Path, op: str):
+    def __init__(self, paths: list[Path], dest: Path, op: str, taken=()):
         super().__init__()
         self.signals = _FileOpSignals()
         self._paths = paths
         self._dest = dest
         self._op = op  # "move" | "copy"
+        self._taken = set(taken)
 
     def run(self) -> None:
-        done, failed, taken = 0, [], set()
+        done, failed, taken = 0, [], set(self._taken)
         for src in self._paths:
             if src.name in taken:
                 failed.append(src)

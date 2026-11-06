@@ -358,3 +358,29 @@ def test_undo_of_a_move_from_several_folders_says_so(win, tree, tmp_path):
     assert text == "Move 2 images back to\ntheir 2 folders?"
     _, text, _ = win._history_prompt(OpRecord(kind="move", items=items[:1]), forward=False)
     assert text == f"Move 1 image back to\n{tree / 'round-1'}?"
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+def test_a_namesake_never_overwrites_a_selected_file_that_stays_put(win, tree, op, monkeypatch):
+    asked = []
+    monkeypatch.setattr(win, "_ask", lambda *args: asked.append(args) or True)
+    one, two = tree / "round-1" / "A-1-morning.png", tree / "round-2" / "A-1-morning.png"
+    top = tree / "top.png"
+    kept = two.read_bytes()
+    for path in (one, two, top):
+        win.state.toggle_select(path, Mark.SELECT_A)
+    win._execute_file_op(tree / "round-2", op, Mark.SELECT_A)
+    settle(win)
+    assert "1 image" in asked[0][1] and "overwritten" not in asked[0][2]
+    assert two.read_bytes() == kept and one.exists()
+    assert (tree / "round-2" / "top.png").exists()
+    assert [it.src for it in win._history.peek_undo().items] == [top]
+
+
+def test_a_selection_whose_names_are_all_taken_in_dest_does_nothing(win, tree):
+    one, two = tree / "round-1" / "A-1-morning.png", tree / "round-2" / "A-1-morning.png"
+    for path in (one, two):
+        win.state.toggle_select(path, Mark.SELECT_A)
+    win._execute_file_op(tree / "round-2", "move", Mark.SELECT_A)
+    assert not win._ops_busy and win._history.peek_undo() is None
+    assert one.exists() and two.exists()
