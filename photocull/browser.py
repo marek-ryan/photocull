@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 
 from .exif import _EXIF_EXTS
 from .finder import Finder, Search
-from .state import SUPPORTED_EXTS, has_images, trash
+from .state import has_images, is_image_name, trash
 from . import paths, settings, theme
 
 
@@ -150,12 +150,8 @@ class Entry(NamedTuple):
     is_dir: bool = True
 
 
-def _visible(path: Path | os.DirEntry) -> bool:
-    return settings.show_hidden or not settings.is_hidden(path)
-
-
 def _is_image(entry: os.DirEntry) -> bool:
-    return os.path.splitext(entry.name)[1].lower() in SUPPORTED_EXTS and entry.is_file()
+    return is_image_name(entry.name) and entry.is_file()
 
 
 def _by_name(path: Path) -> tuple[str, str]:
@@ -171,7 +167,7 @@ def _listing(path: Path) -> tuple[list[Path], list[Path]]:
     dirs, images = [], []
     with os.scandir(path) as it:
         for e in it:
-            if not _visible(e):
+            if not settings.visible(e):
                 continue
             try:
                 if e.is_dir():
@@ -191,7 +187,7 @@ def _subdirs(path: Path) -> list[Path]:
 def _image_count(path: Path) -> int:
     try:
         with os.scandir(path) as it:
-            return sum(1 for e in it if _visible(e) and _is_image(e))
+            return sum(1 for e in it if settings.visible(e) and _is_image(e))
     except OSError:
         return 0
 

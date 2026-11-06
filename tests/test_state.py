@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from photocull import exif, state
+from photocull import exif, settings, state
 from photocull.state import AppState, Mark, SortKey
 
 from conftest import save_photo, scene
@@ -288,3 +288,13 @@ def test_the_folders_a_walk_looks_in_include_empty_ones(tree):
     walked = {p.relative_to(tree).as_posix() for p in state.list_folders(tree, True)}
     assert walked == {".", "empty", "round-1", "round-2", "round-2/deeper"}
     assert state.list_folders(tree) == [tree]
+
+
+def test_one_rule_says_what_is_a_photo_and_what_is_shown(tmp_path, monkeypatch):
+    from photocull.state import is_image_name
+    assert is_image_name("IMG_1.JPG") and is_image_name("a.b.heic")
+    assert not is_image_name("notes.txt") and not is_image_name(".jpg")
+    monkeypatch.setattr(settings, "show_hidden", False)
+    assert settings.visible(tmp_path / "a.jpg") and not settings.visible(tmp_path / ".a.jpg")
+    monkeypatch.setattr(settings, "show_hidden", True)
+    assert settings.visible(tmp_path / ".a.jpg")

@@ -14,6 +14,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import paths
+from .paths import per_folder
 
 _CACHE_DIR = paths.CACHE / "exif"
 
@@ -60,10 +61,7 @@ def _read(path: Path) -> tuple[bool, int | None]:
 def load_dir(paths: list[Path]) -> None:
     """Fill the cache for `paths`, which may sit in several folders. Each
     folder keeps its own store. Cheap to call repeatedly."""
-    by_folder: dict[Path, list[Path]] = {}
-    for path in paths:
-        by_folder.setdefault(path.parent, []).append(path)
-    for folder, group in by_folder.items():
+    for folder, group in per_folder(paths).items():
         _load_folder(folder, group)
 
 

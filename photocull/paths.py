@@ -21,6 +21,14 @@ def tilde(path: Path) -> str:
         return str(path)
 
 
+def per_folder(paths) -> dict[Path, list[Path]]:
+    """`paths` by the folder each sits in, in their order."""
+    groups: dict[Path, list[Path]] = {}
+    for path in paths:
+        groups.setdefault(path.parent, []).append(path)
+    return groups
+
+
 CACHE = _base("XDG_CACHE_HOME", ".cache") / "photocull"
 DATA = _base("XDG_DATA_HOME", ".local/share") / "photocull"
 

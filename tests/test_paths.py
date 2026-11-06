@@ -32,3 +32,8 @@ def test_home_is_shown_as_a_tilde(monkeypatch, tmp_path):
     assert paths.tilde(tmp_path / "home") == "~"
     assert paths.tilde(tmp_path / "home" / "Pictures" / "Trip") == "~/Pictures/Trip"
     assert paths.tilde(tmp_path / "homework") == str(tmp_path / "homework")
+
+
+def test_paths_group_by_their_folder(tmp_path):
+    a, b, c = tmp_path / "r1" / "a.jpg", tmp_path / "r2" / "a.jpg", tmp_path / "r1" / "b.jpg"
+    assert paths.per_folder([a, b, c]) == {tmp_path / "r1": [a, c], tmp_path / "r2": [b]}

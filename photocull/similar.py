@@ -17,6 +17,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import paths
+from .paths import per_folder
 from .loader import _disk_key
 
 _CACHE_DIR = paths.CACHE / "phash"
@@ -66,10 +67,7 @@ def _fingerprint(path: Path) -> tuple[bool, int | None]:
 def load_dir(paths: list[Path]) -> None:
     """Fingerprint every photo of `paths` that already has a cached thumbnail.
     They may sit in several folders; each folder keeps its own store."""
-    by_folder: dict[Path, list[Path]] = {}
-    for path in paths:
-        by_folder.setdefault(path.parent, []).append(path)
-    for folder, group in by_folder.items():
+    for folder, group in per_folder(paths).items():
         _load_folder(folder, group)
 
 

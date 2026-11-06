@@ -7,6 +7,7 @@ from pathlib import Path
 from send2trash import send2trash
 
 from . import exif, settings
+from .paths import per_folder
 
 
 def trash(paths) -> list[Path]:
@@ -27,6 +28,10 @@ SUPPORTED_EXTS = {
     ".jpg", ".jpeg", ".png", ".tiff", ".tif",
     ".webp", ".bmp", ".heic", ".heif",
 }
+
+
+def is_image_name(name: str) -> bool:
+    return os.path.splitext(name)[1].lower() in SUPPORTED_EXTS
 
 
 class Mark(Enum):
@@ -125,10 +130,7 @@ def _insert_banded(target: list[Path], paths, key_fn) -> None:
     its folder's band at its sort place; a new folder's photos come as a band
     of their own, before the first band whose top photo sorts after theirs.
     Bands already listed stay where they are."""
-    by_folder: dict[Path, list[Path]] = {}
-    for path in paths:
-        by_folder.setdefault(path.parent, []).append(path)
-    for folder, group in by_folder.items():
+    for folder, group in per_folder(paths).items():
         at = [i for i, p in enumerate(target) if p.parent == folder]
         if at:
             hi = at[-1] + 1
@@ -148,8 +150,7 @@ def _walk(directory: Path, recursive: bool):
     folder below it. Symlinked folders are not followed, so a link back up
     the tree can't loop. An unreadable folder is skipped, not a failure."""
     for root, dirs, files in os.walk(directory):
-        if not settings.show_hidden:
-            dirs[:] = [d for d in dirs if not settings.is_hidden(Path(d))]
+        dirs[:] = [d for d in dirs if settings.visible(Path(d))]
         yield Path(root), files
         if not recursive:
             break
@@ -159,9 +160,7 @@ def _images(directory: Path, recursive: bool):
     for root, files in _walk(directory, recursive):
         for name in files:
             path = root / name
-            if (path.suffix.lower() in SUPPORTED_EXTS
-                    and (settings.show_hidden or not settings.is_hidden(path))
-                    and path.is_file()):
+            if is_image_name(name) and settings.visible(path) and path.is_file():
                 yield path
 
 
@@ -187,7 +186,7 @@ def in_tree(path: Path, root: Path) -> bool:
     if not folder.is_relative_to(root):
         return False
     while folder != root:
-        if folder.is_symlink() or (not settings.show_hidden and settings.is_hidden(folder)):
+        if folder.is_symlink() or not settings.visible(folder):
             return False
         folder = folder.parent
     return True
@@ -214,9 +213,7 @@ class AppState:
     @classmethod
     def from_files(cls, files: list[Path]) -> "AppState":
         valid = [
-            f for f in files
-            if f.suffix.lower() in SUPPORTED_EXTS
-            and (settings.show_hidden or not settings.is_hidden(f))
+            f for f in files if is_image_name(f.name) and settings.visible(f)
         ]
         directory = valid[0].parent if valid else Path.cwd()
         state = cls(directory=directory, images=valid)
