@@ -346,7 +346,7 @@ class HelpOverlay(_BaseOverlay):
             ("↑ ↓ ← →",     "pan when zoomed"),
         ]),
         ("BROWSE", [
-            ("o",            "toggle overlay browser"),
+            ("o",            "overlay browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
             ("H / L (in browser)", "back / forward through visited dirs"),
@@ -358,6 +358,9 @@ class HelpOverlay(_BaseOverlay):
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
             ("/",            "filter entries"),
+            ("on om os oe",  "sort: name, modified, size, ext"),
+            ("oN oM oS oE",  "same sort the other way round"),
+            ("or",           "reverse the sort"),
             ("Ctrl+H",       "toggle hidden files"),
             ("Esc / q (in browser)", "close browser"),
         ]),
@@ -1155,6 +1158,8 @@ class MainWindow(QMainWindow):
         self._embedded_browser.directory_selected.connect(self._on_embedded_dir)
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
         self._embedded_browser.dismissed.connect(self._close_browser)
+        self._sidebar.sort_changed.connect(self._embedded_browser.resort)
+        self._embedded_browser.sort_changed.connect(self._sidebar.resort)
 
         self._sidebar_sep = QWidget()
         self._sidebar_sep.setFixedWidth(1)
