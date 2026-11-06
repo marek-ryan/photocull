@@ -213,12 +213,15 @@ class ThumbBar(QScrollArea):
 
     def insert(self, paths) -> None:
         """Add cells for photos new to the list, the rest left as they are.
-        The cells in view stay in view when some land before them."""
+        Scrolled along, the cells in view stay put when some land before
+        them; at the start of the strip the new ones show up in view."""
         at = {p: i for i, p in enumerate(self.state.images)}
         bar = self.horizontalScrollBar()
         pitch = CELL_W + self._layout.spacing()
-        first = max(0, (bar.value() - self._layout.contentsMargins().left()) // pitch)
-        anchor = self._cells[first].path if first < len(self._cells) else None
+        # The first cell wholly in view, not the sliver of one cut off at the edge.
+        first = max(0, -(-(bar.value() - self._layout.contentsMargins().left()) // pitch))
+        anchor = (self._cells[first].path
+                  if bar.value() and first < len(self._cells) else None)
         for idx in sorted(at[p] for p in paths if p in at):
             cell = self._make_cell(idx, self.state.images[idx])
             self._layout.insertWidget(idx, cell)

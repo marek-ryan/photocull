@@ -335,12 +335,20 @@ def test_the_strip_does_not_slide_when_photos_land_before_its_view(live, open_wi
     win.show()
     QApplication.processEvents()
     bar = win.thumb_bar.horizontalScrollBar()
-    bar.setValue(bar.maximum())
+    cells = win.thumb_bar._cells
+    pitch = cells[1].x() - cells[0].x()
+    bar.setValue(3 * pitch + 20)   # IMG_20 cut off at the left, IMG_19 the first whole cell
     QApplication.processEvents()
-    pitch = win.thumb_bar._cells[1].x() - win.thumb_bar._cells[0].x()
     before = bar.value()
-    shot(folder, "IMG_new.jpg", 50, size=(160, 120))
-    assert wait_for(lambda: len(win.state.images) == 25)
+    shot(folder, "IMG_new.jpg", 50, size=(160, 120))      # first in the strip
+    shot(folder, "IMG_20b.jpg", 20, size=(160, 120))      # between the sliver and IMG_19
+    shot(folder, "IMG_new3.jpg", 5, size=(160, 120))      # past the view
+    assert wait_for(lambda: len(win.state.images) == 27)
     QApplication.processEvents()
-    assert bar.value() == before + pitch
+    assert bar.value() == before + 2 * pitch
+    bar.setValue(0)
+    shot(folder, "IMG_top.jpg", 55, size=(160, 120))
+    assert wait_for(lambda: len(win.state.images) == 28)
+    QApplication.processEvents()
+    assert bar.value() == 0 and cells[0].path.name == "IMG_top.jpg"
     win.hide()
