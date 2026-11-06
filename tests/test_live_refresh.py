@@ -162,6 +162,39 @@ def test_a_folder_that_went_away_keeps_its_photos_and_marks(win, photos, tmp_pat
     assert session.restore(AppState.from_directory(photos))[0] == 1
 
 
+def test_an_unmount_keeps_the_photos_and_their_saved_marks(win, photos, tmp_path):
+    st = win.state
+    marked, picked = st.images[:2]
+    st.toggle_delete(marked)
+    st.toggle_select(picked, Mark.SELECT_A)
+    win._save_session()
+    ticks = []
+    win._relist_timer.timeout.connect(lambda: ticks.append(1))
+    card = tmp_path / "card"
+    photos.rename(card)
+    photos.mkdir()                       # the bare mount point left behind
+    assert wait_for(lambda: ticks)
+    idle(0.2)
+    assert len(st.images) == 6
+    assert st.marks == {marked: Mark.DELETE} and st.selections == {picked: Mark.SELECT_A}
+    photos.rmdir()
+    card.rename(photos)                  # mounted again
+    idle(0.3)
+    assert len(st.images) == 6 and len(st.marks) == 1 and len(st.selections) == 1
+    assert session.restore(AppState.from_directory(photos))[:2] == (1, 1)
+
+
+def test_every_photo_deleted_outside_the_app_drops_out(win, photos):
+    st = win.state
+    st.toggle_delete(st.images[0])
+    win._save_session()
+    for path in list(st.images):
+        path.unlink()
+    assert wait_for(lambda: not st.images)
+    assert not st.marks
+    assert session.restore(AppState.from_directory(photos))[2] == {}
+
+
 def test_a_folder_back_after_a_while_is_watched_again(win, photos, tmp_path):
     card = tmp_path / "card"
     shutil.copytree(photos, card)

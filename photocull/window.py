@@ -999,6 +999,7 @@ class MainWindow(QMainWindow):
         self._folder_check.setInterval(FOLDER_CHECK_MS)
         self._folder_check.timeout.connect(self._check_folders)
         self._folder_ids: dict[str, tuple] = {}   # watched folder -> the directory it was then
+        self._listed_id: tuple | None = None   # the open folder's directory when last listed
         self._arriving: dict[Path, tuple] = {}   # new file -> (stat last seen, since when)
         self._session_carried: dict = {}
         self._session_carried_dir: Path | None = None
@@ -2016,12 +2017,15 @@ class MainWindow(QMainWindow):
 
     # ── live refresh ──────────────────────────────────────────────────────────
 
-    def _watch_folder(self) -> bool:
+    def _watch_folder(self, listed: bool = True) -> bool:
         """Watch the open folder and every photo's own folder, so files that
         come and go in a subfolder open are seen too. True when a folder
-        got watched that was not before."""
+        got watched that was not before. `listed` says the open folder was
+        just listed, so the directory now at its path is the one shown."""
         if not settings.live_refresh:
             return False
+        if listed:
+            self._listed_id = _dir_id(str(self.state.directory))
         if not self._folder_check.isActive():
             self._folder_check.start()
         want = {str(self.state.directory)}
@@ -2043,7 +2047,7 @@ class MainWindow(QMainWindow):
         """The watch lets go of a folder that is deleted or unmounted, and
         holds on to one moved away; neither says when the folder is back.
         Look for it, and list what it holds then."""
-        if self._watch_folder():
+        if self._watch_folder(listed=False):
             self._on_folder_changed()
 
     def _on_folder_changed(self, _path: str = "") -> None:
@@ -2071,9 +2075,13 @@ class MainWindow(QMainWindow):
         directory = self.state.directory
         if not os.access(directory, os.R_OK | os.X_OK):
             return   # unmounted or gone: no sign that any photo left
+        here = _dir_id(str(directory))
+        listed = AppState.from_directory(directory).images
+        if not listed and here != self._listed_id:
+            return   # the bare mount point an unmount leaves, or an empty folder made in its place
+        self._listed_id = here
         self._leave_watch.check()   # what a drop moved away stays a drop
         self._drop_gone()
-        listed = AppState.from_directory(directory).images
         present = set(listed)
         gone = [p for p in self.state.full_images or self.state.images
                 if p not in present and not p.exists()]
