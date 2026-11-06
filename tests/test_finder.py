@@ -55,6 +55,10 @@ def test_a_basename_match_beats_the_same_match_in_a_parent():
     assert ranked(index, "tatry") == ["2023/trips/tatry", "tatry/IMG_1.jpg"]
 
 
+def test_an_early_letter_at_a_word_start_beats_a_later_one():
+    assert ranked(index_of("beta/", "alpha/"), "a") == ["alpha", "beta"]
+
+
 def test_shorter_paths_break_ties():
     index = index_of("a/b/c/lisbon/", "a/lisbon/", "a/b/lisbon/")
     assert ranked(index, "lisbon") == ["a/lisbon", "a/b/lisbon", "a/b/c/lisbon"]

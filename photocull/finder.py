@@ -195,27 +195,39 @@ def _score(text: str, marks) -> int:
     return score
 
 
-def _align(query: str, find: str, text: str, base: int) -> tuple[int, tuple[int, ...]]:
-    """Best of two placements: the rightmost tight one, which leans toward
-    the basename, and the last unbroken run of the whole query."""
-    end = len(find)
-    for c in reversed(query):
-        end = find.rfind(c, 0, end)
-    marks, j = [], end
+def _greedy(query: str, find: str, j: int) -> tuple[int, ...] | None:
+    marks = []
     for c in query:
         j = find.find(c, j)
+        if j < 0:
+            return None
         marks.append(j)
         j += 1
-    best = (_score(text, marks), tuple(marks))
+    return tuple(marks)
+
+
+def _tight(query: str, find: str, start: int, end: int) -> tuple[int, ...]:
+    """The latest start that still fits before end, then greedy from there."""
+    for c in reversed(query):
+        end = find.rfind(c, start, end)
+    return _greedy(query, find, end)
+
+
+def _align(query: str, find: str, text: str, base: int) -> tuple[int, tuple[int, ...]]:
+    """
+    Best of a few placements rather than fzf's full alignment, which costs
+    too much in Python: the rightmost tight one, the first one inside the
+    basename, and the last unbroken run of the whole query.
+    """
+    tries = [_tight(query, find, 0, len(find))]
+    named = _greedy(query, find, base)
+    if named and named[0] != tries[0][0]:
+        tries.append(_tight(query, find, base, named[-1] + 1))
     run = find.rfind(query)
-    if run >= 0 and run != marks[0]:
-        whole = tuple(range(run, run + len(query)))
-        score = _score(text, whole)
-        if score > best[0]:
-            best = (score, whole)
-    if best[1][0] >= base:
-        best = (best[0] + _BASENAME, best[1])
-    return best
+    if run >= 0 and all(run != t[0] for t in tries):
+        tries.append(tuple(range(run, run + len(query))))
+    score, marks = max((_score(text, t) + (_BASENAME if t[0] >= base else 0), t) for t in tries)
+    return score, marks
 
 
 def _pattern(query: str):
