@@ -652,7 +652,7 @@ class _Cell(NamedTuple):
 
 @lru_cache(maxsize=None)
 def _title_font() -> QFont:
-    font = QFont(_font(10))
+    font = QFont(_font(11))
     font.setWeight(QFont.Weight.Black)
     font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1)
     return font
@@ -666,14 +666,15 @@ class _MarksPopup(QWidget):
     "+N more" line, never cut off. Display only: the browser keeps the keys.
     """
 
-    _HDR_H = 24
-    _ROW_H = 22
-    _PAD = 10
-    _VPAD = 4
-    _KEY_W = 14
-    _GAP = 10       # key to path
-    _COL_GAP = 24
-    _MIN_PATH = 90  # narrowest path column before marks go to "+N more"
+    _HDR_H = 27
+    _ROW_H = 26
+    _PAD = 12
+    _VPAD = 5
+    _KEY_W = 16
+    _GAP = 12       # key to path
+    _COL_GAP = 28
+    _MIN_PATH = 100  # narrowest path column before marks go to "+N more"
+    _PX = 13
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -688,7 +689,7 @@ class _MarksPopup(QWidget):
     def show_marks(self, title: str, marks: list[tuple[str, str, bool]], empty: str,
                    area: QRect, min_w: int) -> None:
         """Marks are (key, path, is current dir). The popup sits on area's bottom-left."""
-        fm = _metrics(11)
+        fm = _metrics(self._PX)
         self._title, self._cells, self._more = title, [], ""
         self._note = "" if marks else empty
         title_w = self._title_width() + 2 * self._PAD
@@ -748,7 +749,7 @@ class _MarksPopup(QWidget):
         p.drawText(hdr.adjusted(self._PAD, 0, -self._PAD, 0), _ALIGN, self._title)
 
         if self._note:
-            p.setFont(_font(11))
+            p.setFont(_font(self._PX))
             p.setPen(QColor(theme.fg_dim_hex))
             p.drawText(QRect(self._PAD, self._HDR_H + self._VPAD,
                              self.width() - 2 * self._PAD, self._ROW_H), _ALIGN, self._note)
@@ -757,19 +758,19 @@ class _MarksPopup(QWidget):
                 p.fillRect(cell.rect.adjusted(-self._PAD // 2, 0, self._PAD // 2, 0),
                            QColor("#12122a"))
             key_c = theme.pick_color_hex if cell.current else theme.accent_hex
-            bold = QFont(_font(11))
+            bold = QFont(_font(self._PX))
             bold.setBold(True)
             p.setFont(bold)
             p.setPen(QColor(key_c))
             p.drawText(QRect(cell.rect.x(), cell.rect.y(), self._KEY_W, self._ROW_H),
                        _ALIGN, cell.key)
-            p.setFont(_font(11))
+            p.setFont(_font(self._PX))
             p.setPen(QColor("#ffffff" if cell.current else theme.fg_dir_hex))
             x = cell.rect.x() + self._KEY_W + self._GAP
             p.drawText(QRect(x, cell.rect.y(), cell.rect.right() + 1 - x, self._ROW_H),
                        _ALIGN, cell.text)
         if self._more:
-            p.setFont(_font(11))
+            p.setFont(_font(self._PX))
             p.setPen(QColor(theme.fg_dim_hex))
             p.drawText(self._more_rect, _ALIGN, self._more)
         p.setPen(QColor(theme.border_hex))

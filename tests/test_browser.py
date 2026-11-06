@@ -1802,7 +1802,7 @@ def test_the_overlay_previews_with_the_window_loader(win):
 
 @pytest.mark.parametrize("where", ["sidebar", "overlay"])
 def test_the_marks_popup_floats_above_the_thumbnail_strip(win, folder, monkeypatch, where):
-    deep = folder / "a folder name long enough to need more room than the sidebar has"
+    deep = folder / "a folder name too long for the sidebar"
     deep.mkdir()
     monkeypatch.setattr(browser_module, "_MARKS", {
         ch: deep if i % 2 else folder for i, ch in enumerate(string.ascii_lowercase[:14])})
