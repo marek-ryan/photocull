@@ -10,6 +10,17 @@ def _base(var: str, fallback: str) -> Path:
     return Path(value) if os.path.isabs(value) else Path.home() / fallback
 
 
+def tilde(path: Path) -> str:
+    """`path` with the home folder written as ~."""
+    home = Path.home()
+    if path == home:
+        return "~"
+    try:
+        return "~/" + path.relative_to(home).as_posix()
+    except ValueError:
+        return str(path)
+
+
 CACHE = _base("XDG_CACHE_HOME", ".cache") / "photocull"
 DATA = _base("XDG_DATA_HOME", ".local/share") / "photocull"
 

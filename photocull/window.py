@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker, sibling
 from . import settings, theme
+from .paths import tilde
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
 from .grid_panel import GridPanel, next_section, section_of, section_title
@@ -2892,7 +2893,7 @@ class MainWindow(QMainWindow):
         pos = f"{active_idx + 1}/{n}" if active_idx is not None else f"—/{n}"
         d = self.state.delete_count()
         slot_mode = self._slot_mode[self.active_panel]
-        parts = [str(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
+        parts = [tilde(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
         if self.state.recursive:
             parts[0] += "  (+ subfolders)"
             if active_idx is not None and active_idx < n:
@@ -2928,7 +2929,23 @@ class MainWindow(QMainWindow):
         if d:
             parts.append(f"{d} marked x — Ctrl+D confirms")
         parts.append("? help")
-        self._status.showMessage("   |   ".join(parts))
+        self._status.showMessage(self._fit_status(parts))
+
+    def _fit_status(self, parts: list) -> str:
+        """The parts joined. Past the bar's width the folder gives way, elided
+        from the left, so what follows it stays in view."""
+        msg = "   |   ".join(parts)
+        fm = self._status.fontMetrics()
+        over = fm.horizontalAdvance(msg) - (self.width() - 24)   # size grip, margins
+        if over > 0:
+            room = max(fm.horizontalAdvance(parts[0]) - over, fm.horizontalAdvance("…"))
+            head = fm.elidedText(parts[0], Qt.TextElideMode.ElideLeft, room)
+            msg = "   |   ".join([head, *parts[1:]])
+        return msg
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_status()   # the folder gets more room, or less
 
     # ── navigation (image mode) ───────────────────────────────────────────────
 
