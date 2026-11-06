@@ -283,6 +283,37 @@ def test_a_modifier_pressed_on_its_own_keeps_the_chord_waiting(browser, tree, pr
     assert browser.parent().keys == []
 
 
+def shown_text(label) -> str:
+    """What a label paints, where its text() keeps the whole string."""
+    return QLabel.text(label)
+
+
+def test_the_header_shortens_home_and_cuts_the_path_from_the_left(browser, tmp_path):
+    rounds = tmp_path / "home" / "Documents" / "Data (Sync)" / "Design rounds" / "Atlas"
+    deep = rounds / "2026-11-05-grid-bands-round-2"
+    deep.mkdir(parents=True)
+    browser.set_directory(deep)
+    settle()
+    label = browser._path_lbl
+    assert label.text() == "~/Documents/Data (Sync)/Design rounds/Atlas/2026-11-05-grid-bands-round-2"
+    assert shown_text(label).endswith("round-2")
+    assert label.fontMetrics().horizontalAdvance(shown_text(label)) <= label.width()
+    if isinstance(browser, FileBrowserWidget):
+        assert shown_text(label).startswith("…")
+    browser.set_directory(tmp_path / "home")
+    settle()
+    assert shown_text(label) == "~"
+
+
+def test_a_long_path_never_widens_the_header(browser, tmp_path):
+    deep = tmp_path / ("x" * 80) / ("y" * 80) / ("z" * 80)
+    deep.mkdir(parents=True)
+    browser.set_directory(deep)
+    settle()
+    assert browser._hdr.minimumSizeHint().width() < 300
+    assert shown_text(browser._path_lbl).endswith("z" * 10)
+
+
 def test_the_header_names_the_sort_unless_it_is_by_name(browser, tree):
     assert not browser._sort_lbl.isVisible()
     type_keys(browser, "om")

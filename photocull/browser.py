@@ -533,6 +533,43 @@ class _FolderList(QAbstractScrollArea):
         p.drawText(rect, _ALIGN, text)
 
 
+class _Elided(QLabel):
+    """
+    One line cut to the room it has, so a long one never widens the window.
+    text() keeps the whole line; QLabel.text() is what is shown.
+    """
+
+    def __init__(self, text: str = "", mode=Qt.TextElideMode.ElideRight):
+        super().__init__()
+        self._mode = mode
+        self._full = ""
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:
+        self._full = text
+        self._fit()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(1, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.ensurePolished()
+        fm = self.fontMetrics()
+        room = self.contentsRect().width() - fm.horizontalAdvance("x")   # QLabel's indent
+        shown = self._full
+        if fm.horizontalAdvance(shown) > room:
+            shown = fm.elidedText(shown, self._mode, max(0, room))
+        if shown != QLabel.text(self):
+            super().setText(shown)
+
+
 class _Preview(QWidget):
     """The hovered image: its thumbnail fit to the pane, the name and sizes under it."""
 
@@ -924,9 +961,8 @@ class _BrowserBase(QWidget):
         hdr, hl = self._bar(36, self._HDR)
         hl.setSpacing(self._HDR_GAP)
         self._mode_lbl = QLabel()
-        self._path_lbl = QLabel()
+        self._path_lbl = _Elided(mode=Qt.TextElideMode.ElideLeft)   # the folder it ends in stays
         self._path_lbl.setStyleSheet(f"color:{self._DIM};font:13px 'JetBrains Mono';")
-        self._path_lbl.setMinimumWidth(0)
         self._sort_lbl = QLabel()
         hl.addWidget(self._mode_lbl)
         hl.addWidget(self._path_lbl, 1)
@@ -937,9 +973,8 @@ class _BrowserBase(QWidget):
         fl.setSpacing(4)
         sl = QLabel("filter")
         sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._ftxt = QLabel("")
+        self._ftxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
         self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._ftxt.setMinimumWidth(0)
         fl.addWidget(sl)
         fl.addWidget(self._ftxt, 1)
 
@@ -948,9 +983,8 @@ class _BrowserBase(QWidget):
         fl.setSpacing(4)
         sl = QLabel("/")
         sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._stxt = QLabel("")
+        self._stxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
         self._stxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._stxt.setMinimumWidth(0)
         self._sinfo = QLabel("")
         self._sinfo.setStyleSheet(f"color:{self._DIM};font:12px 'JetBrains Mono';")
         fl.addWidget(sl)
@@ -962,9 +996,8 @@ class _BrowserBase(QWidget):
         nl.setSpacing(4)
         nprompt = QLabel("mkdir")
         nprompt.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._ntxt = QLabel("")
+        self._ntxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
         self._ntxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._ntxt.setMinimumWidth(0)
         self._nerr = QLabel("")
         self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';")
         nl.addWidget(nprompt)
@@ -1018,7 +1051,7 @@ class _BrowserBase(QWidget):
         self._mode_lbl.setStyleSheet(
             f"color:{accent};font:900 11px 'JetBrains Mono';letter-spacing:2px;"
         )
-        self._path_lbl.setText(str(self._current))
+        self._path_lbl.setText(_tilde(self._current))
         sort = _SORT_NAMES.get((settings.browser_sort, settings.browser_sort_reverse), "")
         self._sort_lbl.setText(sort)
         self._sort_lbl.setStyleSheet(f"color:{theme.accent_hex};font:11px 'JetBrains Mono';")
@@ -1053,7 +1086,7 @@ class _BrowserBase(QWidget):
         self._marks_panel.hide()
         self._ftxt.setText("")
         self._cursor = 0
-        self._path_lbl.setText(str(path))
+        self._path_lbl.setText(_tilde(path))
         self._scan()
         if came_from != path and came_from.parent == path:
             self._hover(came_from)
