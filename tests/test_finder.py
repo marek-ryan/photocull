@@ -208,6 +208,18 @@ def test_walks_stop_when_canceled(walk, files):
     assert list(walk(files, False, cancel)) == []
 
 
+def test_a_find_from_the_root_skips_the_kernel_folders(monkeypatch):
+    monkeypatch.setattr(finder, "_fd", lambda: "fd")
+    cmd = finder.fd_command(Path("/"), False)
+    assert all(f"/{name}" in cmd for name in finder.KERNEL)
+    assert "/proc" not in finder.fd_command(Path("/home"), False)
+    cancel = threading.Event()
+    first = next(finder.walk_python(Path("/"), False, cancel))
+    cancel.set()
+    names = {path for path, _ in first if "/" not in path}
+    assert names and not names & set(finder.KERNEL)
+
+
 def test_the_python_walk_is_used_without_fd(monkeypatch, files):
     monkeypatch.setattr(finder, "_fd", lambda: None)
     monkeypatch.setattr(finder, "walk_fd", lambda *a: pytest.fail("ran fd"))

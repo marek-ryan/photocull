@@ -19,6 +19,7 @@ from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 from .state import SUPPORTED_EXTS
 
 SKIP = ("node_modules", "__pycache__")
+KERNEL = ("proc", "sys", "dev", "run")   # skipped in a find from /
 TOP = 200
 _RERANK = 1000      # matches fully scored when there are more than this
 _CHUNK = 2000
@@ -59,16 +60,22 @@ def _chunks(items, cancel: threading.Event):
         yield batch
 
 
-def walk_fd(root: Path, hidden: bool, cancel: threading.Event):
+def fd_command(root: Path, hidden: bool) -> list[str]:
     cmd = [_fd(), "-I", "-a", "-t", "d", "-t", "f"]
     for name in SKIP:
         cmd += ["-E", name]
+    if root == Path("/"):
+        for name in KERNEL:
+            cmd += ["-E", f"/{name}"]   # a leading slash ties the glob to the root
     if hidden:
         cmd.append("-H")
-    cmd += [".", str(root)]
+    return cmd + [".", str(root)]
+
+
+def walk_fd(root: Path, hidden: bool, cancel: threading.Event):
     prefix = str(root).rstrip("/") + "/"
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            text=True, errors="surrogateescape")
+    proc = subprocess.Popen(fd_command(root, hidden), stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, errors="surrogateescape")
 
     def entries():
         for line in proc.stdout:
@@ -101,9 +108,10 @@ def walk_python(root: Path, hidden: bool, cancel: threading.Event):
                     found = list(it)
             except OSError:
                 continue
+            skip = KERNEL if top == "/" else ()
             for e in found:
                 name = e.name
-                if not hidden and name.startswith("."):
+                if (not hidden and name.startswith(".")) or name in skip:
                     continue
                 try:
                     if e.is_dir(follow_symlinks=False):
