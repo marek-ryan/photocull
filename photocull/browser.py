@@ -352,6 +352,8 @@ class _FolderList(QAbstractScrollArea):
 
 # ── Browser base ──────────────────────────────────────────────────────────────
 
+_FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}   # with Ctrl
+
 class _BrowserBase(QWidget):
     """
     State, keys and the header/prompt bars shared by both browsers.
@@ -749,13 +751,11 @@ class _BrowserBase(QWidget):
 
     # ── find ──────────────────────────────────────────────────────────────────
 
-    _FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}
-
     def _find_key(self, event: QKeyEvent) -> None:
         key, text = event.key(), event.text()
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            if key in self._FIND_STEPS:
-                self._move_hit(self._FIND_STEPS[key])
+            if key in _FIND_STEPS:
+                self._move_hit(_FIND_STEPS[key])
             else:
                 event.ignore()   # Ctrl+H shows hidden files and finds again
         elif key == Qt.Key.Key_Escape:

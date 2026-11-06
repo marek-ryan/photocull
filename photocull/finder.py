@@ -35,7 +35,8 @@ def _fd() -> str | None:
     if not exe:
         return None
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                             timeout=5, check=False).stdout
         return exe if int(out.split()[1].split(".")[0]) >= 9 else None
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
