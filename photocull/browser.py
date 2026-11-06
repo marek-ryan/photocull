@@ -165,6 +165,7 @@ class _FolderList(QAbstractScrollArea):
         self._cursor_bg = cursor   # () -> color of the cursor row, read at paint time
         self._rows: list[_Row] = []
         self._cursor = -1
+        self._shown = -1    # row kept in view, scrolled to again on a resize
         self._note: tuple[str, int, int] | None = None   # text, px, padding
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.viewport().setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -183,6 +184,7 @@ class _FolderList(QAbstractScrollArea):
         """Note is shown in place of the rows when there are none."""
         self._rows = rows
         self._cursor = cursor
+        self._shown = -1
         self._note = note
         self._update_range()
         self.viewport().update()
@@ -193,6 +195,7 @@ class _FolderList(QAbstractScrollArea):
         self.viewport().update()
 
     def scroll_to(self, index: int) -> None:
+        self._shown = index
         if not 0 <= index < len(self._rows):
             return
         bar = self.verticalScrollBar()
@@ -225,6 +228,8 @@ class _FolderList(QAbstractScrollArea):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._update_range()
+        # A list filled while hidden was scrolled against its old height
+        self.scroll_to(self._shown)
 
     # ── painting ──────────────────────────────────────────────────────────────
 

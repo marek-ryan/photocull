@@ -376,6 +376,37 @@ def test_overlay_parent_pane_scrolls_to_the_current_folder(browser, tree):
     assert painted(browser, theme.bg_parent_sel)
 
 
+def reopen(browser, height, path):
+    """Close the browser, resize the window, then open it on path, as the window does."""
+    host = browser.parent()
+    browser.hide()
+    browser.setParent(None)
+    host.resize(host.width(), height)
+    settle()
+    browser.set_directory(path)
+    host.layout().addWidget(browser)
+    browser.show()
+    settle()
+
+
+def test_a_folder_listed_while_closed_scrolls_its_cursor_in_at_the_new_size(browser, tree):
+    for i in range(400):
+        (tree / "big" / f"d{i:03d}").mkdir(parents=True)
+    reopen(browser, 1000, tree / "big" / "d300")
+    reopen(browser, 700, tree / "big")
+    assert hovered(browser) == tree / "big" / "d300" and cursor_on_screen(browser)
+
+
+@overlay_only
+def test_overlay_parent_pane_listed_while_closed_shows_the_current_folder(browser, tree):
+    for i in range(400):
+        (tree / "big" / f"d{i:03d}").mkdir(parents=True)
+    reopen(browser, 1000, tree / "big")
+    browser.set_directory(tree / "big" / "d300")
+    reopen(browser, 500, tree / "big" / "d300")
+    assert painted(browser, theme.bg_parent_sel)
+
+
 def test_a_big_folder_does_not_cost_a_widget_per_row(browser, tree):
     for i in range(500):
         (tree / "big" / f"d{i:03d}").mkdir(parents=True)
