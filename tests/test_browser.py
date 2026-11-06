@@ -1977,8 +1977,10 @@ def test_the_sidebar_follows_the_focus_between_panels(beside):
     assert left != right and photo(beside) == right and follows(beside)
     press(beside, Qt.Key.Key_H, mods=CTRL)
     assert beside.active_panel == 0 and photo(beside) == left and follows(beside)
-    press(beside, Qt.Key.Key_Tab)
+    send(beside, Qt.Key.Key_Tab)   # a real key: Qt's focus chain sees Tab first
     assert beside.active_panel == 1 and photo(beside) == right and follows(beside)
+    send(beside, Qt.Key.Key_Backtab, mods=SHIFT)
+    assert beside.active_panel == 0 and photo(beside) == left and follows(beside)
 
 
 def test_the_sidebar_follows_while_a_message_is_up(beside):
@@ -2068,9 +2070,107 @@ def test_a_focused_sidebar_is_not_moved_by_the_main_view(beside):
     press(beside, Qt.Key.Key_H, mods=CTRL)
     assert beside._sidebar_has_focus()
     cursor = bar._cursor
-    beside.thumb_bar.image_selected.emit(20)
+    beside._jump_panel(beside.active_panel, 20)   # as a landing after a relist does
     assert photo(beside) == beside.state.images[20]
     assert bar._cursor == cursor and beside._sidebar_has_focus()
+
+
+def test_a_strip_click_moves_a_focused_sidebar_too(beside):
+    bar = focus_sidebar(beside)
+    beside.thumb_bar.image_selected.emit(20)
+    clicked = beside.state.images[20]
+    assert photo(beside) == clicked == hovered(bar) and beside._sidebar_has_focus()
+    send(bar, Qt.Key.Key_J, "j")   # on from the photo clicked, not the row before it
+    assert photo(beside) == hovered(bar) == clicked.with_name("IMG_10.jpg")
+
+
+def test_enter_in_the_sidebar_puts_its_cursor_on_the_photo_it_opens(open_window, rounds):
+    win = opened(open_window(rounds / "round-1"))
+    bar = focus_sidebar(win)
+    for _ in range(3):
+        send(bar, Qt.Key.Key_K, "k")
+    assert hovered(bar) == rounds and photo(win) == rounds / "round-1" / "A.png"
+    send(bar, Qt.Key.Key_Return)   # the folder again: it opens on its newest
+    assert photo(win) == rounds / "round-1" / "C.png" and follows(win)
+    (rounds / "top.png").unlink()
+    win._toggle_sidebar()
+    send(bar, Qt.Key.Key_H, "h")
+    assert hovered(bar) == rounds / "round-1"
+    before = nav_state()
+    send(bar, Qt.Key.Key_Return, mods=SHIFT)   # with its rounds
+    assert win.state.directory == rounds and win.state.recursive
+    assert photo(win) == rounds / "round-2" / "C.png" and follows(win)
+    assert nav_state() == before
+
+
+@pytest.mark.parametrize("key, text, mods, recursive", [
+    (Qt.Key.Key_E, "e", NONE, False), (Qt.Key.Key_E, "E", SHIFT, True)])
+def test_e_in_the_sidebar_takes_it_into_the_folder_it_opens(open_window, rounds,
+                                                            key, text, mods, recursive):
+    win = opened(open_window(rounds / "round-1"))
+    bar = focus_sidebar(win)
+    send(bar, Qt.Key.Key_H, "h")
+    hover(bar, rounds / "round-2")
+    send(bar, key, text, mods)
+    assert win.state.directory == rounds / "round-2" and win.state.recursive == recursive
+    assert photo(win) == rounds / "round-2" / "C.png" and follows(win)
+    press(win, Qt.Key.Key_K, "k")
+    assert photo(win) == rounds / "round-2" / "B.png" and follows(win)
+    win._toggle_sidebar()
+    back(bar)
+    assert bar._current == rounds   # the open was a visit, as l is
+
+
+def test_gj_in_the_main_view_takes_the_sidebar_along(open_window, rounds):
+    win = opened(open_window(rounds / "round-1"))
+    win._toggle_sidebar()
+    win.setFocus()
+    assert follows(win)
+    before = nav_state()
+    press(win, Qt.Key.Key_G, "g")
+    press(win, Qt.Key.Key_J, "j")
+    assert win.state.directory == rounds / "round-2" and follows(win)
+    assert nav_state() == before
+    win._toggle_sidebar()
+    send(win._sidebar, Qt.Key.Key_H, "h")
+    send(win._sidebar, Qt.Key.Key_H, "h")
+    win.setFocus()
+    press(win, Qt.Key.Key_G, "g")
+    press(win, Qt.Key.Key_K, "k")   # browsed away, so it stays
+    assert win.state.directory == rounds / "round-1" and win._sidebar._current == rounds.parent
+
+
+def unsaved_hidden_toggle(monkeypatch):
+    monkeypatch.setattr(settings, "set_show_hidden",
+                        lambda value: setattr(settings, "show_hidden", value))
+
+
+def test_hiding_the_round_the_sidebar_followed_into_moves_it_on(open_window, rounds,
+                                                                monkeypatch):
+    monkeypatch.setattr(settings, "show_hidden", True)
+    unsaved_hidden_toggle(monkeypatch)
+    secret = rounds / ".secret" / "S.png"
+    secret.parent.mkdir()
+    save_photo(scene(60, (64, 48)), secret)   # the newest by file time
+    win = opened(open_window(rounds, recursive=True))
+    win._toggle_sidebar()
+    win.setFocus()
+    assert photo(win) == secret and follows(win)
+    win._toggle_hidden()
+    assert photo(win) == rounds / "top.png" and follows(win)
+    press(win, Qt.Key.Key_K, "k")
+    assert photo(win) == rounds / "round-2" / "C.png" and follows(win)
+
+
+def test_showing_a_hidden_photo_under_the_panel_moves_the_sidebar_onto_it(beside, shots,
+                                                                        monkeypatch):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    unsaved_hidden_toggle(monkeypatch)
+    hidden = shots / ".IMG_99.jpg"
+    save_photo(scene(99, (64, 48)), hidden, taken="2025:06:14 12:00:00")
+    assert settings.show_hidden is False and photo(beside) == shots / "IMG_29.jpg"
+    beside._toggle_hidden()
+    assert photo(beside) == hidden and follows(beside)
 
 
 def test_b_and_o_open_on_the_photo_in_view(open_window, shots):

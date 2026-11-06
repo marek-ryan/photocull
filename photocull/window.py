@@ -1127,6 +1127,7 @@ class MainWindow(QMainWindow):
         label = "shown" if new_val else "hidden"
 
         # Re-scan preserving marks, selections and focus for files that still exist.
+        tracked = self._sidebar_tracks()
         old_marks = dict(self.state.marks)
         old_selections = dict(self.state.selections)
         old_sort = self.state.sort_key
@@ -1182,6 +1183,7 @@ class MainWindow(QMainWindow):
             self._embedded_browser.set_directory(self._embedded_browser._current)
         if self._sidebar.isVisible():
             self._sidebar.set_directory(self._sidebar._current)
+            self._carry_sidebar(tracked)   # onto a photo just shown, or out of a round just hidden
 
         if not restored:
             self._flash(f"Hidden files: {label}", 2000)
@@ -1448,6 +1450,7 @@ class MainWindow(QMainWindow):
         self._sigs.clear()
 
         # Different directory — full reload
+        tracked = self._sidebar_tracks()
         self._exit_all_modes()
         self._pending_op = None
         self._pending_sel = None
@@ -1477,6 +1480,7 @@ class MainWindow(QMainWindow):
         self.thumb_bar.rebuild()
         self._refresh_all()
         self._update_status()
+        self._carry_sidebar(tracked)   # gj / gk take it along to the next folder
         self._restore_session()
         self._prefetch_visible()
         self._watch_folder()
@@ -1538,17 +1542,33 @@ class MainWindow(QMainWindow):
             browser.set_directory(path.parent)
             browser.follow(path)
 
-    def _follow_photo(self) -> None:
-        """The sidebar's cursor goes to the photo in view, while the sidebar shows
-        the open folder or, in a tree open, a folder of the tree."""
+    def _sidebar_free(self, clicked: bool = False) -> bool:
+        """Whether the sidebar may be moved to the photo: it is up, picks no
+        destination and waits for no key. A focused one only for a strip click,
+        which is no move of its own."""
         bar = self._sidebar
-        if (not bar.isVisible() or self._sidebar_pick_mode or bar.owns_next_key()
-                or self._sidebar_has_focus()):
-            return
+        return (bar.isVisible() and not self._sidebar_pick_mode and not bar.owns_next_key()
+                and (clicked or not self._sidebar_has_focus()))
+
+    def _sidebar_tracks(self) -> bool:
+        """Whether the sidebar shows the photo's folder, the open folder or, in
+        a tree open, a folder of the tree."""
+        bar = self._sidebar
         path = self._current_path(self.active_panel)
-        if path is not None and (path.parent == bar._current
-                                 or self._lists(bar._current / path.name)):
-            bar.follow(path)
+        return path is not None and (path.parent == bar._current
+                                     or self._lists(bar._current / path.name))
+
+    def _follow_photo(self, clicked: bool = False) -> None:
+        """The sidebar's cursor goes to the photo in view while it tracks it."""
+        if self._sidebar_free(clicked) and self._sidebar_tracks():
+            self._sidebar.follow(self._current_path(self.active_panel))
+
+    def _carry_sidebar(self, tracked: bool) -> None:
+        """A sidebar that tracked the photo before a new open or a hidden toggle
+        goes to the photo now in view, wherever it sits."""
+        path = self._current_path(self.active_panel)
+        if tracked and path is not None and self._sidebar_free():
+            self._sidebar.follow(path)
 
     def _show_hovered(self, path: Path) -> None:
         """An open photo the focused sidebar's cursor lands on shows in the
@@ -1576,6 +1596,9 @@ class MainWindow(QMainWindow):
         self._sidebar.set_mode("open")
         self.load_path(path, recursive)
         self.setFocus()
+        if path == self.state.directory and path != self._sidebar._current:
+            self._sidebar.set_directory(path)   # e / E go in with it, a visit as l is
+        self._follow_photo()
 
     def _on_sidebar_dest(self, path: Path) -> None:
         op = self._pending_op
@@ -3039,6 +3062,7 @@ class MainWindow(QMainWindow):
         self._refresh_panel(slot)
         self._sync_thumb_selection()
         self._update_status()
+        self._follow_photo(clicked=True)
         self._update_info_overlay(slot)
 
     # ── grid mode ─────────────────────────────────────────────────────────────
@@ -3335,6 +3359,9 @@ class MainWindow(QMainWindow):
                 gp.set_selection(gp.selection)   # scrolls it into view; preview follows
 
     # ── keyboard ──────────────────────────────────────────────────────────────
+
+    def focusNextPrevChild(self, next: bool) -> bool:
+        return False   # Tab cycles the panels; Qt would hand the focus to the sidebar
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
