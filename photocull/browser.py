@@ -1133,6 +1133,8 @@ class _BrowserBase(QWidget):
         elif key == Qt.Key.Key_U and event.modifiers() & (
                 Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier):
             event.ignore()   # the window's: undo, or clear every selection
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in self._keys:
+            pass   # no bare key: Ctrl+N after a find must not open mkdir
         elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and key in self._shift_keys:
             self._shift_keys[key]()
         elif key in self._keys:

@@ -947,6 +947,26 @@ def test_ctrl_jkl_go_to_the_window(browser, tree):
     assert browser._cursor == 0 and browser._current == tree
 
 
+@pytest.mark.parametrize("key", [
+    Qt.Key.Key_N, Qt.Key.Key_E, Qt.Key.Key_F, Qt.Key.Key_O, Qt.Key.Key_M, Qt.Key.Key_G,
+    Qt.Key.Key_Q, Qt.Key.Key_Slash, Qt.Key.Key_Apostrophe])
+@pytest.mark.parametrize("mods", [CTRL, CTRL | SHIFT])
+def test_ctrl_with_a_key_the_browser_binds_bare_does_nothing(browser, tree, key, mods):
+    signals = []
+    for signal in (browser.dismissed, browser.directory_selected, browser.tree_selected):
+        signal.connect(lambda *a: signals.append(a))
+    send(browser, key, mods=mods)
+    assert not browser.owns_next_key() and not browser._nbar.isVisible()
+    assert not signals and browser.parent().keys == []
+    assert browser._current == tree and browser._cursor == 0
+
+
+def test_ctrl_d_and_ctrl_r_still_reach_the_window(browser, tree):
+    send(browser, Qt.Key.Key_D, mods=CTRL)
+    send(browser, Qt.Key.Key_R, mods=CTRL)
+    assert [k for k, _ in browser.parent().keys] == [Qt.Key.Key_D, Qt.Key.Key_R]
+
+
 def test_the_cursor_stays_in_view(browser, tree):
     for i in range(40):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
