@@ -66,8 +66,7 @@ def _keeper(group: list[Path], marked: set[Path]) -> Path:
     return sorted(group, key=rank)[0]
 
 
-def find(paths: list[Path], directory: Path,
-         marked: set[Path] | None = None) -> list[list[Path]]:
+def find(paths: list[Path], marked: set[Path] | None = None) -> list[list[Path]]:
     """Duplicate sets, each ordered with the keeper first. Sets of one are
     dropped, and no photo appears in two sets. `marked` names files the user has
     already condemned, so they are never chosen as the survivor."""
@@ -110,7 +109,7 @@ def find(paths: list[Path], directory: Path,
     # Re-encoded copies: the same picture, different bytes. A fingerprint match
     # only means "same scene", which is not enough to mark a file for deletion,
     # so the dimensions have to agree and the thumbnails have to actually match.
-    similar.load_dir(directory, unique)
+    similar.load_dir(unique)
     candidates = [p for p in unique if similar.informative(similar.hash_of(p))]
     dims = {p: _dimensions(p) for p in candidates}
     pixels: dict[Path, object] = {}

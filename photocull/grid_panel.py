@@ -220,7 +220,7 @@ class GridPanel(QWidget):
             self._groups = {}
             self._group_sig = None
             return
-        similar.load_dir(self.state.directory, images)
+        similar.load_dir(images)
         mode = settings.grouping(self.state.recursive)
         sig = (mode, self._thumbs_seen, hash(tuple(images)))
         if sig == self._group_sig:

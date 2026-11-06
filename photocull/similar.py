@@ -63,9 +63,9 @@ def _fingerprint(path: Path) -> tuple[bool, int | None]:
         return False, None
 
 
-def load_dir(directory: Path, paths: list[Path]) -> None:
-    """Fingerprint every photo that already has a cached thumbnail, in
-    `directory` and any folder below it. Each folder keeps its own store."""
+def load_dir(paths: list[Path]) -> None:
+    """Fingerprint every photo of `paths` that already has a cached thumbnail.
+    They may sit in several folders; each folder keeps its own store."""
     by_folder: dict[Path, list[Path]] = {}
     for path in paths:
         by_folder.setdefault(path.parent, []).append(path)

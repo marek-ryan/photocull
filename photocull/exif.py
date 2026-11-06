@@ -57,9 +57,9 @@ def _read(path: Path) -> tuple[bool, int | None]:
     return True, int(dt.strftime("%Y%m%d%H%M%S"))
 
 
-def load_dir(directory: Path, paths: list[Path]) -> None:
-    """Fill the cache for the photos of `directory` and any folder below it.
-    Each folder keeps its own store. Cheap to call repeatedly."""
+def load_dir(paths: list[Path]) -> None:
+    """Fill the cache for `paths`, which may sit in several folders. Each
+    folder keeps its own store. Cheap to call repeatedly."""
     by_folder: dict[Path, list[Path]] = {}
     for path in paths:
         by_folder.setdefault(path.parent, []).append(path)

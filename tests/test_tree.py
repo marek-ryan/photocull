@@ -519,14 +519,14 @@ def test_a_photo_landing_on_a_listed_namesake_reads_its_own_capture_time(
     os.utime(one, (1_750_000_000,) * 2)
     w = open_window(folder, recursive=True)
     monkeypatch.setattr(w, "_ask", lambda *_: True)
-    exif.load_dir(folder, w.state.images)
-    similar.load_dir(folder, w.state.images)
+    exif.load_dir(w.state.images)
+    similar.load_dir(w.state.images)
     old = similar.hash_of(two)
     assert exif.stamp(two) == 20260202090000 and old is not None
     w.state.toggle_select(one, Mark.SELECT_A)
     w._execute_file_op(two.parent, "move", Mark.SELECT_A)
     settle(w)
-    exif.load_dir(folder, w.state.images)
-    similar.load_dir(folder, w.state.images)
+    exif.load_dir(w.state.images)
+    similar.load_dir(w.state.images)
     assert exif.stamp(two) == 20260101080000
     assert similar.hash_of(two) != old

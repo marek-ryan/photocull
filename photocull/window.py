@@ -1787,7 +1787,7 @@ class MainWindow(QMainWindow):
         if path is None:
             return
         images = self.state.images
-        similar.load_dir(self.state.directory, images)
+        similar.load_dir(images)
         self._ensure_exif()
         days = ([exif.day_of(p) for p in images]
                 if settings.grouping(self.state.recursive) == "date" else None)
@@ -2382,7 +2382,7 @@ class MainWindow(QMainWindow):
     def _ensure_exif(self) -> None:
         """Grouping reads capture times; make sure they are cached before paint."""
         if settings.grouping(self.state.recursive) == "date" and self.state.images:
-            exif.load_dir(self.state.directory, self.state.full_images or self.state.images)
+            exif.load_dir(self.state.full_images or self.state.images)
 
     def _restore_session(self) -> bool:
         if not settings.persist_marks:
@@ -2468,7 +2468,7 @@ class MainWindow(QMainWindow):
         self._flash("Scanning for duplicates…", 30000)
         QApplication.processEvents()
         marked = {p for p in images if self.state.is_delete(p)}
-        sets = dupes.find(images, self.state.directory, marked)
+        sets = dupes.find(images, marked)
         paired = {p for group in sets for p in group}
         unscanned = sum(1 for p in images
                         if p not in paired and similar.hash_of(p) is None)

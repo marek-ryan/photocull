@@ -226,7 +226,7 @@ class AppState:
     def sort(self, key: SortKey) -> None:
         self.sort_key = key
         if key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST) and settings.date_source == "capture":
-            exif.load_dir(self.directory, self.full_images or self.images)
+            exif.load_dir(self.full_images or self.images)
         key_fn = _key_fn(key, self.directory)
         if self.recursive and settings.grouping(True) == "folder":
             key_fn = _by_folder(key_fn, self.full_images or self.images)
@@ -248,7 +248,7 @@ class AppState:
         target = self.full_images if self.full_images is not None else self.images
         if (self.sort_key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST)
                 and settings.date_source == "capture"):
-            exif.load_dir(self.directory, target + list(paths))
+            exif.load_dir(target + list(paths))
         key_fn = _key_fn(self.sort_key, self.directory)
         if self.recursive and settings.grouping(True) == "folder":
             _insert_banded(target, paths, key_fn)
