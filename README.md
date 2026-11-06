@@ -66,7 +66,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ## How it works
 
-- 9,340 lines of Python over 21 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- 9,344 lines of Python over 21 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
 - Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
 - Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. An edited file invalidates its own cache entries.
 - Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
@@ -95,7 +95,7 @@ python scripts/build_demo.py demo     # downloads 30 Unsplash photos
 photocull "demo/Pictures/Trip 2025"
 ```
 
-Tests: `pip install -e '.[test]'`, then `pytest`. 561 tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, panel keys, the 3-up layout, both folder browsers, the fuzzy finder, subfolder opens, live refresh, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
+Tests: `pip install -e '.[test]'`, then `pytest`. The tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, panel keys, the 3-up layout, both folder browsers, the fuzzy finder, subfolder opens, live refresh, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
 
 Optional:
 
