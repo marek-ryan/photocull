@@ -1,13 +1,22 @@
 import shutil
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
-from photocull import finder
+from photocull import finder, settings, theme
+from photocull.browser import FileBrowserWidget
 from photocull.finder import Finder, Index, Search
+
+from conftest import save_photo, scene
+from test_browser import (  # noqa: F401  (fixtures)
+    CTRL, browser, drawn, hex_color, hover, hovered, listed, overlay_only, pane, send,
+    settle as settle_ui, sidebar_only, tree, type_keys,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -148,7 +157,7 @@ def test_items_found_later_join_the_current_query_and_its_earlier_ones():
 # ── walks ─────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def tree(tmp_path):
+def files(tmp_path):
     root = tmp_path / "root"
     for rel in ("trips/tatry", "trips/node_modules/pkg", "src/__pycache__",
                 ".cache/thumbs", "trips/.edits"):
@@ -179,21 +188,21 @@ def walk(request, monkeypatch):
 
 
 @pytest.mark.parametrize("hidden", [False, True])
-def test_walks_list_folders_and_images_and_hidden_ones_only_when_shown(walk, tree, hidden):
-    found = {item for batch in walk(tree, hidden, threading.Event()) for item in batch}
+def test_walks_list_folders_and_images_and_hidden_ones_only_when_shown(walk, files, hidden):
+    found = {item for batch in walk(files, hidden, threading.Event()) for item in batch}
     assert found == (VISIBLE | HIDDEN if hidden else VISIBLE)
 
 
-def test_walks_stop_when_canceled(walk, tree):
+def test_walks_stop_when_canceled(walk, files):
     cancel = threading.Event()
     cancel.set()
-    assert list(walk(tree, False, cancel)) == []
+    assert list(walk(files, False, cancel)) == []
 
 
-def test_the_python_walk_is_used_without_fd(monkeypatch, tree):
+def test_the_python_walk_is_used_without_fd(monkeypatch, files):
     monkeypatch.setattr(finder, "_fd", lambda: None)
     monkeypatch.setattr(finder, "walk_fd", lambda *a: pytest.fail("ran fd"))
-    assert list(finder.walk(tree, False, threading.Event()))
+    assert list(finder.walk(files, False, threading.Event()))
 
 
 @pytest.mark.skipif(shutil.which("fd") is None, reason="no fd")
@@ -214,37 +223,37 @@ def settle(f: Finder) -> None:
     QApplication.processEvents()
 
 
-def test_a_finder_streams_the_walk_into_its_index(qapp, tree):
+def test_a_finder_streams_the_walk_into_its_index(qapp, files):
     f = Finder()
     done = []
     f.finished.connect(lambda: done.append(True))
-    index = f.open(tree, False)
+    index = f.open(files, False)
     assert f.searching
     settle(f)
     assert not f.searching and done
     assert set(zip(index.paths, index.dirs)) == VISIBLE
 
 
-def test_a_second_open_is_served_from_the_cache(qapp, tree, monkeypatch):
+def test_a_second_open_is_served_from_the_cache(qapp, files, monkeypatch):
     f = Finder()
-    first = f.open(tree, False)
+    first = f.open(files, False)
     settle(f)
     f.stop()
     monkeypatch.setattr(finder, "walk", lambda *a: pytest.fail("walked again"))
-    assert Finder().open(tree, False) is first
+    assert Finder().open(files, False) is first
 
 
-def test_showing_hidden_files_walks_again(qapp, tree):
+def test_showing_hidden_files_walks_again(qapp, files):
     f = Finder()
-    plain = f.open(tree, False)
+    plain = f.open(files, False)
     settle(f)
-    shown = f.open(tree, True)
+    shown = f.open(files, True)
     assert shown is not plain and f.searching
     settle(f)
     assert set(zip(shown.paths, shown.dirs)) == VISIBLE | HIDDEN
 
 
-def test_the_same_root_keeps_its_running_walk(qapp, tree, monkeypatch):
+def test_the_same_root_keeps_its_running_walk(qapp, files, monkeypatch):
     gate = threading.Event()
 
     def slow(root, hidden, cancel):
@@ -253,24 +262,24 @@ def test_the_same_root_keeps_its_running_walk(qapp, tree, monkeypatch):
 
     monkeypatch.setattr(finder, "walk", slow)
     f = Finder()
-    index = f.open(tree, False)
-    assert f.open(tree, False) is index
+    index = f.open(files, False)
+    assert f.open(files, False) is index
     gate.set()
     settle(f)
     assert index.paths == ["a"]
 
 
-def test_batches_from_a_replaced_walk_are_dropped(qapp, tree, tmp_path, monkeypatch):
+def test_batches_from_a_replaced_walk_are_dropped(qapp, files, tmp_path, monkeypatch):
     gate = threading.Event()
 
     def walk(root, hidden, cancel):
-        if root == tree:
+        if root == files:
             gate.wait(5)   # still running when it is replaced
         yield [(root.name, True)]
 
     monkeypatch.setattr(finder, "walk", walk)
     f = Finder()
-    stale = f.open(tree, False)
+    stale = f.open(files, False)
     other = tmp_path / "other"
     other.mkdir()
     fresh = f.open(other, False)
@@ -281,9 +290,253 @@ def test_batches_from_a_replaced_walk_are_dropped(qapp, tree, tmp_path, monkeypa
     assert list(finder._INDEXES) == [(other, False)]
 
 
-def test_a_stopped_walk_is_not_cached(qapp, tree):
+def test_a_stopped_walk_is_not_cached(qapp, files):
     f = Finder()
-    f.open(tree, False)
+    f.open(files, False)
     f.stop()
     settle(f)
     assert not finder._INDEXES and f.index is None
+
+
+# ── in the browsers ───────────────────────────────────────────────────────────
+
+def finish(browser) -> None:
+    assert browser._finder.wait(5000)
+    QApplication.processEvents()
+
+
+def find(browser, query: str = "") -> None:
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, query)
+    finish(browser)
+
+
+def found(browser) -> list[str]:
+    return [r.text for r in pane(browser)._rows]
+
+
+def wait_for(cond, secs: float = 5) -> None:
+    deadline = time.monotonic() + secs
+    while not cond():
+        assert time.monotonic() < deadline
+        QApplication.processEvents()
+        time.sleep(0.005)
+
+
+def test_slash_finds_folders_and_images_below_the_folder(browser, tree):
+    find(browser, "img")
+    assert found(browser) == ["alpha/IMG_0.jpg", "alpha/IMG_1.jpg", "gamma/IMG_0.jpg"]
+    assert browser._current == tree and browser._sbar.isVisible()
+    assert browser._sinfo.text() == "3"
+    send(browser, Qt.Key.Key_Backspace)
+    send(browser, Qt.Key.Key_Backspace)
+    send(browser, Qt.Key.Key_Backspace)
+    assert found(browser) == ["beta/", "alpha/", "gamma/", "gamma/inner/", "alpha/IMG_0.jpg",
+                              "alpha/IMG_1.jpg", "gamma/IMG_0.jpg"]
+
+
+def test_found_folders_and_images_are_drawn_apart_with_the_match_lit(browser, tree):
+    accent, lit, img = map(hex_color, (theme.accent_hex, theme.fg_dir_hex, theme.fg_thumb_hex))
+    find(browser, "gin")
+    assert drawn(pane(browser)) == {
+        0: [("g", accent), ("amma/", lit), ("in", accent), ("ner/", lit)]}
+    send(browser, Qt.Key.Key_Escape)
+    find(browser, "ig")
+    assert drawn(pane(browser))[0][-5:] == [
+        ("alpha/", img), ("I", accent), ("M", img), ("G", accent), ("_0.jpg", img)]
+
+
+def test_ctrl_jk_ctrl_np_and_arrows_move_through_the_results(browser, tree):
+    find(browser, "a")
+    host = browser.parent()
+    moves = [(Qt.Key.Key_J, CTRL, 1), (Qt.Key.Key_N, CTRL, 2), (Qt.Key.Key_Down, None, 3),
+             (Qt.Key.Key_K, CTRL, 2), (Qt.Key.Key_P, CTRL, 1), (Qt.Key.Key_Up, None, 0),
+             (Qt.Key.Key_Up, None, 0)]
+    for key, mods, hit in moves:
+        send(browser, key, mods=mods or Qt.KeyboardModifier.NoModifier)
+        assert browser._hit == hit and pane(browser)._cursor == hit
+    assert host.keys == [] and browser._finding
+
+
+def test_letters_go_into_the_query_not_the_browser_keys(browser, tree):
+    find(browser, "jkhlqeonm")
+    assert browser._search.query == "jkhlqeonm" and browser._current == tree
+    assert browser.parent().keys == [] and browser._finding
+
+
+def test_enter_on_a_found_folder_goes_there(browser, tree):
+    find(browser, "inner")
+    send(browser, Qt.Key.Key_Return)
+    assert browser._current == tree / "gamma" / "inner"
+    assert not browser._finding and not browser._sbar.isVisible()
+
+
+def test_enter_on_a_found_image_opens_it(browser, tree):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    find(browser, "gaimg")
+    send(browser, Qt.Key.Key_Return)
+    assert opened == [tree / "gamma" / "IMG_0.jpg"]
+    assert not browser._finding and browser._current == tree
+
+
+def test_escape_puts_the_folder_listing_and_cursor_back(browser, tree):
+    hover(browser, tree / "gamma")
+    rows = list(pane(browser)._rows)
+    find(browser, "inner")
+    assert found(browser) == ["gamma/inner/"]
+    send(browser, Qt.Key.Key_Escape)
+    assert pane(browser)._rows == rows and hovered(browser) == tree / "gamma"
+    assert not browser._finding and not browser._sbar.isVisible()
+
+
+def test_escape_puts_a_hand_scrolled_list_back_where_it_was(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many")
+    settle_ui()
+    bar = pane(browser).verticalScrollBar()
+    bar.setValue(300)
+    pane(browser)._scrolled_by_hand(0)
+    find(browser, "d1")
+    settle_ui()
+    send(browser, Qt.Key.Key_Escape)
+    settle_ui()
+    assert bar.value() == 300
+
+
+def test_backspace_on_an_empty_query_closes_the_finder(browser, tree):
+    find(browser, "al")
+    send(browser, Qt.Key.Key_Backspace)
+    send(browser, Qt.Key.Key_Backspace)
+    assert browser._finding and browser._search.query == ""
+    send(browser, Qt.Key.Key_Backspace)
+    assert not browser._finding and browser._current == tree
+    assert "alpha" in listed(browser)
+
+
+def test_hidden_folders_are_found_only_with_hidden_files_shown(browser, tree, monkeypatch):
+    find(browser, "secret")
+    assert found(browser) == []
+    monkeypatch.setattr(settings, "show_hidden", True)
+    browser.set_directory(browser._current)   # what the window's hidden toggle does
+    assert browser._finding and browser._stxt.text() == "secret"
+    finish(browser)
+    assert found(browser) == [".secret/"]
+    send(browser, Qt.Key.Key_Escape)
+    assert ".secret" in listed(browser)
+
+
+def test_the_bar_says_searching_while_the_walk_runs(browser, tree, monkeypatch):
+    gate = threading.Event()
+
+    def walk(root, hidden, cancel):
+        yield [("alpha", True)]
+        gate.wait(5)
+        yield [("alps", True), ("beta", True)]
+
+    monkeypatch.setattr(finder, "walk", walk)
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "al")
+    wait_for(lambda: found(browser) == ["alpha/"])
+    assert "searching" in browser._sinfo.text()
+    gate.set()
+    finish(browser)
+    assert found(browser) == ["alps/", "alpha/"] and browser._sinfo.text() == "2"
+
+
+def test_a_second_find_in_the_folder_needs_no_walk(browser, tree, monkeypatch):
+    find(browser, "al")
+    send(browser, Qt.Key.Key_Escape)
+    monkeypatch.setattr(finder, "walk", lambda *a: pytest.fail("walked again"))
+    find(browser, "al")
+    assert found(browser) == ["alpha/", "alpha/IMG_0.jpg", "alpha/IMG_1.jpg"]
+
+
+def test_pick_mode_finds_folders_only_in_the_browser(browser, tree):
+    browser.set_mode("pick")
+    find(browser, "a")
+    assert found(browser) == ["alpha/", "beta/", "gamma/", "gamma/inner/"]
+
+
+def test_restyle_keeps_the_results(browser, tree):
+    find(browser, "inner")
+    browser.restyle()
+    assert found(browser) == ["gamma/inner/"]
+
+
+def test_hiding_the_browser_closes_the_finder(browser, tree):
+    find(browser, "inner")
+    browser.hide()
+    assert not browser._finding and not browser._finder.searching
+    browser.show()
+    assert "alpha" in listed(browser)
+
+
+@overlay_only
+def test_overlay_preview_follows_the_found_folder(browser, tree):
+    find(browser, "alpha")
+    assert [r.text for r in browser._right._rows] == ["  2 images"]
+    send(browser, Qt.Key.Key_J, mods=CTRL)
+    assert browser._right._rows == []
+
+
+@sidebar_only
+def test_sidebar_elides_long_paths_from_the_left(browser, tree):
+    deep = tree / "gamma" / "inner" / "a-folder-name-far-too-long-for-the-sidebar"
+    deep.mkdir()
+    find(browser, "sidebar")
+    texts = [t for t, _ in drawn(pane(browser))[0]]
+    assert texts[0].startswith("…") and "".join(texts).endswith("-sidebar/")
+
+
+def test_f_still_filters(browser, tree):
+    send(browser, Qt.Key.Key_F, "f")
+    type_keys(browser, "am")
+    assert listed(browser) == ["gamma"] and not browser._finding
+
+
+# ── inside the main window ────────────────────────────────────────────────────
+
+@pytest.fixture
+def win(open_window, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / "trip" / "day1").mkdir(parents=True)
+    save_photo(scene(0), home / "trip" / "start.jpg")
+    for i in range(2):
+        save_photo(scene(i + 1), home / "trip" / "day1" / f"IMG_{i}.jpg")
+    monkeypatch.setattr(settings, "show_hidden", False)
+    w = open_window(home / "trip")
+    w.show()
+    w.activateWindow()
+    QApplication.processEvents()
+    return w
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_a_found_image_opens_its_folder_at_that_image(win, where):
+    day1 = win.state.directory / "day1"
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    find(browser, "img1")
+    send(browser, Qt.Key.Key_Return)
+    assert win.state.directory == day1
+    assert win.state.images[win.panel_imgs[0]] == day1 / "IMG_1.jpg"
+    assert not win._browser_active
+
+
+def test_z_in_the_sidebar_finder_is_typed_not_a_chord(win):
+    win._open_sidebar()
+    find(win._sidebar, "z")
+    assert win._chord_prefix is None and win._sidebar._search.query == "z"
+
+
+def test_ctrl_jk_in_the_sidebar_finder_keep_the_focus(win):
+    win._open_sidebar()
+    find(win._sidebar, "")
+    send(win._sidebar, Qt.Key.Key_J, mods=CTRL)
+    assert win._sidebar_has_focus() and win._sidebar._hit == 1

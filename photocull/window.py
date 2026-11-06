@@ -356,7 +356,9 @@ class HelpOverlay(_BaseOverlay):
             ("m{c} / \'{c}",  "set / jump to mark"),
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
-            ("/",            "filter entries"),
+            ("f (in browser)", "filter entries by name"),
+            ("/ (in browser)", "find folders, images below"),
+            ("Ctrl+j/k · ↑ ↓", "move through what / found"),
             ("Ctrl+H",       "toggle hidden files"),
         ]),
         ("GLOBAL", [
