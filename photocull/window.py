@@ -295,7 +295,7 @@ class HelpOverlay(_BaseOverlay):
             ("⇧ h / l (grid)", "row start / end"),
             ("⇧ j / k",      "down / up panel"),
             ("Tab / ⇧ Tab",  "next / prev panel"),
-            ("1 · 2 · 4",    "single / two / quad"),
+            ("1 · 2 · 3 · 4", "single / two / three / quad"),
         ]),
         ("VIEW & SORT", [
             ("p",            "preview mode"),
@@ -1223,11 +1223,11 @@ class MainWindow(QMainWindow):
             lay.addWidget(self._stacks[0])
             self._stacks[0].show()
 
-        elif self.mode == 2:
+        elif self.mode in (2, 3):
             lay = QHBoxLayout(inner)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(2)
-            for stack in self._stacks[:2]:
+            for stack in self._stacks[:self.mode]:
                 lay.addWidget(stack)
                 stack.show()
 
@@ -1695,12 +1695,12 @@ class MainWindow(QMainWindow):
         self._focus_return = _FocusReturn(self.mode, self.active_panel, self._save_panel_paths(),
                                           run_start=bounds[0], grids=grids, preview=preview)
         self.state.enter_run(run)
-        # Two shots side by side, more in quad; a bigger run pages through the
-        # active panel, with the photo you were on in view.
+        # Two or three shots side by side, more in quad; a bigger run pages
+        # through the active panel, with the photo you were on in view.
         n = len(run)
         pos = run.index(path)
         first = min(pos, max(0, n - 4))
-        self.mode = 2 if n == 2 else 4
+        self.mode = n if n in (2, 3) else 4
         self.panel_imgs = [first + s if first + s < n else None for s in range(4)]
         self.active_panel = pos - first
         self._apply_mode()
@@ -2641,6 +2641,8 @@ class MainWindow(QMainWindow):
     # ── mode switching ────────────────────────────────────────────────────────
 
     def _set_mode(self, mode: int) -> None:
+        if self._preview_mode:
+            self._exit_preview_mode()
         if mode == self.mode:
             return
         base = self.panel_imgs[self.active_panel] or 0
@@ -2654,6 +2656,12 @@ class MainWindow(QMainWindow):
             self.panel_imgs[2] = None
             self.panel_imgs[3] = None
             self.active_panel = 1  # focus right so left stays pinned
+        elif mode == 3:
+            self.panel_imgs[0] = base
+            self.panel_imgs[1] = base
+            self.panel_imgs[2] = base
+            self.panel_imgs[3] = None
+            self.active_panel = 1  # focus the middle so left stays pinned
         else:  # 4
             self.panel_imgs[0] = base
             self.panel_imgs[1] = base
@@ -2763,7 +2771,7 @@ class MainWindow(QMainWindow):
 
     def _repaint_mark_views(self) -> None:
         """A mark can be visible in more than one panel at once — repaint the lot
-        so a 2-up or 4-up layout never shows a stale DELETE tint."""
+        so a 2-up, 3-up or 4-up layout never shows a stale DELETE tint."""
         for i in range(self.mode):
             self._img_panels[i].update()
             self._grid_panels[i].update()
@@ -3014,16 +3022,17 @@ class MainWindow(QMainWindow):
             if key == Qt.Key.Key_L and not self._sidebar_pick_mode:
                 self.setFocus()
             return
-        if key == Qt.Key.Key_H and self._sidebar.isVisible() and self.active_panel % 2 == 0:
+        col = self.active_panel % 2 if self.mode == 4 else self.active_panel
+        if key == Qt.Key.Key_H and self._sidebar.isVisible() and col == 0:
             self._sidebar.setFocus()
             return
         if self.mode == 1 or self._preview_fullscreen:
             return
-        if self.mode == 2:
+        if self.mode in (2, 3):   # one row
             if key == Qt.Key.Key_H:
-                self._set_active(0)
+                self._set_active(max(0, col - 1))
             elif key == Qt.Key.Key_L:
-                self._set_active(1)
+                self._set_active(min(self.mode - 1, col + 1))
         else:  # 4-up: 2×2, panel index = row*2 + col
             row, col = divmod(self.active_panel, 2)
             if key == Qt.Key.Key_H:
@@ -3091,16 +3100,12 @@ class MainWindow(QMainWindow):
             self._update_highlights()
             self._update_status()
         elif key == Qt.Key.Key_1:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(1)
         elif key == Qt.Key.Key_2:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(2)
+        elif key == Qt.Key.Key_3:
+            self._set_mode(3)
         elif key == Qt.Key.Key_4:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(4)
         elif key == Qt.Key.Key_P:
             if self._preview_mode:
@@ -3238,6 +3243,8 @@ class MainWindow(QMainWindow):
             self._set_mode(1)
         elif key == Qt.Key.Key_2:
             self._set_mode(2)
+        elif key == Qt.Key.Key_3:
+            self._set_mode(3)
         elif key == Qt.Key.Key_4:
             self._set_mode(4)
         elif key == Qt.Key.Key_Space:
