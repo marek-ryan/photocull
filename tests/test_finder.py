@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from photocull import finder, settings, theme
@@ -16,7 +17,7 @@ from photocull.window import HelpOverlay, _key_tokens
 import test_browser
 from conftest import save_photo, scene
 from test_browser import (
-    CTRL, drawn, hex_color, hover, hovered, listed, overlay_only, pane, send,
+    CTRL, NONE, drawn, hex_color, hover, hovered, listed, overlay_only, pane, send,
     settle as settle_ui, sidebar_only, type_keys,
 )
 
@@ -593,6 +594,14 @@ def test_z_in_the_sidebar_finder_is_typed_not_a_chord(win):
     win._open_sidebar()
     find(win._sidebar, "z")
     assert win._chord_prefix is None and win._sidebar._search.query == "z"
+
+
+def test_z_in_the_overlay_finder_is_typed_not_a_chord(win):
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    find(browser, "d")
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Z, NONE, "z"))
+    assert win._chord_prefix is None and browser._search.query == "dz"
 
 
 def test_ctrl_jk_in_the_sidebar_finder_keep_the_focus(win):

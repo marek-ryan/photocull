@@ -853,8 +853,8 @@ class _BrowserBase(QWidget):
         self._finder.wait(5000)
 
     def owns_next_key(self) -> bool:
-        """A pending key, the filter or the name prompt waits for the next key."""
-        return self._pending_key is not None or self._filtering or self._naming
+        """A pending key, the filter, the finder or the name prompt waits for the next key."""
+        return self._pending_key is not None or self._filtering or self._naming or self._finding
 
     def resort(self) -> None:
         """Re-order the list in the current sort, the cursor kept on its entry."""
