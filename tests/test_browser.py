@@ -223,6 +223,26 @@ def test_enter_keeps_the_filter_until_the_folder_changes(browser, tree):
     assert not browser._filter_text
 
 
+def test_a_filter_that_hides_the_hovered_folder_moves_the_cursor_onto_a_match(browser, tree):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    hover(browser, tree / "gamma")
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "al")
+    send(browser, Qt.Key.Key_Return)
+    assert hovered(browser) == tree / "alpha" and cursor_on_screen(browser)
+    send(browser, Qt.Key.Key_E, "e")
+    assert opened == [tree / "alpha"]
+
+
+def test_a_relist_closes_the_filter_prompt(browser, tree):
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "in")
+    browser.set_directory(tree / "gamma")
+    assert not browser._filtering and not browser._fbar.isVisible()
+    assert listed(browser) == ["inner"]
+
+
 def test_m_sets_a_mark_and_quote_jumps_back_to_it(browser, tree):
     browser.set_directory(tree / "alpha")
     send(browser, Qt.Key.Key_M, "m")
@@ -271,6 +291,14 @@ def test_two_quotes_go_back_and_forth(browser, tree):
     assert browser._current == tree / "gamma" / "inner"
 
 
+def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    browser.set_directory(tree / "gamma")   # the window relists on every open
+    type_keys(browser, "''")
+    assert browser._current == tree / "alpha"
+
+
 def test_gh_goes_home(browser, tree, tmp_path):
     send(browser, Qt.Key.Key_G, "g")
     send(browser, Qt.Key.Key_J, "j")
@@ -278,6 +306,14 @@ def test_gh_goes_home(browser, tree, tmp_path):
     send(browser, Qt.Key.Key_G, "g")
     send(browser, Qt.Key.Key_H, "h")
     assert browser._current == tmp_path / "home"
+
+
+def test_a_relist_drops_a_half_typed_sequence(browser, tree):
+    send(browser, Qt.Key.Key_G, "g")
+    browser.set_directory(tree / "gamma")
+    assert browser._pending_key is None and not browser._pbar.isVisible()
+    send(browser, Qt.Key.Key_H, "h")
+    assert browser._current == tree
 
 
 def test_n_creates_a_folder_and_hovers_it(browser, tree):
@@ -487,6 +523,16 @@ def test_sidebar_lists_a_parent_row_that_l_and_e_follow(browser, tree):
     browser.set_directory(tree / "gamma")
     send(browser, Qt.Key.Key_E, "e")
     assert browser._current == tree and not opened
+
+
+@sidebar_only
+def test_sidebar_pick_mode_e_on_the_parent_row_goes_up(browser, tree):
+    picked = []
+    browser.destination_picked.connect(picked.append)
+    browser.set_mode("pick")
+    browser.set_directory(tree / "gamma")
+    send(browser, Qt.Key.Key_E, "e")
+    assert browser._current == tree and not picked
 
 
 @sidebar_only
