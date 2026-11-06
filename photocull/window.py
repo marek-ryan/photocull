@@ -1836,8 +1836,8 @@ class MainWindow(QMainWindow):
         if not paths:
             self._flash("Destination is the folder you are already in.", 3000)
             return
-        # The worker refuses a second file of one name, the first being one
-        # that stays put when the batch has one there.
+        # The worker refuses a second file of one name. A batch file already
+        # in dest holds its name first.
         held = {p.name for p in here}
         names, twins = set(held), set()
         for path in paths:
