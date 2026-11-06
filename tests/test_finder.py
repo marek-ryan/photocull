@@ -6,10 +6,12 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QWidget
 
 from photocull import finder, settings, theme
+from photocull.browser import _FIND_STEPS
 from photocull.finder import Finder, Index, Search
+from photocull.window import HelpOverlay, _key_tokens
 
 import test_browser
 from conftest import save_photo, scene
@@ -606,3 +608,12 @@ def test_ctrl_h_while_finding_shows_hidden_files_and_finds_again(win, where):
     send(browser if where == "sidebar" else win, Qt.Key.Key_H, mods=CTRL)
     finish(browser)
     assert settings.show_hidden and browser._finding and found(browser) == [".edits/"]
+
+
+def test_the_help_sheet_names_every_key_that_moves_in_the_results(qapp):
+    row = next(k for _, rows in HelpOverlay._SECTIONS for k, what in rows if "find results" in what)
+    tokens = {t.lower() for t in _key_tokens(row)}
+    assert {chr(key.value).lower() for key in _FIND_STEPS} <= tokens
+    help_sheet = HelpOverlay(QWidget())
+    for query in ("ctrl+j", "ctrl+n"):
+        assert [k for _, rows in help_sheet._filtered(query) for k, _ in rows] == [row]
