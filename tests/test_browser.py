@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QEvent, Qt
@@ -72,14 +73,6 @@ def settle():
         QApplication.processEvents()
 
 
-def painted(browser, color: str) -> bool:
-    settle()
-    want = QColor(color).rgb()
-    img = browser.grab().toImage()
-    return any(img.pixel(x, y) == want
-               for y in range(img.height()) for x in range(0, img.width(), 7))
-
-
 def hex_color(color: str) -> str:
     return QColor(color).name()
 
@@ -122,6 +115,13 @@ def cursor_on_screen(browser) -> bool:
     cursor = theme.bg_cursor if isinstance(browser, FileBrowserWidget) else theme.bg_cursor_3p
     rows = [i for i, bg in backgrounds(pane(browser)).items() if bg == hex_color(cursor)]
     return rows == [browser._cursor]
+
+
+def here_on_screen(browser) -> bool:
+    """The overlay's parent pane highlights the current folder's row, and no other."""
+    left = browser._left
+    rows = [i for i, bg in backgrounds(left).items() if bg == hex_color(theme.bg_parent_sel)]
+    return len(rows) == 1 and drawn(left)[rows[0]] == [(browser._current.name + "/", "#ffffff")]
 
 
 @pytest.fixture
@@ -452,7 +452,7 @@ def test_overlay_parent_pane_scrolls_to_the_current_folder(browser, tree):
     for i in range(40):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
     browser.set_directory(tree / "many" / "d39")
-    assert painted(browser, theme.bg_parent_sel)
+    assert here_on_screen(browser)
 
 
 def reopen(browser, height, path):
@@ -483,7 +483,7 @@ def test_overlay_parent_pane_listed_while_closed_shows_the_current_folder(browse
     reopen(browser, 1000, tree / "big")
     browser.set_directory(tree / "big" / "d300")
     reopen(browser, 500, tree / "big" / "d300")
-    assert painted(browser, theme.bg_parent_sel)
+    assert here_on_screen(browser)
 
 
 def test_a_big_folder_does_not_cost_a_widget_per_row(browser, tree):
@@ -540,6 +540,50 @@ def test_sidebar_filter_keeps_the_parent_row(browser, tree):
     send(browser, Qt.Key.Key_Slash, "/")
     type_keys(browser, "zzz")
     assert listed(browser) == [] and len(browser._filtered) == 1
+
+
+@overlay_only
+def test_overlay_parent_pane_lists_the_parent_and_marks_the_current_folder(browser, tree):
+    dim = hex_color(theme.fg_dim_hex)
+    browser.set_directory(tree / "gamma")
+    assert drawn(browser._left) == {
+        0: [("alpha/", dim)], 1: [("beta/", dim)], 2: [("gamma/", "#ffffff")]}
+    assert here_on_screen(browser)
+    browser.set_directory(Path("/"))
+    assert drawn(browser._left) == {0: [("  /", dim)]}
+
+
+@overlay_only
+def test_overlay_preview_follows_the_cursor(browser, tree):
+    accent, lit, dim = map(hex_color, (theme.accent_hex, theme.fg_dir_hex, theme.fg_dim_hex))
+    (tree / "gamma" / "inner" / "IMG_0.jpg").touch()
+    browser.set_directory(tree)
+    assert drawn(browser._right) == {0: [("  2 images", accent)]}
+    send(browser, Qt.Key.Key_J, "j")
+    assert drawn(browser._right) == {0: [("  empty", dim)]}
+    send(browser, Qt.Key.Key_J, "j")
+    assert drawn(browser._right) == {
+        0: [("  1 image", accent)], 1: [("inner/", lit), ("1", accent)]}
+
+
+@overlay_only
+def test_overlay_preview_is_redrawn_with_the_folder(browser, tree):
+    accent, dim = hex_color(theme.accent_hex), hex_color(theme.fg_dim_hex)
+    browser.set_directory(tree / "gamma")
+    assert drawn(browser._right) == {0: [("  empty", dim)]}
+    send(browser, Qt.Key.Key_H, "h")
+    assert drawn(browser._right) == {0: [("  1 image", accent)], 1: [("inner/", dim)]}
+    browser.set_directory(tree / "beta")
+    assert drawn(browser._right) == {0: [("  empty", dim)]}
+
+
+@overlay_only
+def test_overlay_preview_lists_the_first_30_subfolders(browser, tree):
+    for i in range(35):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree)
+    hover(browser, tree / "many")
+    assert [r.text for r in browser._right._rows] == [f"d{i:02d}/" for i in range(30)]
 
 
 @overlay_only
