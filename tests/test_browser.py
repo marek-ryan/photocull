@@ -41,14 +41,18 @@ def hovered(browser):
     return browser._entries[browser._filtered[browser._cursor]][0]
 
 
+def pane(browser):
+    """The list the cursor moves in."""
+    return browser._list if isinstance(browser, FileBrowserWidget) else browser._center
+
+
 def listed(browser) -> list[str]:
     """Folder names on screen, without the sidebar's ../ row."""
-    return [browser._entries[i][0].name for i in browser._filtered
-            if browser._entries[i][1] != -1]
+    return [r.text.removesuffix("/") for r in pane(browser)._rows if r.kind != "up"]
 
 
 def count(browser, path):
-    return next(e[1] for e in browser._entries if e[0] == path)
+    return next(r.count for r in pane(browser)._rows if r.text == path.name + "/")
 
 
 def hover(browser, path):
@@ -76,9 +80,48 @@ def painted(browser, color: str) -> bool:
                for y in range(img.height()) for x in range(0, img.width(), 7))
 
 
+def hex_color(color: str) -> str:
+    return QColor(color).name()
+
+
+def backgrounds(folders) -> dict[int, str]:
+    """Background of each row wholly on screen, read left of its glyph."""
+    settle()
+    img = folders.viewport().grab().toImage()
+    scroll = folders.verticalScrollBar().value()
+    tops = {i: folders._TOP + i * folders.ROW_H - scroll for i in range(len(folders._rows))}
+    return {i: QColor(img.pixel(2, top + folders.ROW_H // 2)).name()
+            for i, top in tops.items() if top >= 0 and top + folders.ROW_H <= img.height()}
+
+
+def drawn(folders) -> dict[int, list[tuple[str, str]]]:
+    """Strings painted on screen as (text, color) per row, left to right, glyphs left out."""
+    calls = []
+    real = browser_module._FolderList._text
+
+    def record(p, rect, px, color, text):
+        calls.append((rect, text, hex_color(color)))
+        real(p, rect, px, color, text)
+
+    settle()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(browser_module._FolderList, "_text", staticmethod(record))
+        folders.viewport().grab()
+    view = folders.viewport().rect()
+    scroll = folders.verticalScrollBar().value()
+    rows = {}
+    for rect, text, color in sorted(calls, key=lambda c: (c[0].y(), c[0].x())):
+        if text not in ("▶", "↑") and rect.intersects(view):
+            row = (rect.center().y() + scroll - folders._TOP) // folders.ROW_H
+            rows.setdefault(row, []).append((text, color))
+    return rows
+
+
 def cursor_on_screen(browser) -> bool:
-    return painted(browser, theme.bg_cursor if isinstance(browser, FileBrowserWidget)
-                   else theme.bg_cursor_3p)
+    """The cursor background is on the hovered row, and on no other."""
+    cursor = theme.bg_cursor if isinstance(browser, FileBrowserWidget) else theme.bg_cursor_3p
+    rows = [i for i, bg in backgrounds(pane(browser)).items() if bg == hex_color(cursor)]
+    return rows == [browser._cursor]
 
 
 @pytest.fixture
@@ -413,6 +456,17 @@ def test_a_big_folder_does_not_cost_a_widget_per_row(browser, tree):
     browser.set_directory(tree / "big")
     settle()
     assert len(browser.findChildren(QWidget)) < 100
+
+
+def test_rows_paint_their_names_counts_and_the_cursor(browser, tree):
+    hover(browser, tree / "beta")
+    lit, dim, accent = map(hex_color, (theme.fg_dir_hex, theme.fg_dim_hex, theme.accent_hex))
+    rows = [[("alpha/", lit), ("2", accent)], [("beta/", dim)],
+            [("gamma/", lit), ("1", accent)]]
+    if isinstance(browser, FileBrowserWidget):
+        rows.insert(0, [("../", dim)])
+    assert drawn(pane(browser)) == dict(enumerate(rows))
+    assert cursor_on_screen(browser)
 
 
 def test_restyle_paints_the_cursor_in_the_new_accent(browser, monkeypatch):
