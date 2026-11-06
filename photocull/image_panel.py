@@ -214,7 +214,7 @@ class ImagePanel(QWidget):
             p.drawText(
                 rect.adjusted(8, 0, -8, -6),
                 Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
-                self._path.name,
+                self.state.rel(self._path),
             )
 
         p.end()

@@ -220,3 +220,55 @@ def test_the_old_date_switch_carries_over(monkeypatch):
         qs.remove("group_by_date")
         for k, v in keep.items():
             qs.setValue(k, v)
+
+
+def drawn(widget, monkeypatch) -> list[str]:
+    """Every string a widget paints."""
+    from PyQt6.QtGui import QPainter
+    seen, real = [], QPainter.drawText
+
+    def record(painter, *args):
+        if isinstance(args[-1], str):
+            seen.append(args[-1])
+        return real(painter, *args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QPainter, "drawText", record)
+        widget.grab()
+    return seen
+
+
+def test_the_status_bar_names_the_root_and_the_photos_subfolder(win):
+    win.panel_imgs[0] = 4   # round-1/C-3-night.png
+    win._flash_until = None
+    win._update_status()
+    msg = win._status.currentMessage()
+    assert msg.startswith(f"{win.state.directory}  (+ subfolders)   |   round-1/   |   5/7")
+    win.panel_imgs[0] = 0   # top.png sits in the root itself
+    win._update_status()
+    assert "round-" not in win._status.currentMessage()
+
+
+def test_a_flat_open_shows_just_the_folder(open_window, tree):
+    w = open_window(tree)
+    w._flash_until = None
+    w._update_status()
+    assert w._status.currentMessage().startswith(f"{tree}   |   1/1")
+
+
+def test_panels_grid_and_strip_label_photos_below_the_root(win, monkeypatch):
+    win.resize(1400, 900)
+    press(win, Qt.Key.Key_2, text="2")
+    win.panel_imgs[:2] = [1, 4]
+    win._refresh_all()
+    assert "round-2/C-3-night.png" in drawn(win._img_panels[0], monkeypatch)
+    assert "round-1/C-3-night.png" in drawn(win._img_panels[1], monkeypatch)
+
+    cells = win.thumb_bar._cells
+    assert [c.toolTip() for c in cells[:2]] == ["top.png", "round-2/C-3-night.png"]
+    label = drawn(cells[1], monkeypatch)[-1]
+    assert label.endswith("C-3-night.png") and "/" in label
+
+    win._enter_grid(0)
+    shown = drawn(win._grid_panels[0], monkeypatch)
+    assert {"top.png", "round-2/C-3-night.png", "round-1/A-1-morning.png"} <= set(shown)

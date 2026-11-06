@@ -2538,6 +2538,12 @@ class MainWindow(QMainWindow):
         d = self.state.delete_count()
         slot_mode = self._slot_mode[self.active_panel]
         parts = [str(self.state.directory), pos, f"sort:{self.state.sort_key.label()}"]
+        if self.state.recursive:
+            parts[0] += "  (+ subfolders)"
+            if active_idx is not None and active_idx < n:
+                sub = self.state.rel(self.state.images[active_idx].parent)
+                if sub != ".":
+                    parts.insert(1, sub + "/")
         if self._preview_mode:
             if self._preview_fullscreen:
                 parts.append("PREVIEW FULLSCREEN  hjkl navigate · x mark · d trash selection · f split · p exit")

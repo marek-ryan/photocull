@@ -447,15 +447,17 @@ class GridPanel(QWidget):
             p.drawRect(cell_rect.adjusted(1, 1, -2, -2))
 
         # Filename label
-        name = path.name
-        if len(name) > 22:
-            name = name[:19] + "…"
         font = QFont()
         font.setPointSize(8)
         p.setFont(font)
         fg = _NAME_DEL_FG if self.state.is_delete(path) else _NAME_FG
         p.setPen(fg)
         label_rect = QRect(cx + 3, cy + CELL_H + 2, CELL_W - 6, TEXT_H - 2)
+        name = self.state.rel(path)
+        if "/" in name:
+            name = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideLeft, label_rect.width())
+        elif len(name) > 22:
+            name = name[:19] + "…"
         p.drawText(label_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
 
     def _paint_chrome(self, p: QPainter, n: int) -> None:
