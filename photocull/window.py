@@ -2334,6 +2334,8 @@ class MainWindow(QMainWindow):
         self._list_landed([self._op_dest / p.name for p in moved])
         self._refresh_file_selection()
         if over:
+            listed = set(self.state.full_images or self.state.images)
+            self._files_rewritten([p for p in over if p in listed])
             self._repaint_mark_views()
             self.thumb_bar.refresh_marks()
         verb = "Moved" if op == "move" else "Copied"

@@ -606,3 +606,21 @@ def test_the_apps_own_rotate_is_not_reloaded_twice(win, photos, monkeypatch):
     idle(0.4)
     assert redone == []
 
+
+def test_a_copy_over_a_listed_namesake_reloads_it(open_window, rounds, monkeypatch):
+    win = open_window(rounds, recursive=True)
+    monkeypatch.setattr(win, "_ask", lambda *_: True)
+    src, dst = rounds / "round-1" / "A-0.jpg", rounds / "round-2" / "A-0.jpg"
+    rewrite(src, (250, 0, 0))
+    win.loader.invalidate(src)
+    win._set_mode(2)
+    win._jump_panel(0, win.state.images.index(dst))
+    win._jump_panel(1, win.state.images.index(src))
+    assert wait_for(lambda: loaded(win, dst) and loaded(win, src))
+    QApplication.processEvents()
+    assert not red(win._img_panels[0]._pixmap)
+    win.state.toggle_select(src, Mark.SELECT_A)
+    win._execute_file_op(rounds / "round-2", "copy", Mark.SELECT_A)
+    ops_done(win)
+    assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_cell(win, dst)._pixmap))
+    assert win._save_panel_paths()[:2] == [dst, src]
