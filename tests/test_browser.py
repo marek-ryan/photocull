@@ -380,6 +380,33 @@ def test_the_marks_popup_says_how_many_marks_have_no_room(browser, tree):
     assert_nothing_clipped(browser)
 
 
+def test_um_deletes_a_mark_and_saves(browser, tree):
+    browser_module._MARKS.update({"a": tree / "alpha", "b": tree / "beta"})
+    send(browser, Qt.Key.Key_U, "u")
+    assert browser._pbar.isVisible() and not browser._marks_panel.isVisible()
+    send(browser, Qt.Key.Key_M, "m")
+    popup = browser._marks_panel
+    assert popup.isVisible() and popup._title.startswith("DELETE MARK")
+    assert marks_listed(browser)[::2] == ["a", "b"]
+    send(browser, Qt.Key.Key_A, "a")
+    assert browser_module._MARKS == {"b": tree / "beta"} and not popup.isVisible()
+    assert json.loads(browser_module._MARKS_FILE.read_text()) == {"b": str(tree / "beta")}
+    assert browser._current == tree and not browser.parent().keys
+
+
+@pytest.mark.parametrize("keys", ["umz", "umB", "um\x1b", "ux"])
+def test_um_with_an_unknown_key_only_closes_the_popup(browser, tree, keys):
+    browser_module._MARKS.update({"a": tree / "alpha", "b": tree / "beta"})
+    for ch in keys:
+        key = Qt.Key.Key_Escape if ch == "\x1b" else Qt.Key(ord(ch.upper()))
+        send(browser, key, "" if ch == "\x1b" else ch)
+    assert browser_module._MARKS == {"a": tree / "alpha", "b": tree / "beta"}
+    assert not browser_module._MARKS_FILE.exists()
+    assert browser._pending_key is None and not browser._marks_panel.isVisible()
+    assert not browser._pbar.isVisible() and browser._current == tree
+    assert not browser.parent().keys
+
+
 def test_the_marks_popup_hides_with_the_browser(browser, tree):
     browser_module._MARKS["a"] = tree / "alpha"
     send(browser, Qt.Key.Key_M, "m")

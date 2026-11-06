@@ -575,6 +575,7 @@ class _BrowserBase(QWidget):
       Enter    open the dir, or the hovered image (open mode); pick it (pick mode)
       e        open the hovered dir or image, or drill into a dir with no images
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
+      um{c}    delete mark
       n        new directory
       /        start name filter
       Esc / o  emit dismissed
@@ -599,7 +600,9 @@ class _BrowserBase(QWidget):
     _MARK_TITLES = {
         'm': "SET MARK  —  press any letter or digit",
         "'": "JUMP TO MARK  —  press its key, ' = prev",
+        'um': "DELETE MARK  —  press its key",
     }
+    _PROMPTS = {'g': "g →  h = home", 'u': "u →  m = delete a mark"}
 
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
@@ -628,6 +631,7 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_G: lambda: self._set_pending('g'),
             Qt.Key.Key_M: lambda: self._set_pending('m'),
             Qt.Key.Key_Apostrophe: lambda: self._set_pending("'"),
+            Qt.Key.Key_U: lambda: self._set_pending('u'),
             Qt.Key.Key_N: self._start_new_dir,
             Qt.Key.Key_Slash: self._start_filter,
         }
@@ -725,7 +729,7 @@ class _BrowserBase(QWidget):
         nl.addWidget(self._ntxt, 1)
         nl.addWidget(self._nerr)
 
-        # Pending-key prompt bar (only the g sequence uses it)
+        # Pending-key prompt bar for g and u, which open no marks popup
         self._pbar, pl = self._bar(24, "#0e0e18")
         self._pbar.hide()
         self._plbl = QLabel("")
@@ -923,8 +927,8 @@ class _BrowserBase(QWidget):
 
     def _set_pending(self, pk: str) -> None:
         self._pending_key = pk
-        if pk == 'g':
-            self._plbl.setText("g →  h = home")
+        if pk in self._PROMPTS:
+            self._plbl.setText(self._PROMPTS[pk])
             self._marks_panel.hide()
             self._pbar.show()
         else:
@@ -966,6 +970,13 @@ class _BrowserBase(QWidget):
         if pk == 'g':
             if key == Qt.Key.Key_H:
                 self._navigate(Path.home())
+        elif pk == 'u':
+            if key == Qt.Key.Key_M:
+                self._set_pending('um')
+        elif pk == 'um':
+            if text in _MARKS:
+                del _MARKS[text]
+                _save_marks()
         elif pk == 'm':
             if text and (text.isalpha() or text.isdigit()):
                 _MARKS[text] = self._current
