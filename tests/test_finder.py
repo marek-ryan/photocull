@@ -502,6 +502,17 @@ def test_restyle_keeps_the_results(browser, tree):
     assert found(browser) == ["gamma/inner/"]
 
 
+def test_a_sort_from_the_other_browser_keeps_the_results(browser, tree, monkeypatch):
+    hover(browser, tree / "beta")
+    find(browser, "inner")
+    monkeypatch.setattr(settings, "browser_sort", "name")
+    monkeypatch.setattr(settings, "browser_sort_reverse", True)
+    browser.resort()
+    assert browser._finding and found(browser) == ["gamma/inner/"]
+    send(browser, Qt.Key.Key_Escape)
+    assert listed(browser) == ["gamma", "beta", "alpha"] and hovered(browser) == tree / "beta"
+
+
 def test_hiding_the_browser_closes_the_finder(browser, tree):
     find(browser, "inner")
     browser.hide()

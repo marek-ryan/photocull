@@ -858,13 +858,14 @@ class _BrowserBase(QWidget):
 
     def resort(self) -> None:
         """Re-order the list in the current sort, the cursor kept on its entry."""
-        entry = self._hovered()
+        entry = self._entries[self._filtered[self._cursor]] if self._filtered else None
         self._entries = _sort_entries(self._entries)
         self._apply_filter()
         if entry:
             self._hover(entry.path)
         self._update_header()
-        self._render()
+        if not self._finding:   # the listing shows the new order once the find ends
+            self._render()
 
     # ── subclass hooks ────────────────────────────────────────────────────────
 
