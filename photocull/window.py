@@ -415,7 +415,6 @@ class HelpOverlay(_BaseOverlay):
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
             ("z",            "menu of the z options"),
-            ("zh",           "toggle hidden files"),
             ("zs",           "date sort: shot / file time"),
             ("zm",           "toggle mark persistence"),
             ("zg",           "grid bands: folder, date, off"),

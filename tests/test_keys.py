@@ -159,3 +159,9 @@ def test_a_destination_picked_in_the_overlay_ends_the_pick(win, tmp_path):
     win._flash_until = None
     win._update_status()
     assert "picking" not in win._status.currentMessage()
+
+
+def test_each_binding_is_listed_once():
+    from photocull.window import HelpOverlay
+    rows = [row for _, items in HelpOverlay._SECTIONS for row in items]
+    assert len({desc for _, desc in rows}) == len(rows)
