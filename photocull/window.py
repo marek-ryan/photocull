@@ -1480,7 +1480,7 @@ class MainWindow(QMainWindow):
         self.thumb_bar.rebuild()
         self._refresh_all()
         self._update_status()
-        self._carry_sidebar(tracked)   # gj / gk take it along to the next folder
+        self._carry_sidebar(tracked)   # a new open, gj / gk too, takes it along
         self._restore_session()
         self._prefetch_visible()
         self._watch_folder()
@@ -1596,8 +1596,12 @@ class MainWindow(QMainWindow):
         self._sidebar.set_mode("open")
         self.load_path(path, recursive)
         self.setFocus()
-        if path == self.state.directory and path != self._sidebar._current:
-            self._sidebar.set_directory(path)   # e / E go in with it, a visit as l is
+        # The sidebar goes into what it opened, a visit as with l: the folder
+        # e / E open, or the opened photo's folder, a find hit's too.
+        shown = self._current_path(self.active_panel) == path
+        folder = path.parent if shown else path
+        if (shown or path == self.state.directory) and folder != self._sidebar._current:
+            self._sidebar.set_directory(folder)
         self._follow_photo()
 
     def _on_sidebar_dest(self, path: Path) -> None:

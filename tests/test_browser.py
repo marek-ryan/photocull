@@ -2121,6 +2121,32 @@ def test_e_in_the_sidebar_takes_it_into_the_folder_it_opens(open_window, rounds,
     assert bar._current == rounds   # the open was a visit, as l is
 
 
+@pytest.mark.parametrize("recursive, hit, next_photo", [
+    (False, "round-2/C.png", "round-2/B.png"),   # another folder
+    (False, "round-1/B.png", "round-1/A.png"),   # the open one: a jump
+    (True, "round-2/B.png", "round-2/A.png"),    # in the tree, into its round
+])
+def test_a_photo_found_in_the_sidebar_takes_it_along(open_window, rounds,
+                                                      recursive, hit, next_photo):
+    win = opened(open_window(rounds if recursive else rounds / "round-1", recursive))
+    bar = focus_sidebar(win)
+    send(bar, Qt.Key.Key_H, "h")   # above the open folder
+    start = bar._current
+    rel = str((rounds / hit).relative_to(start))
+    send(bar, Qt.Key.Key_Slash, "/")
+    type_keys(bar, Path(hit).name)
+    wait_until(lambda: rel in [h.path for h in bar._hits])
+    while bar._hits[bar._hit].path != rel:
+        send(bar, Qt.Key.Key_Down)
+    send(bar, Qt.Key.Key_Return)
+    assert photo(win) == rounds / hit and follows(win)
+    press(win, Qt.Key.Key_K, "k")
+    assert photo(win) == rounds / next_photo and follows(win)
+    win._toggle_sidebar()
+    back(bar)
+    assert bar._current == start   # the open was a visit, as l is
+
+
 def test_gj_in_the_main_view_takes_the_sidebar_along(open_window, rounds):
     win = opened(open_window(rounds / "round-1"))
     win._toggle_sidebar()
