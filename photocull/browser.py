@@ -43,10 +43,10 @@ class _History:
 
     def step(self, current: Path, step: int) -> Path | None:
         """The nearest folder still there before (-1) or after (1) current.
-        Counts from current's own place, since the other browser may have
-        moved on since."""
+        Steps from current's own place in the list: the other browser may
+        have moved the position on."""
         here = [i for i, p in enumerate(self.paths) if p == current]
-        i = min(here, key=lambda i: abs(i - self.pos), default=self.pos) + step
+        i = min(here, key=lambda h: abs(h - self.pos), default=self.pos) + step
         while 0 <= i < len(self.paths):
             if self.paths[i] != current and self.paths[i].is_dir():
                 self.pos = i
@@ -813,7 +813,8 @@ class _BrowserBase(QWidget):
             prompt = "g →  h = home" if pk == 'g' else self._SORT_HINT
             self._plbl.setText(prompt)
             self._plbl.ensurePolished()
-            self._pbar.setFixedHeight(24 + self._plbl.fontMetrics().lineSpacing() * prompt.count("\n"))
+            extra = prompt.count("\n")   # the sidebar's sort prompt takes two lines
+            self._pbar.setFixedHeight(24 + extra * self._plbl.fontMetrics().lineSpacing())
             self._marks_panel.hide()
             self._pbar.show()
         else:
