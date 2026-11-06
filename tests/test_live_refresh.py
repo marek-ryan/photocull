@@ -711,3 +711,19 @@ def test_photos_the_watch_refuses_are_asked_for_again_only_on_a_relist(win, phot
     assert len(asked) == 6   # a watch limit costs nothing on each tick
     win._watch_folder()
     assert len(asked) == 12
+
+
+def test_the_sidebar_follows_the_landing_after_a_photo_is_deleted_outside(win, photos):
+    win.show()
+    win.activateWindow()
+    QApplication.processEvents()
+    win._toggle_sidebar()
+    win.setFocus()
+    bar = win._sidebar
+    hovered = lambda: bar._entries[bar._filtered[bar._cursor]].path
+    shown = win.state.images[win.panel_imgs[0]]
+    shown.unlink()
+    assert wait_for(lambda: shown not in win.state.images)
+    now = win.state.images[win.panel_imgs[0]]
+    assert wait_for(lambda: hovered() == now and shown not in [e.path for e in bar._entries])
+    assert hovered() == now

@@ -1523,10 +1523,31 @@ class MainWindow(QMainWindow):
 
     def _open_sidebar(self) -> None:
         self._sidebar.set_mode("open")
-        self._sidebar.set_directory(self.state.directory)
+        self._open_at_photo(self._sidebar)
         self._sidebar_sep.show()
         self._sidebar.show()
         self._sidebar.setFocus()
+
+    def _open_at_photo(self, browser) -> None:
+        """A browser opens in the folder of the photo in view, its cursor on it."""
+        path = self._current_path(self.active_panel)
+        if path is None:
+            browser.set_directory(self.state.directory)
+        else:
+            browser.set_directory(path.parent)
+            browser.follow(path)
+
+    def _follow_photo(self) -> None:
+        """The sidebar's cursor goes to the photo in view, while the sidebar shows
+        the open folder or, in a tree open, a folder of the tree."""
+        bar = self._sidebar
+        if (not bar.isVisible() or self._sidebar_pick_mode or bar.owns_next_key()
+                or self._sidebar_has_focus()):
+            return
+        path = self._current_path(self.active_panel)
+        if path is not None and (path.parent == bar._current
+                                 or self._lists(bar._current / path.name)):
+            bar.follow(path)
 
     def _on_sidebar_dismissed(self) -> None:
         if self._sidebar_pick_mode:
@@ -1554,7 +1575,10 @@ class MainWindow(QMainWindow):
     def _open_overlay(self, mode: str = "open") -> None:
         self._browser_active = True
         self._embedded_browser.set_mode(mode)
-        self._embedded_browser.set_directory(self.state.directory)
+        if mode == "open":
+            self._open_at_photo(self._embedded_browser)
+        else:
+            self._embedded_browser.set_directory(self.state.directory)
         # Swap comp_holder content to show embedded browser
         while self._comp_holder.count():
             item = self._comp_holder.takeAt(0)
@@ -2892,6 +2916,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(msecs + 50, self._update_status)   # else the bar stays blank
 
     def _update_status(self) -> None:
+        self._follow_photo()   # every change of photo lands here, a message up or not
         if self._flash_until is not None:
             if QTime.currentTime() < self._flash_until:
                 return

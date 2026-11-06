@@ -930,6 +930,23 @@ class _BrowserBase(QWidget):
         else:
             self._navigate(path)
 
+    def follow(self, path: Path) -> None:
+        """Hover the image at path, stepping into its folder first. The step is
+        no visit: H / L and '' pass it by. A kept filter holds the folder."""
+        global _PREV_DIR
+        if path.parent != self._current:
+            if self._filter_text:
+                return
+            prev = _PREV_DIR
+            self._navigate(path.parent, record=False)
+            _PREV_DIR = prev
+        if self._filtered and self._entries[self._filtered[self._cursor]].path == path:
+            return
+        old = self._cursor
+        self._hover(path)
+        if self._cursor != old:
+            self._cursor_moved()
+
     def relist(self) -> None:
         """
         List the folder again, the cursor kept on its entry, or beside it when

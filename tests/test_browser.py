@@ -9,7 +9,7 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QColor, QKeyEvent, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
-from photocull import browser as browser_module, settings, theme
+from photocull import browser as browser_module, settings, state, theme
 from photocull.browser import Entry, FileBrowserWidget, ThreePaneBrowser
 from photocull.loader import THUMB_SIZE
 
@@ -1710,11 +1710,12 @@ def test_z_then_another_key_in_the_overlay_does_nothing(win, folder, depth, key,
     win._open_overlay("open")
     browser = win._embedded_browser
     before = (settings.show_hidden, settings.dynamic_select, settings.persist_marks)
+    cursor = browser._cursor
     send(browser, Qt.Key.Key_Z, "z")
     mods = SHIFT if text == "H" else NONE
     send(browser, key, text, mods)
     assert win._chord_prefix is None and not win._chord_menu.isVisible()
-    assert win._browser_active and browser._cursor == 0 and browser._pending_key is None
+    assert win._browser_active and browser._cursor == cursor and browser._pending_key is None
     assert (settings.show_hidden, settings.dynamic_select, settings.persist_marks) == before
     assert depth["max"] == 1
 
@@ -1755,8 +1756,8 @@ def test_a_sort_in_one_browser_resorts_the_other(win, folder):
 def test_the_overlay_takes_keys_the_window_forwards(win, folder):
     (folder / "a").mkdir()
     (folder / "b").mkdir()
-    win._open_overlay("open")
-    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, NONE, "j"))
+    win._open_overlay("open")   # on the photo, under the folders
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_K, NONE, "k"))
     assert win._embedded_browser._current == folder
     assert hovered(win._embedded_browser) == folder / "b"
 
@@ -1877,3 +1878,222 @@ def test_shift_e_on_the_up_row_goes_to_the_parent(browser, tree):
     hover(browser, tree)
     send(browser, Qt.Key.Key_E, "E", SHIFT)
     assert browser._current == tree and not trees
+
+
+# ── the sidebar follows the photo ─────────────────────────────────────────────
+
+def press(win, key, text="", mods=NONE):
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, key, mods, text))
+
+
+def photo(win):
+    return win._current_path(win.active_panel)
+
+
+def opened(win):
+    win.show()
+    win.activateWindow()
+    QApplication.processEvents()
+    return win
+
+
+@pytest.fixture
+def shots(folder):
+    """30 photos, newest first by capture time, and a subfolder above them in the browser."""
+    for i in range(30):
+        save_photo(scene(i, (64, 48)), folder / f"IMG_{i:02d}.jpg",
+                   taken=f"2025:06:14 09:{i:02d}:00")
+    (folder / "sub").mkdir()
+    return folder
+
+
+@pytest.fixture
+def beside(open_window, shots):
+    """A flat open with the sidebar up and the focus back on the panels."""
+    win = opened(open_window(shots))
+    win._toggle_sidebar()
+    win.setFocus()
+    QApplication.processEvents()
+    return win
+
+
+@pytest.fixture
+def rounds(folder, monkeypatch):
+    """round-1 and round-2 hold the same names; one loose photo at the top."""
+    monkeypatch.setattr(settings, "show_hidden", False)
+    for r, rnd in enumerate(("round-1", "round-2")):
+        (folder / rnd).mkdir()
+        for i, name in enumerate(("A.png", "B.png", "C.png")):
+            save_photo(scene(r * 10 + i, (64, 48)), folder / rnd / name,
+                       taken=f"2025:06:14 10:{r * 10 + i:02d}:00")
+    save_photo(scene(50, (64, 48)), folder / "top.png", taken="2025:06:14 11:00:00")
+    return folder
+
+
+@pytest.fixture
+def tree_win(open_window, rounds):
+    win = opened(open_window(rounds, recursive=True))
+    win._toggle_sidebar()
+    win.setFocus()
+    QApplication.processEvents()
+    return win
+
+
+def follows(win) -> bool:
+    bar = win._sidebar
+    return (bar._current == photo(win).parent and hovered(bar) == photo(win)
+            and cursor_on_screen(bar) and not win._sidebar_has_focus())
+
+
+def test_the_sidebar_follows_the_photo_through_the_main_view(beside):
+    assert follows(beside)
+    for key, text, mods in ((Qt.Key.Key_K, "k", NONE), (Qt.Key.Key_K, "k", NONE),
+                            (Qt.Key.Key_J, "j", NONE), (Qt.Key.Key_G, "G", SHIFT)):
+        press(beside, key, text, mods)
+        assert follows(beside)
+    assert photo(beside) == beside.state.images[-1]
+    press(beside, Qt.Key.Key_G, "g")
+    press(beside, Qt.Key.Key_G, "g")
+    assert photo(beside) == beside.state.images[0] and follows(beside)
+
+
+def test_the_sidebar_follows_a_strip_click_and_the_grid_cursor(beside):
+    beside.thumb_bar.image_selected.emit(20)
+    assert photo(beside) == beside.state.images[20] and follows(beside)
+    press(beside, Qt.Key.Key_Return)
+    assert beside._slot_mode[0] == "grid"
+    press(beside, Qt.Key.Key_L, "l")
+    press(beside, Qt.Key.Key_J, "j")
+    assert photo(beside) == beside.state.images[beside._grid_panels[0].selection]
+    assert follows(beside)
+
+
+def test_the_sidebar_follows_the_focus_between_panels(beside):
+    beside._set_mode(2)
+    press(beside, Qt.Key.Key_K, "k")
+    press(beside, Qt.Key.Key_K, "k")
+    left, right = (beside.state.images[i] for i in beside.panel_imgs[:2])
+    assert left != right and photo(beside) == right and follows(beside)
+    press(beside, Qt.Key.Key_H, mods=CTRL)
+    assert beside.active_panel == 0 and photo(beside) == left and follows(beside)
+    press(beside, Qt.Key.Key_Tab)
+    assert beside.active_panel == 1 and photo(beside) == right and follows(beside)
+
+
+def test_the_sidebar_follows_while_a_message_is_up(beside):
+    beside._flash("busy", 5000)
+    press(beside, Qt.Key.Key_K, "k")
+    assert follows(beside)
+
+
+def test_the_sidebar_follows_the_landing_after_a_delete(beside, monkeypatch):
+    monkeypatch.setattr(beside, "_ask", lambda *_: True)
+    monkeypatch.setattr(state, "send2trash", lambda p: Path(p).unlink())
+    press(beside, Qt.Key.Key_K, "k")
+    gone = photo(beside)
+    press(beside, Qt.Key.Key_X, "x")
+    press(beside, Qt.Key.Key_D, mods=CTRL)
+    wait_until(lambda: not beside._ops_busy and gone not in beside.state.images)
+    assert photo(beside) != gone and follows(beside)
+
+
+def test_holding_j_lists_no_folder_again(beside, monkeypatch):
+    listings = []
+    real = browser_module._listing
+    monkeypatch.setattr(browser_module, "_listing", lambda p: listings.append(p) or real(p))
+    for _ in range(25):
+        press(beside, Qt.Key.Key_K, "k")
+    assert follows(beside) and not listings
+
+
+def nav_state():
+    return list(browser_module._HISTORY.paths), browser_module._HISTORY.pos, browser_module._PREV_DIR
+
+
+def test_in_a_tree_open_the_sidebar_steps_into_the_photos_round(tree_win, rounds):
+    assert follows(tree_win)
+    before = nav_state()
+    folders = [tree_win._sidebar._current]
+    for _ in range(len(tree_win.state.images) - 1):
+        press(tree_win, Qt.Key.Key_K, "k")
+        assert follows(tree_win)
+        if folders[-1] != tree_win._sidebar._current:
+            folders.append(tree_win._sidebar._current)
+    assert folders == [rounds, rounds / "round-2", rounds / "round-1"]   # newest first
+    assert nav_state() == before
+
+
+def test_a_sidebar_browsed_away_stays_where_it_is(beside, shots):
+    bar = beside._sidebar
+    press(beside, Qt.Key.Key_K, "k")
+    assert follows(beside)
+    press(beside, Qt.Key.Key_H, mods=CTRL)
+    send(bar, Qt.Key.Key_H, "h")
+    send(bar, Qt.Key.Key_L, mods=CTRL)
+    assert not beside._sidebar_has_focus() and bar._current == shots.parent
+    press(beside, Qt.Key.Key_K, "k")
+    assert bar._current == shots.parent and hovered(bar) == shots
+
+
+def test_a_sidebar_in_pick_mode_stays_where_it_is(tree_win, rounds):
+    bar = tree_win._sidebar
+    assert follows(tree_win)
+    press(tree_win, Qt.Key.Key_Space, " ")
+    press(tree_win, Qt.Key.Key_M, "m")
+    assert tree_win._sidebar_pick_mode and bar._mode == "pick"
+    here = bar._current
+    tree_win.setFocus()
+    for _ in range(len(tree_win.state.images) - 1):
+        press(tree_win, Qt.Key.Key_K, "k")
+    assert photo(tree_win).parent != here and bar._current == here
+
+
+def test_a_sidebar_with_its_filter_up_stays_where_it_is(beside):
+    bar = beside._sidebar
+    press(beside, Qt.Key.Key_K, "k")
+    assert follows(beside)
+    press(beside, Qt.Key.Key_H, mods=CTRL)
+    filter_by(bar, "IMG")
+    beside.setFocus()
+    cursor = bar._cursor
+    press(beside, Qt.Key.Key_K, "k")
+    assert bar._filtering and bar._cursor == cursor and hovered(bar) != photo(beside)
+
+
+def test_a_focused_sidebar_is_not_moved_by_the_main_view(beside):
+    bar = beside._sidebar
+    press(beside, Qt.Key.Key_K, "k")
+    assert follows(beside)
+    press(beside, Qt.Key.Key_H, mods=CTRL)
+    assert beside._sidebar_has_focus()
+    cursor = bar._cursor
+    beside.thumb_bar.image_selected.emit(20)
+    assert photo(beside) == beside.state.images[20]
+    assert bar._cursor == cursor and beside._sidebar_has_focus()
+
+
+def test_b_and_o_open_on_the_photo_in_view(open_window, shots):
+    win = opened(open_window(shots))
+    win.thumb_bar.image_selected.emit(12)
+    win._toggle_sidebar()
+    assert hovered(win._sidebar) == photo(win) and cursor_on_screen(win._sidebar)
+    win._toggle_sidebar()   # focused, so it closes
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    assert browser._current == shots and hovered(browser) == photo(win)
+    assert browser._preview_path == photo(win)
+
+
+def test_in_a_tree_open_b_and_o_open_in_the_photos_round(open_window, rounds):
+    win = opened(open_window(rounds, recursive=True))
+    shown = rounds / "round-1" / "B.png"
+    win.thumb_bar.image_selected.emit(win.state.images.index(shown))
+    win._toggle_sidebar()
+    assert win._sidebar._current == shown.parent and hovered(win._sidebar) == shown
+    win._toggle_sidebar()
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    assert browser._current == shown.parent and hovered(browser) == shown
+    win._close_browser()
+    win._open_overlay("pick")
+    assert browser._current == rounds   # a destination starts from the open folder, as before
