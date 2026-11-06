@@ -322,7 +322,7 @@ class Search:
         tiers = (
             lambda: [i for i in self._matched if low in names[i]],
             lambda: [i for i in self._matched if q in texts[i] and low not in names[i]],
-            lambda: [i for i in self._matched if q not in texts[i]],
+            lambda: [i for i in self._matched if q not in texts[i] and low not in names[i]],
         )
         picked: list[int] = []
         for tier in tiers:

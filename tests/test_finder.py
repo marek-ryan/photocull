@@ -101,6 +101,13 @@ def test_a_big_match_set_still_finds_the_best():
     assert search.count == 5001 and search.top()[0].path == "some/long/way/down/abc"
 
 
+def test_a_big_match_set_lists_each_path_once():
+    index = index_of(*(f"I/M/G/img{i}.png" for i in range(10)),
+                     *(f"I{i}/long/M/G.jpg" for i in range(1500)))
+    paths = ranked(index, "IMG")
+    assert len(paths) == 200 and len(set(paths)) == 200
+
+
 def test_pick_mode_finds_folders_only():
     index = index_of("tatry/", "tatry/tatry.jpg")
     assert ranked(index, "tatry", dirs_only=True) == ["tatry"]
