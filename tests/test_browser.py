@@ -1,13 +1,16 @@
 import json
+import os
+import string
+import time
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor, QKeyEvent, QWheelEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PyQt6.QtGui import QColor, QKeyEvent, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, theme
-from photocull.browser import FileBrowserWidget, ThreePaneBrowser
+from photocull.browser import Entry, FileBrowserWidget, ThreePaneBrowser
 
 from conftest import save_photo, scene
 
@@ -35,8 +38,17 @@ def send(widget, key, text="", mods=NONE):
 
 
 def type_keys(widget, keys: str):
+    """Types like a keyboard: Shift goes down on its own before a capital."""
     for ch in keys:
-        send(widget, Qt.Key(ord(ch.upper())), ch)
+        if ch.isupper():
+            send(widget, Qt.Key.Key_Shift, mods=SHIFT)
+        send(widget, Qt.Key(ord(ch.upper())), ch, SHIFT if ch.isupper() else NONE)
+
+
+def filter_by(browser, text: str):
+    """Narrows the list by name, through whichever key starts the filter."""
+    send(browser, Qt.Key.Key_F, "f")
+    type_keys(browser, text)
 
 
 def wheel(folders, notches):
@@ -81,6 +93,14 @@ def settle():
     for _ in range(3):
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         QApplication.processEvents()
+
+
+def wait_until(done, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not done():
+        assert time.monotonic() < end, "timed out"
+        QApplication.processEvents()
+        time.sleep(0.01)
 
 
 def hex_color(color: str) -> str:
@@ -184,13 +204,145 @@ def test_folders_sort_by_name_with_their_image_counts(browser, tree):
     assert browser._path_lbl.text() == str(tree)
 
 
+@pytest.fixture
+def aged(tree):
+    """tree plus two empty folders with extensions, each given its own mtime."""
+    for name in ("x.b", "y.a"):
+        (tree / name).mkdir()
+    for name, stamp in (("alpha", 1000), ("gamma", 2000), ("beta", 3000), ("x.b", 500), ("y.a", 400)):
+        os.utime(tree / name, (stamp, stamp))
+    return tree
+
+
+@pytest.mark.parametrize("chord, order", [
+    ("on", "alpha beta gamma x.b y.a"),
+    ("oN", "y.a x.b gamma beta alpha"),
+    ("om", "beta gamma alpha x.b y.a"),
+    ("oM", "y.a x.b alpha gamma beta"),
+    ("os", "alpha gamma beta x.b y.a"),     # folders by image count
+    ("oS", "beta x.b y.a gamma alpha"),     # ties stay A-Z either way
+    ("oe", "alpha beta gamma y.a x.b"),
+    ("oE", "x.b y.a alpha beta gamma"),
+])
+def test_o_chords_sort_the_folders(browser, aged, chord, order):
+    browser.set_directory(aged)
+    type_keys(browser, chord)
+    assert listed(browser) == order.split()
+    assert browser._pending_key is None and not browser._pbar.isVisible()
+    if isinstance(browser, FileBrowserWidget):
+        assert pane(browser)._rows[0].kind == "up"
+    browser.set_directory(aged / "alpha")
+    send(browser, Qt.Key.Key_H, "h")
+    assert listed(browser) == order.split() and hovered(browser) == aged / "alpha"
+
+
+@pytest.mark.parametrize("chord, folders, images", [
+    ("oN", "y.a x.b gamma beta alpha", "c.heic b.png a.jpg"),
+    ("om", "beta gamma alpha x.b y.a", "a.jpg c.heic b.png"),
+    ("os", "alpha gamma beta x.b y.a", "b.png a.jpg c.heic"),   # images by bytes
+    ("oe", "alpha beta gamma y.a x.b", "c.heic a.jpg b.png"),
+])
+def test_o_chords_sort_the_images_under_the_folders(browser, aged, chord, folders, images):
+    for name, stamp, size in (("a.jpg", 3000, 20), ("b.png", 1000, 30), ("c.heic", 2000, 10)):
+        (aged / name).write_bytes(b"x" * size)
+        os.utime(aged / name, (stamp, stamp))
+    browser.set_directory(aged)
+    type_keys(browser, chord)
+    assert listed(browser) == folders.split() + images.split()
+
+
+def test_or_reverses_whatever_sort_is_on(browser, aged):
+    browser.set_directory(aged)
+    type_keys(browser, "or")
+    assert listed(browser) == "y.a x.b gamma beta alpha".split()
+    type_keys(browser, "omor")
+    assert listed(browser) == "y.a x.b alpha gamma beta".split()
+    type_keys(browser, "or")
+    assert listed(browser) == "beta gamma alpha x.b y.a".split()
+
+
+def test_o_waits_for_a_sort_key_and_escape_or_a_stray_key_drops_it(browser, tree):
+    send(browser, Qt.Key.Key_O, "o")
+    assert browser._pending_key == "o" and browser._pbar.isVisible()
+    assert browser._plbl.text().startswith("o →")
+    send(browser, Qt.Key.Key_Escape)
+    type_keys(browser, "ox")
+    assert browser._pending_key is None and not browser._pbar.isVisible()
+    assert settings.browser_sort == "name" and listed(browser) == ["alpha", "beta", "gamma"]
+    assert browser.parent().keys == []
+
+
+@pytest.mark.parametrize("prefix", ["o", "m", "'"])
+def test_a_modifier_pressed_on_its_own_keeps_the_chord_waiting(browser, tree, prefix):
+    type_keys(browser, prefix)
+    for key, mods in ((Qt.Key.Key_Shift, SHIFT), (Qt.Key.Key_Control, CTRL),
+                      (Qt.Key.Key_Alt, Qt.KeyboardModifier.AltModifier),
+                      (Qt.Key.Key_Meta, Qt.KeyboardModifier.MetaModifier)):
+        send(browser, key, mods=mods)
+    assert browser._pending_key == prefix and not browser._naming
+    assert browser.parent().keys == []
+
+
+def test_the_header_names_the_sort_unless_it_is_by_name(browser, tree):
+    assert not browser._sort_lbl.isVisible()
+    type_keys(browser, "om")
+    assert browser._sort_lbl.isVisible() and browser._sort_lbl.text() == "newest first"
+    type_keys(browser, "oS")
+    assert browser._sort_lbl.text() == "smallest first"
+    type_keys(browser, "oN")
+    assert browser._sort_lbl.text() == "name Z-A"
+    type_keys(browser, "on")
+    assert not browser._sort_lbl.isVisible()
+
+
+def test_the_cursor_stays_on_its_folder_through_a_sort(browser, tree):
+    hover(browser, tree / "alpha")
+    type_keys(browser, "oN")
+    assert listed(browser) == ["gamma", "beta", "alpha"]
+    assert hovered(browser) == tree / "alpha" and cursor_on_screen(browser)
+
+
+def test_the_sort_is_saved_and_new_browsers_use_it(browser, tree, monkeypatch):
+    for name in ("show_hidden", "dynamic_select", "date_source", "persist_marks",
+                 "group_by_date", "group_similar", "last_dir"):
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    type_keys(browser, "oS")
+    settings.browser_sort, settings.browser_sort_reverse = "name", False
+    settings.load_persisted()
+    assert (settings.browser_sort, settings.browser_sort_reverse) == ("size", True)
+    other = (ThreePaneBrowser if isinstance(browser, FileBrowserWidget) else FileBrowserWidget)()
+    other.set_directory(tree)
+    assert listed(other) == ["beta", "gamma", "alpha"]
+    other.deleteLater()
+
+
+def test_sorts_keep_folders_above_files_and_the_parent_row_on_top(tree, monkeypatch):
+    small, big = tree / "small.jpg", tree / "big.jpg"
+    small.write_bytes(b"x" * 10)
+    big.write_bytes(b"x" * 300)
+    up = browser_module.Entry(tree.parent, -1)
+    dirs = [browser_module.Entry(tree / "alpha", 2), browser_module.Entry(tree / "beta", 0)]
+    files = [browser_module.Entry(small, 0, False), browser_module.Entry(big, 0, False)]
+    for key in ("name", "mtime", "size", "ext"):
+        for reverse in (False, True):
+            monkeypatch.setattr(settings, "browser_sort", key)
+            monkeypatch.setattr(settings, "browser_sort_reverse", reverse)
+            out = browser_module._sort_entries(files + dirs + [up])
+            assert out[0] == up and sorted(out[1:3]) == sorted(dirs)
+            assert sorted(out[3:]) == sorted(files)
+    monkeypatch.setattr(settings, "browser_sort", "size")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
+    assert [e.path.name for e in browser_module._sort_entries(files + dirs)] == [
+        "alpha", "beta", "big.jpg", "small.jpg"]
+
+
 def test_h_lands_on_the_folder_it_came_from_and_l_goes_back_in(browser, tree):
     browser.set_directory(tree / "gamma")
     send(browser, Qt.Key.Key_H, "h")
     assert browser._current == tree and hovered(browser) == tree / "gamma"
     assert browser._path_lbl.text() == str(tree)
     send(browser, Qt.Key.Key_L, "l")
-    assert browser._current == tree / "gamma" and listed(browser) == ["inner"]
+    assert browser._current == tree / "gamma" and listed(browser) == ["inner", "IMG_0.jpg"]
 
 
 def test_j_and_k_move_the_cursor_and_stop_at_the_ends(browser, tree):
@@ -250,7 +402,7 @@ def test_a_relist_closes_the_filter_prompt(browser, tree):
     type_keys(browser, "in")
     browser.set_directory(tree / "gamma")
     assert not browser._filtering and not browser._fbar.isVisible()
-    assert listed(browser) == ["inner"]
+    assert listed(browser) == ["inner", "IMG_0.jpg"]
 
 
 def test_m_sets_a_mark_and_quote_jumps_back_to_it(browser, tree):
@@ -280,18 +432,122 @@ def test_marks_take_letters_and_digits_and_overwrite(browser, tree):
 
 
 def marks_listed(browser) -> list[str]:
+    popup = browser._marks_panel
+    if not popup._cells:
+        return [popup._note]
+    return [text for cell in popup._cells for text in (cell.key, cell.text)]
+
+
+def popup_rect(browser) -> QRect:
+    """The marks popup in the coordinates of the window it floats over."""
+    popup = browser._marks_panel
+    return QRect(popup.mapTo(popup.window(), QPoint(0, 0)), popup.size())
+
+
+def roomy(browser):
+    """Widens the window around the browser, as the panels beside a sidebar do."""
+    browser.parent().resize(1000, 400)
     settle()
-    return [label.text() for label in browser._marks_body.findChildren(QLabel)]
 
 
-def test_the_marks_panel_lists_marks_by_key(browser, tree):
+def assert_nothing_clipped(browser):
+    popup = browser._marks_panel
+    assert popup.window().rect().contains(popup_rect(browser))
+    for i, cell in enumerate(popup._cells):
+        assert popup.rect().contains(cell.rect)
+        room = cell.rect.width() - popup._KEY_W - popup._GAP
+        assert browser_module._metrics(11).horizontalAdvance(cell.text) <= room
+        assert not any(cell.rect.intersects(c.rect) for c in popup._cells[i + 1:])
+
+
+def test_the_marks_popup_lists_marks_by_key(browser, tree):
+    roomy(browser)
     browser_module._MARKS.update({"b": tree / "gamma", "a": tree / "alpha"})
     send(browser, Qt.Key.Key_Apostrophe, "'")
     assert marks_listed(browser) == ["a", str(tree / "alpha"), "b", str(tree / "gamma")]
     send(browser, Qt.Key.Key_Escape)
     browser_module._MARKS.clear()
     send(browser, Qt.Key.Key_M, "m")
-    assert marks_listed(browser) == ["  (no marks set — press a key to create one)"]
+    assert marks_listed(browser) == ["(no marks set — press a key to create one)"]
+
+
+def test_the_marks_popup_shortens_home_to_a_tilde(browser, tmp_path):
+    home = tmp_path / "home"
+    (home / "Pictures").mkdir()
+    browser_module._MARKS.update({"h": home, "p": home / "Pictures"})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    assert marks_listed(browser) == ["h", "~", "p", "~/Pictures"]
+
+
+def test_the_marks_popup_fits_every_mark_in_columns(browser, tree):
+    roomy(browser)
+    keys = string.ascii_letters[:40]
+    for i, ch in enumerate(keys):
+        browser_module._MARKS[ch] = tree / ("alpha", "beta", "gamma")[i % 3]
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    popup = browser._marks_panel
+    assert popup.isVisible() and marks_listed(browser)[::2] == sorted(keys)
+    assert len({c.rect.x() for c in popup._cells}) > 1
+    assert_nothing_clipped(browser)
+    assert popup_rect(browser).bottom() < browser._hints.mapTo(browser.window(), QPoint(0, 0)).y()
+
+
+def test_the_marks_popup_elides_long_paths_to_fit(browser, tree):
+    roomy(browser)
+    deep = tree / ("a long folder name " * 12).strip()
+    deep.mkdir()
+    browser_module._MARKS.update({"a": deep, "b": tree / "beta"})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    texts = marks_listed(browser)
+    assert texts[1] != str(deep) and "…" in texts[1] and texts[3] == str(tree / "beta")
+    assert_nothing_clipped(browser)
+
+
+def test_the_marks_popup_says_how_many_marks_have_no_room(browser, tree):
+    browser.parent().resize(browser.parent().width(), 150)
+    settle()
+    keys = string.ascii_letters + string.digits
+    browser_module._MARKS.update({ch: tree / "alpha" for ch in keys})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    popup = browser._marks_panel
+    shown = len(popup._cells)
+    assert 0 < shown < len(keys) and popup._more == f"+{len(keys) - shown} more"
+    assert_nothing_clipped(browser)
+
+
+def test_um_deletes_a_mark_and_saves(browser, tree):
+    browser_module._MARKS.update({"a": tree / "alpha", "b": tree / "beta"})
+    send(browser, Qt.Key.Key_U, "u")
+    assert browser._pbar.isVisible() and not browser._marks_panel.isVisible()
+    send(browser, Qt.Key.Key_M, "m")
+    popup = browser._marks_panel
+    assert popup.isVisible() and popup._title.startswith("DELETE MARK")
+    assert marks_listed(browser)[::2] == ["a", "b"]
+    send(browser, Qt.Key.Key_A, "a")
+    assert browser_module._MARKS == {"b": tree / "beta"} and not popup.isVisible()
+    assert json.loads(browser_module._MARKS_FILE.read_text()) == {"b": str(tree / "beta")}
+    assert browser._current == tree and not browser.parent().keys
+
+
+@pytest.mark.parametrize("keys", ["umz", "umB", "um\x1b", "ux"])
+def test_um_with_an_unknown_key_only_closes_the_popup(browser, tree, keys):
+    browser_module._MARKS.update({"a": tree / "alpha", "b": tree / "beta"})
+    for ch in keys:
+        key = Qt.Key.Key_Escape if ch == "\x1b" else Qt.Key(ord(ch.upper()))
+        send(browser, key, "" if ch == "\x1b" else ch)
+    assert browser_module._MARKS == {"a": tree / "alpha", "b": tree / "beta"}
+    assert not browser_module._MARKS_FILE.exists()
+    assert browser._pending_key is None and not browser._marks_panel.isVisible()
+    assert not browser._pbar.isVisible() and browser._current == tree
+    assert not browser.parent().keys
+
+
+def test_the_marks_popup_hides_with_the_browser(browser, tree):
+    browser_module._MARKS["a"] = tree / "alpha"
+    send(browser, Qt.Key.Key_M, "m")
+    assert browser._marks_panel.isVisible()
+    browser.hide()
+    assert not browser._marks_panel.isVisible()
 
 
 def test_marks_tell_upper_and_lower_case_apart(browser, tree):
@@ -342,6 +598,134 @@ def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
     browser.set_directory(tree / "gamma")   # the window relists on every open
     type_keys(browser, "''")
     assert browser._current == tree / "alpha"
+
+
+@pytest.fixture(autouse=True)
+def fresh_nav(monkeypatch):
+    """Empty folder history and the default sort, also in the saved settings."""
+    monkeypatch.setattr(browser_module, "_HISTORY", browser_module._History())
+    monkeypatch.setattr(settings, "browser_sort", "name")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
+    yield
+    settings.set_browser_sort("name", False)
+
+
+def back(browser):
+    send(browser, Qt.Key.Key_H, "H", SHIFT)
+
+
+def forward(browser):
+    send(browser, Qt.Key.Key_L, "L", SHIFT)
+
+
+def test_shift_h_and_l_step_back_and_forward_through_visited_folders(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    browser.set_directory(tree / "gamma" / "inner")
+    back(browser)
+    assert browser._current == tree / "gamma"
+    back(browser)
+    assert browser._current == tree / "alpha"
+    forward(browser)
+    assert browser._current == tree / "gamma"
+    forward(browser)
+    forward(browser)
+    assert browser._current == tree / "gamma" / "inner"
+
+
+def test_two_quotes_after_going_back_return_to_the_folder_left(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    back(browser)
+    type_keys(browser, "''")
+    assert browser._current == tree / "gamma"
+
+
+def test_history_runs_back_to_the_first_folder_and_stops(browser, tree, tmp_path):
+    browser.set_directory(tree / "alpha")
+    back(browser)
+    assert browser._current == tree
+    for _ in range(3):
+        back(browser)
+    assert browser._current == tmp_path / "home"
+    forward(browser)
+    assert browser._current == tree
+
+
+def test_h_and_l_follow_keyed_moves_and_land_on_the_folder_they_left(browser, tree):
+    hover(browser, tree / "gamma")
+    send(browser, Qt.Key.Key_L, "l")
+    hover(browser, tree / "gamma" / "inner")
+    send(browser, Qt.Key.Key_L, "l")
+    assert browser._current == tree / "gamma" / "inner"
+    send(browser, Qt.Key.Key_H, "h")
+    send(browser, Qt.Key.Key_H, "h")
+    back(browser)
+    assert browser._current == tree / "gamma"
+    back(browser)
+    assert browser._current == tree / "gamma" / "inner"
+    back(browser)
+    back(browser)
+    assert browser._current == tree and hovered(browser) == tree / "gamma"
+
+
+def test_a_new_folder_after_going_back_drops_the_way_forward(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    back(browser)
+    browser.set_directory(tree / "beta")
+    forward(browser)
+    assert browser._current == tree / "beta"
+    back(browser)
+    assert browser._current == tree / "alpha"
+    back(browser)
+    assert browser._current == tree
+
+
+def test_history_skips_folders_that_are_gone(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "beta")
+    browser.set_directory(tree / "gamma")
+    (tree / "beta").rmdir()
+    back(browser)
+    assert browser._current == tree / "alpha"
+
+
+def test_history_keeps_the_last_hundred_folders(browser, tree):
+    many = [tree / "many" / f"d{i:03d}" for i in range(150)]
+    for path in many:
+        path.mkdir(parents=True)
+        browser.set_directory(path)
+    for _ in range(160):
+        back(browser)
+    assert browser._current == many[50]
+
+
+def test_other_shifted_letters_act_as_their_plain_key(browser, tree):
+    hover(browser, tree / "alpha")
+    send(browser, Qt.Key.Key_J, "J", SHIFT)
+    assert hovered(browser) == tree / "beta"
+    send(browser, Qt.Key.Key_K, "K", SHIFT)
+    assert hovered(browser) == tree / "alpha" and browser._current == tree
+
+
+def test_both_browsers_share_one_history(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    host = Host()
+    lay = QVBoxLayout(host)
+    other = (ThreePaneBrowser if isinstance(browser, FileBrowserWidget) else FileBrowserWidget)()
+    lay.addWidget(other)
+    other.set_directory(tree / "beta")   # as the window does, before showing it
+    host.show()
+    back(other)
+    assert other._current == tree / "gamma"
+    back(other)
+    assert other._current == tree / "alpha"
+    forward(browser)
+    assert browser._current == tree / "beta"
+    host.close()
+    host.deleteLater()
 
 
 def test_gh_goes_home(browser, tree, tmp_path):
@@ -452,26 +836,106 @@ def test_uppercase_camera_extensions_count_as_images(browser, tree):
     assert opened == [tree / "camera"]
 
 
+def test_images_list_under_the_folders_by_name(browser, tree):
+    for name in ("b.PNG", "A.jpg", "c.HEIC", "notes.txt", "clip.mov"):
+        (tree / name).touch()
+    browser.set_directory(tree)
+    assert listed(browser) == ["alpha", "beta", "gamma", "A.jpg", "b.PNG", "c.HEIC"]
+    assert [e for e in browser._entries if not e.is_dir] == [
+        Entry(tree / n, 0, is_dir=False) for n in ("A.jpg", "b.PNG", "c.HEIC")]
+
+
+@pytest.mark.parametrize("show", [False, True])
+def test_hidden_images_list_only_with_show_hidden(browser, tree, monkeypatch, show):
+    monkeypatch.setattr(settings, "show_hidden", show)
+    browser.set_directory(tree / "alpha")
+    names = [".hidden.jpg", "IMG_0.jpg", "IMG_1.jpg"]
+    assert listed(browser) == (names if show else names[1:])
+
+
+def test_image_rows_paint_dimmer_than_folders_and_without_a_badge(browser, tree):
+    lit, dim, image = map(hex_color, (theme.fg_dir_hex, theme.fg_dim_hex, theme.fg_file_hex))
+    (tree / "gamma" / "inner" / "IMG_0.jpg").touch()
+    browser.set_directory(tree / "gamma")
+    rows = [[("inner/", lit), ("1", hex_color(theme.accent_hex))], [("IMG_0.jpg", image)]]
+    if isinstance(browser, FileBrowserWidget):
+        rows.insert(0, [("../", dim)])
+    assert drawn(pane(browser)) == dict(enumerate(rows))
+    assert QColor(dim).lightness() < QColor(image).lightness() < QColor(lit).lightness()
+
+
+@pytest.mark.parametrize("key, text", [
+    (Qt.Key.Key_Return, ""), (Qt.Key.Key_Enter, ""), (Qt.Key.Key_L, "l"), (Qt.Key.Key_E, "e")],
+    ids=["return", "enter", "l", "e"])
+def test_enter_l_and_e_on_an_image_open_it(browser, tree, key, text):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    browser.set_directory(tree / "gamma")
+    hover(browser, tree / "gamma" / "IMG_0.jpg")
+    send(browser, key, text)
+    assert opened == [tree / "gamma" / "IMG_0.jpg"] and browser._current == tree / "gamma"
+
+
+def test_the_filter_matches_image_names(browser, tree):
+    browser.set_directory(tree / "alpha")
+    filter_by(browser, "_1")
+    assert listed(browser) == ["IMG_1.jpg"]
+
+
+def test_pick_mode_lists_folders_only(browser, tree):
+    browser.set_directory(tree / "gamma")
+    hover(browser, tree / "gamma" / "inner")
+    browser.set_mode("pick")
+    assert listed(browser) == ["inner"] and hovered(browser) == tree / "gamma" / "inner"
+    browser.set_directory(tree / "alpha")
+    assert listed(browser) == []
+    browser.set_mode("open")
+    assert listed(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
+
+
+def test_a_folder_of_3000_images_lists_without_a_stat_per_file(browser, tree, monkeypatch):
+    big = tree / "big"
+    big.mkdir()
+    for i in range(3000):
+        (big / f"IMG_{i:04d}.jpg").touch()
+    stats = []
+    real = os.stat
+    monkeypatch.setattr(os, "stat", lambda *a, **k: stats.append(a) or real(*a, **k))
+    browser.set_directory(big)
+    assert len(listed(browser)) == 3000 and len(stats) < 50
+
+
 def test_set_directory_ignores_files(browser, tree):
     browser.set_directory(tree / "alpha" / "IMG_0.jpg")
     assert browser._current == tree
 
 
-def test_escape_and_o_dismiss(browser):
+def test_escape_dismisses_and_o_does_not(browser):
     dismissed = []
     browser.dismissed.connect(lambda: dismissed.append(True))
-    send(browser, Qt.Key.Key_Escape)
     send(browser, Qt.Key.Key_O, "o")
-    assert len(dismissed) == 2
+    assert not dismissed
+    send(browser, Qt.Key.Key_Escape)
+    assert not dismissed and browser._pending_key is None
+    send(browser, Qt.Key.Key_Escape)
+    assert dismissed == [True]
+
+
+def test_q_dismisses_and_stays_in_the_browser(browser):
+    dismissed = []
+    browser.dismissed.connect(lambda: dismissed.append(True))
+    send(browser, Qt.Key.Key_Q, "q")
+    assert dismissed == [True] and browser.parent().keys == []
 
 
 def test_keys_it_does_not_use_reach_the_window(browser, tree):
-    for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s"), (Qt.Key.Key_Q, "q")):
+    for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s")):
         send(browser, key, ch)
     send(browser, Qt.Key.Key_H, mods=CTRL)
+    send(browser, Qt.Key.Key_U, "U", SHIFT)   # clears every selection, unlike u
     assert browser.parent().keys == [
-        (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_Q, NONE),
-        (Qt.Key.Key_H, CTRL)]
+        (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_H, CTRL), (Qt.Key.Key_U, SHIFT)]
+    assert browser._pending_key is None
     assert browser._current == tree
 
 
@@ -655,35 +1119,169 @@ def test_overlay_parent_pane_lists_the_parent_and_marks_the_current_folder(brows
 
 @overlay_only
 def test_overlay_preview_follows_the_cursor(browser, tree):
-    accent, lit, dim = map(hex_color, (theme.accent_hex, theme.fg_dir_hex, theme.fg_dim_hex))
+    accent, lit, dim, image = map(hex_color, (
+        theme.accent_hex, theme.fg_dir_hex, theme.fg_dim_hex, theme.fg_file_hex))
     (tree / "gamma" / "inner" / "IMG_0.jpg").touch()
     browser.set_directory(tree)
-    assert drawn(browser._right) == {0: [("  2 images", accent)]}
+    assert drawn(browser._right) == {0: [("IMG_0.jpg", image)], 1: [("IMG_1.jpg", image)]}
     send(browser, Qt.Key.Key_J, "j")
     assert drawn(browser._right) == {0: [("  empty", dim)]}
     send(browser, Qt.Key.Key_J, "j")
     assert drawn(browser._right) == {
-        0: [("  1 image", accent)], 1: [("inner/", lit), ("1", accent)]}
+        0: [("inner/", lit), ("1", accent)], 1: [("IMG_0.jpg", image)]}
 
 
 @overlay_only
 def test_overlay_preview_is_redrawn_with_the_folder(browser, tree):
-    accent, dim = hex_color(theme.accent_hex), hex_color(theme.fg_dim_hex)
+    dim, image = hex_color(theme.fg_dim_hex), hex_color(theme.fg_file_hex)
     browser.set_directory(tree / "gamma")
     assert drawn(browser._right) == {0: [("  empty", dim)]}
     send(browser, Qt.Key.Key_H, "h")
-    assert drawn(browser._right) == {0: [("  1 image", accent)], 1: [("inner/", dim)]}
+    assert drawn(browser._right) == {0: [("inner/", dim)], 1: [("IMG_0.jpg", image)]}
     browser.set_directory(tree / "beta")
     assert drawn(browser._right) == {0: [("  empty", dim)]}
 
 
+def tall(browser):
+    browser.parent().resize(browser.parent().width(), 1200)
+    settle()
+
+
 @overlay_only
 def test_overlay_preview_lists_the_first_30_subfolders(browser, tree):
+    tall(browser)
     for i in range(35):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
     browser.set_directory(tree)
     hover(browser, tree / "many")
-    assert [r.text for r in browser._right._rows] == [f"d{i:02d}/" for i in range(30)]
+    assert [r.text for r in browser._right._rows] == (
+        [f"d{i:02d}/" for i in range(30)] + ["  +5 more"])
+
+
+@overlay_only
+def test_overlay_preview_lists_folders_then_images_up_to_30(browser, tree):
+    tall(browser)
+    many = tree / "many"
+    for i in range(20):
+        (many / f"d{i:02d}").mkdir(parents=True)
+        (many / f"IMG_{i:02d}.jpg").touch()
+    browser.set_directory(tree)
+    hover(browser, many)
+    assert [r.text for r in browser._right._rows] == (
+        [f"d{i:02d}/" for i in range(20)] + [f"IMG_{i:02d}.jpg" for i in range(10)]
+        + ["  +10 more"])
+    assert browser._side.currentWidget() is browser._right
+
+
+@overlay_only
+def test_overlay_preview_keeps_its_more_line_on_screen_in_a_short_pane(browser, tree):
+    (tree / "many").mkdir()
+    for i in range(35):
+        (tree / "many" / f"IMG_{i:02d}.jpg").touch()
+    browser.set_directory(tree)
+    hover(browser, tree / "many")
+    right = browser._right
+    rows = right._rows
+    assert 1 < len(rows) < 30 and rows[-1].text == f"  +{35 - len(rows) + 1} more"
+    assert 2 * right._TOP + len(rows) * right.ROW_H <= right.viewport().height()
+    tall(browser)
+    assert len(right._rows) == 31 and right._rows[-1].text == "  +5 more"
+
+
+@pytest.fixture
+def loader(qapp):
+    from photocull.loader import ImageLoader
+    made = ImageLoader()
+    yield made
+    made._thumb_pool.waitForDone(10000)   # a loader freed under a worker crashes
+
+
+@pytest.fixture
+def photos(tree):
+    """gamma/IMG_0.jpg and IMG_1.jpg as real photos, 640 x 480 and 300 x 600"""
+    save_photo(scene(0), tree / "gamma" / "IMG_0.jpg")
+    save_photo(scene(1, (300, 600)), tree / "gamma" / "IMG_1.jpg")
+    return tree / "gamma"
+
+
+def size_text(path):
+    kb = path.stat().st_size / 1024
+    return f"{kb / 1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"
+
+
+@overlay_only
+def test_overlay_preview_shows_the_hovered_image_name_and_sizes(browser, photos):
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    preview = browser._preview
+    assert browser._side.currentWidget() is preview and not browser._right._rows
+    assert preview._name == "IMG_1.jpg"
+    assert preview._info == f"{size_text(photos / 'IMG_1.jpg')}  ·  300 × 600"
+    assert preview._pixmap is None   # no loader, no thumbnail
+    hover(browser, photos / "inner")
+    assert browser._side.currentWidget() is browser._right
+
+
+@overlay_only
+@pytest.mark.parametrize("ext", [".jpg", ".tif"])
+@pytest.mark.parametrize("orientation, size", [
+    (3, "640 × 480"), (6, "480 × 640"), (8, "480 × 640")])
+def test_overlay_preview_sizes_a_turned_shot_the_way_it_shows(browser, tree, ext, orientation, size):
+    shot = save_photo(scene(0), tree / "gamma" / f"IMG_0{ext}", orientation=orientation)
+    browser.set_directory(tree / "gamma")
+    hover(browser, shot)
+    assert browser._preview._info.endswith(f"  ·  {size}")
+
+
+@overlay_only
+def test_overlay_preview_follows_a_cursor_the_filter_moves(browser, photos, loader):
+    browser.set_loader(loader)
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    filter_by(browser, "_0")
+    assert hovered(browser) == photos / "IMG_0.jpg" and browser._preview._name == "IMG_0.jpg"
+    loader.thumbnail_ready.emit(photos / "IMG_1.jpg", QPixmap(20, 20))
+    assert browser._preview._pixmap is None
+    send(browser, Qt.Key.Key_Escape)
+    assert hovered(browser) == photos / "inner" and browser._preview_path is None
+    assert browser._side.currentWidget() is browser._right
+
+
+@overlay_only
+def test_overlay_preview_loads_the_thumbnail_and_fits_it_to_the_pane(browser, photos, loader):
+    browser.set_loader(loader)
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    preview = browser._preview
+    wait_until(lambda: preview._pixmap is not None)
+    settle()
+    fit = preview._image_rect()
+    assert preview.rect().contains(fit) and fit.width() > preview._pixmap.width()
+    assert abs(fit.width() / fit.height() - 0.5) < 0.02
+    send(browser, Qt.Key.Key_K, "k")
+    send(browser, Qt.Key.Key_J, "j")
+    assert preview._pixmap is not None   # a cache hit lands at once
+
+
+@overlay_only
+def test_overlay_preview_ignores_a_thumbnail_for_an_image_it_left(browser, photos, loader):
+    browser.set_loader(loader)
+    browser.set_directory(photos)
+    hover(browser, photos / "IMG_1.jpg")
+    loader.thumbnail_ready.emit(photos / "IMG_0.jpg", QPixmap(20, 20))
+    assert browser._preview._pixmap is None
+
+
+@overlay_only
+def test_overlay_preview_of_an_unreadable_image_shows_its_name(browser, tree, loader):
+    browser.set_loader(loader)
+    browser.set_directory(tree / "alpha")
+    hover(browser, tree / "alpha" / "IMG_0.jpg")
+    wait_until(lambda: tree / "alpha" / "IMG_0.jpg" in loader._thumb_failed)
+    settle()
+    preview = browser._preview
+    assert preview._name == "IMG_0.jpg" and preview._pixmap is None
+    assert preview._image_rect().isEmpty()
 
 
 @overlay_only
@@ -718,6 +1316,97 @@ def test_a_z_chord_takes_the_next_key_from_the_sidebar(win, monkeypatch):
     assert win._sidebar._pending_key is None and not browser_module._MARKS
 
 
+@pytest.fixture
+def depth(monkeypatch):
+    """How deep the overlay's key handler ever nested, so a key bouncing
+    between the window and the browser shows up instead of recursing."""
+    seen = {"now": 0, "max": 0}
+    real = ThreePaneBrowser.keyPressEvent
+
+    def tracked(self, event):
+        seen["now"] += 1
+        seen["max"] = max(seen["max"], seen["now"])
+        try:
+            if seen["now"] < 3:   # cut a loop short, so it fails instead of crashing
+                real(self, event)
+        finally:
+            seen["now"] -= 1
+
+    monkeypatch.setattr(ThreePaneBrowser, "keyPressEvent", tracked)
+    return seen
+
+
+def chord_menu(win) -> list[str]:
+    return [label.text() for label in win._chord_menu.findChildren(QLabel)]
+
+
+def test_zh_in_the_overlay_toggles_hidden_files(win, folder, monkeypatch, depth):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    (folder / ".trips").mkdir()
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    send(browser, Qt.Key.Key_Z, "z")
+    assert win._chord_prefix == "z" and win._chord_menu.isVisible()
+    assert "hidden files" in chord_menu(win) and "marking" not in chord_menu(win)
+    send(browser, Qt.Key.Key_H, "h")
+    assert settings.show_hidden and win._chord_prefix is None and not win._chord_menu.isVisible()
+    assert ".trips" in listed(browser) and win._browser_active and browser._current == folder
+    type_keys(browser, "zh")
+    assert not settings.show_hidden and ".trips" not in listed(browser)
+    assert depth["max"] == 1
+
+
+@pytest.mark.parametrize("key, text", [
+    (Qt.Key.Key_J, "j"), (Qt.Key.Key_Z, "z"), (Qt.Key.Key_M, "m"), (Qt.Key.Key_D, "d"),
+    (Qt.Key.Key_Escape, ""), (Qt.Key.Key_H, "H")], ids=["j", "z", "m", "d", "esc", "H"])
+def test_z_then_another_key_in_the_overlay_does_nothing(win, folder, depth, key, text):
+    (folder / "a").mkdir()
+    (folder / "b").mkdir()
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    before = (settings.show_hidden, settings.dynamic_select, settings.persist_marks)
+    send(browser, Qt.Key.Key_Z, "z")
+    mods = SHIFT if text == "H" else NONE
+    send(browser, key, text, mods)
+    assert win._chord_prefix is None and not win._chord_menu.isVisible()
+    assert win._browser_active and browser._cursor == 0 and browser._pending_key is None
+    assert (settings.show_hidden, settings.dynamic_select, settings.persist_marks) == before
+    assert depth["max"] == 1
+
+
+def test_z_typed_into_the_overlay_filter_stays_in_the_filter(win, folder):
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    filter_by(browser, "a")
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Z, NONE, "z"))
+    assert browser._filter_text == "az" and win._chord_prefix is None
+
+
+def test_q_closes_a_browser_and_never_asks_to_quit(win, monkeypatch):
+    asked = []
+    monkeypatch.setattr(win, "_ask", lambda *args: asked.append(args))
+    win._open_sidebar()
+    send(win._sidebar, Qt.Key.Key_Q, "q")
+    assert not win._sidebar.isVisible()
+    win._open_overlay("open")
+    send(win._embedded_browser, Qt.Key.Key_Q, "q")
+    assert not win._browser_active and not win._embedded_browser.isVisible()
+    assert not asked and win.isVisible()
+
+
+def test_a_sort_in_one_browser_resorts_the_other(win, folder):
+    for name in ("a", "b"):
+        (folder / name).mkdir()
+    win._open_sidebar()
+    win._open_overlay("open")
+    type_keys(win._embedded_browser, "oN")
+    assert win._browser_active and listed(win._embedded_browser) == ["b", "a", "IMG_0.jpg"]
+    assert listed(win._sidebar) == ["b", "a", "IMG_0.jpg"]
+    assert win._sidebar._sort_lbl.text() == "name Z-A"
+    type_keys(win._sidebar, "on")
+    assert listed(win._embedded_browser) == ["a", "b", "IMG_0.jpg"]
+
+
 def test_the_overlay_takes_keys_the_window_forwards(win, folder):
     (folder / "a").mkdir()
     (folder / "b").mkdir()
@@ -725,6 +1414,72 @@ def test_the_overlay_takes_keys_the_window_forwards(win, folder):
     win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, NONE, "j"))
     assert win._embedded_browser._current == folder
     assert hovered(win._embedded_browser) == folder / "b"
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_ctrl_u_in_a_browser_undoes(win, monkeypatch, where):
+    undone = []
+    monkeypatch.setattr(win, "_undo", lambda: undone.append(True))
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    send(browser, Qt.Key.Key_U, mods=CTRL)
+    assert undone == [True] and browser._pending_key is None and not browser._pbar.isVisible()
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_an_image_picked_in_a_browser_opens_its_folder_at_it(win, tmp_path, where):
+    other = tmp_path / "other"
+    other.mkdir()
+    for i in range(3):
+        save_photo(scene(i), other / f"IMG_{i}.jpg")
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    browser.set_directory(other)
+    hover(browser, other / "IMG_1.jpg")
+    send(browser, Qt.Key.Key_L, "l")
+    assert win.state.directory == other and not win._browser_active
+    assert win.state.images[win.panel_imgs[0]] == other / "IMG_1.jpg"
+
+
+def test_the_overlay_previews_with_the_window_loader(win):
+    assert win._embedded_browser._loader is win.loader
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_the_marks_popup_floats_above_the_thumbnail_strip(win, folder, monkeypatch, where):
+    deep = folder / "a folder name long enough to need more room than the sidebar has"
+    deep.mkdir()
+    monkeypatch.setattr(browser_module, "_MARKS", {
+        ch: deep if i % 2 else folder for i, ch in enumerate(string.ascii_lowercase[:14])})
+    win.resize(1366, 768)
+    settle()
+    if where == "sidebar":
+        win._open_sidebar()
+        browser, close = win._sidebar, win._on_sidebar_dismissed
+    else:
+        win._open_overlay("open")
+        browser, close = win._embedded_browser, win._close_browser
+    settle()
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    popup = browser._marks_panel
+    strip = QRect(win.thumb_bar.mapTo(win, QPoint(0, 0)), win.thumb_bar.size())
+    assert popup.isVisible() and popup.parentWidget() is win and win.thumb_bar.isVisible()
+    assert popup_rect(browser).bottom() < strip.top()
+    assert marks_listed(browser)[::2] == list(string.ascii_lowercase[:14])
+    assert marks_listed(browser)[3] == str(deep)
+    if where == "sidebar":
+        assert popup.width() > browser.width()
+    assert_nothing_clipped(browser)
+    close()
+    assert not popup.isVisible()
 
 
 def test_tab_in_the_sidebar_leaves_the_panels_behind_it_alone(win):

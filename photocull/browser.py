@@ -2,18 +2,22 @@
 File browser for directory navigation and move/copy destination picking.
 """
 import json
+import os
 import shutil
 from pathlib import Path
 from functools import lru_cache
 from typing import NamedTuple
 
-from PyQt6.QtCore import Qt, QObject, QRect, QRectF, QRunnable, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter
+from PIL import Image
+from PyQt6.QtCore import (
+    Qt, QEvent, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal,
+)
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QAbstractScrollArea, QHBoxLayout, QLabel, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractScrollArea, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from .exif import _EXIF_EXTS
 from .finder import Finder, Search
 from .state import SUPPORTED_EXTS, trash
 from . import paths, settings, theme
@@ -23,6 +27,40 @@ from . import paths, settings, theme
 
 _MARKS: dict[str, Path] = {}   # char → absolute directory path
 _PREV_DIR: Path | None = None  # last directory before most recent navigation
+
+
+class _History:
+    """Folders the browsers went to, oldest first. H / L walk it, as in ranger."""
+
+    CAP = 100
+
+    def __init__(self):
+        self.paths: list[Path] = []
+        self.pos = -1
+
+    def add(self, path: Path) -> None:
+        if self.paths and self.paths[self.pos] == path:
+            return
+        del self.paths[self.pos + 1:]   # a new folder after going back ends the way forward
+        self.paths.append(path)
+        del self.paths[:-self.CAP]
+        self.pos = len(self.paths) - 1
+
+    def step(self, current: Path, step: int) -> Path | None:
+        """The nearest folder still there before (-1) or after (1) current.
+        Steps from current's own place in the list: the other browser may
+        have moved the position on."""
+        here = [i for i, p in enumerate(self.paths) if p == current]
+        i = min(here, key=lambda h: abs(h - self.pos), default=self.pos) + step
+        while 0 <= i < len(self.paths):
+            if self.paths[i] != current and self.paths[i].is_dir():
+                self.pos = i
+                return self.paths[i]
+            i += step
+        return None
+
+
+_HISTORY = _History()
 
 _MARKS_FILE = paths.DATA / "marks.json"
 
@@ -49,6 +87,16 @@ def _save_marks() -> None:
 
 
 _load_marks()
+
+
+def _tilde(path: Path) -> str:
+    home = Path.home()
+    if path == home:
+        return "~"
+    try:
+        return "~/" + str(path.relative_to(home))
+    except ValueError:
+        return str(path)
 
 
 # ── File operation worker ─────────────────────────────────────────────────────
@@ -103,22 +151,144 @@ class Entry(NamedTuple):
     is_dir: bool = True
 
 
-def _visible(path: Path) -> bool:
+def _visible(path: Path | os.DirEntry) -> bool:
     return settings.show_hidden or not settings.is_hidden(path)
+
+
+def _is_image(entry: os.DirEntry) -> bool:
+    return os.path.splitext(entry.name)[1].lower() in SUPPORTED_EXTS and entry.is_file()
+
+
+def _by_name(path: Path) -> tuple[str, str]:
+    return path.name.lower(), path.name
+
+
+def _listing(path: Path) -> tuple[list[Path], list[Path]]:
+    """
+    Visible subdirectories and images, each by name. One scandir pass: the
+    entry types come from the directory itself, so a folder of thousands of
+    photos costs no stat per file. Raises OSError when unreadable.
+    """
+    dirs, images = [], []
+    with os.scandir(path) as it:
+        for e in it:
+            if not _visible(e):
+                continue
+            try:
+                if e.is_dir():
+                    dirs.append(Path(e.path))
+                elif _is_image(e):
+                    images.append(Path(e.path))
+            except OSError:
+                pass
+    return sorted(dirs, key=_by_name), sorted(images, key=_by_name)
 
 
 def _subdirs(path: Path) -> list[Path]:
     """Visible subdirectories by name. Raises OSError when unreadable."""
-    return sorted((p for p in path.iterdir() if p.is_dir() and _visible(p)),
-                  key=lambda p: p.name.lower())
+    return _listing(path)[0]
 
 
 def _image_count(path: Path) -> int:
     try:
-        return sum(1 for f in path.iterdir()
-                   if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS and _visible(f))
+        with os.scandir(path) as it:
+            return sum(1 for e in it if _visible(e) and _is_image(e))
     except OSError:
         return 0
+
+
+def _size_text(size: int) -> str:
+    kb = size / 1024
+    return f"{kb / 1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"
+
+
+@lru_cache(maxsize=4096)
+def _pixel_size(path: Path, mtime_ns: int) -> str:
+    """Width x height as shown, from the file header; the mtime keys out stale entries."""
+    try:
+        with Image.open(path) as img:
+            w, h = img.size
+            # Orientations 5-8 turn the shot a quarter; PNG/BMP have none to read,
+            # and Pillow's TIFF reader already reports the turned size
+            if (path.suffix.lower() in _EXIF_EXTS and img.format != "TIFF"
+                    and img.getexif().get(0x0112) in (5, 6, 7, 8)):
+                w, h = h, w
+            return f"{w} × {h}"
+    except Exception:
+        return ""
+
+
+def sibling(path: Path, step: int) -> Path | None:
+    """The nearest folder with images beside path, by name: after it for
+    step 1, before it for -1. Hidden ones only when hidden files are shown."""
+    if path.parent == path:
+        return None
+    try:
+        dirs = _subdirs(path.parent)
+    except OSError:
+        return None
+    here = _by_name(path)
+    if step > 0:
+        ahead = [d for d in dirs if _by_name(d) > here]
+    else:
+        ahead = [d for d in reversed(dirs) if _by_name(d) < here]
+    return next((d for d in ahead if _image_count(d)), None)
+
+
+# ── Sorting (ranger's o chord) ────────────────────────────────────────────────
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _size(entry: Entry) -> int:
+    """Folders by image count, which their badge already shows; files by bytes."""
+    if entry.is_dir:
+        return entry.count
+    try:
+        return entry.path.stat().st_size
+    except OSError:
+        return 0
+
+
+# Each in its natural order: newest first, largest first, extension A-Z
+_SORT_KEYS = {
+    "mtime": lambda e: -_mtime(e.path),
+    "size": lambda e: -_size(e),
+    "ext": lambda e: e.path.suffix.lower(),
+}
+_SORT_CHORDS = {"n": "name", "m": "mtime", "s": "size", "e": "ext"}
+_SORT_NAMES = {   # header text; the default, name A-Z, shows none
+    ("name", True): "name Z-A",
+    ("mtime", False): "newest first", ("mtime", True): "oldest first",
+    ("size", False): "largest first", ("size", True): "smallest first",
+    ("ext", False): "ext A-Z", ("ext", True): "ext Z-A",
+}
+
+# A keyboard sends Shift on its own before a capital, so a pending chord skips these
+_MODIFIER_KEYS = {
+    Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr,
+    Qt.Key.Key_Meta, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+}
+
+
+def _sorted(group: list[Entry]) -> list[Entry]:
+    by, rev = settings.browser_sort, settings.browser_sort_reverse
+    out = sorted(group, key=lambda e: _by_name(e.path), reverse=rev and by == "name")
+    if by in _SORT_KEYS:
+        out.sort(key=_SORT_KEYS[by], reverse=rev)   # stable, so ties stay A-Z
+    return out
+
+
+def _sort_entries(entries: list[Entry]) -> list[Entry]:
+    """Entries in the browser sort: the ../ row on top, then folders, then files."""
+    up = [e for e in entries if e.count == -1]
+    dirs = _sorted([e for e in entries if e.is_dir and e.count != -1])
+    files = _sorted([e for e in entries if not e.is_dir])
+    return up + dirs + files
 
 
 # ── Painted folder list ───────────────────────────────────────────────────────
@@ -126,7 +296,7 @@ def _image_count(path: Path) -> int:
 class _Row(NamedTuple):
     text: str
     count: int = 0      # image count, drawn as a badge when > 0
-    kind: str = "dir"   # dir | up (../) | here (current dir) | summary | found_dir | found_image
+    kind: str = "dir"   # dir | file | up (../) | here (current dir) | summary | found_dir | found_image
     marks: tuple[int, ...] = ()   # characters a find matched
 
 
@@ -280,6 +450,11 @@ class _FolderList(QAbstractScrollArea):
             return
 
         lit = row.count > 0
+        if row.kind == "file":
+            # No glyph, but the name lines up with the folder names above it
+            x = 10 + _width(10, "▶") + self._gap
+            self._text(p, QRect(x, y, width - 8 - x, self.ROW_H), 14, theme.fg_file_hex, row.text)
+            return
         if row.kind == "up":
             glyph, glyph_c, text_c, x = "↑", theme.fg_dim_hex, theme.fg_dim_hex, 6
         elif row.kind == "here":
@@ -350,6 +525,194 @@ class _FolderList(QAbstractScrollArea):
         p.drawText(rect, _ALIGN, text)
 
 
+class _Preview(QWidget):
+    """The hovered image: its thumbnail fit to the pane, the name and sizes under it."""
+
+    _PAD = 12
+    _GAP = 10   # between the image and the name
+
+    def __init__(self):
+        super().__init__()
+        self._name = ""
+        self._info = ""
+        self._pixmap: QPixmap | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def show_image(self, name: str, info: str, pixmap: QPixmap | None) -> None:
+        self._name, self._info, self._pixmap = name, info, pixmap
+        self.update()
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        self._pixmap = pixmap
+        self.update()
+
+    def _text_h(self) -> int:
+        return _metrics(14).height() + 4 + _metrics(12).height()
+
+    def _image_rect(self) -> QRect:
+        if self._pixmap is None or self._pixmap.isNull():
+            return QRect()
+        room = QSize(self.width() - 2 * self._PAD,
+                     self.height() - 2 * self._PAD - self._GAP - self._text_h())
+        if room.width() <= 0 or room.height() <= 0:
+            return QRect()
+        size = self._pixmap.size().scaled(room, Qt.AspectRatioMode.KeepAspectRatio)
+        return QRect((self.width() - size.width()) // 2, self._PAD, size.width(), size.height())
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.bg_browser))
+        img = self._image_rect()
+        y = self._PAD
+        if not img.isEmpty():
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawPixmap(img, self._pixmap)
+            y = img.bottom() + 1 + self._GAP
+        width = self.width() - 2 * self._PAD
+        center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+        for text, px, color in ((self._name, 14, "#e0e0e0"), (self._info, 12, theme.fg_dim_hex)):
+            p.setFont(_font(px))
+            p.setPen(QColor(color))
+            line = _metrics(px).elidedText(text, Qt.TextElideMode.ElideMiddle, width)
+            p.drawText(QRect(self._PAD, y, width, _metrics(px).height()), center, line)
+            y += _metrics(px).height() + 4
+
+
+# ── Marks popup ───────────────────────────────────────────────────────────────
+
+class _Cell(NamedTuple):
+    rect: QRect
+    key: str
+    text: str        # the path as painted, elided when the columns run short
+    current: bool
+
+
+@lru_cache(maxsize=None)
+def _title_font() -> QFont:
+    font = QFont(_font(10))
+    font.setWeight(QFont.Weight.Black)
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1)
+    return font
+
+
+class _MarksPopup(QWidget):
+    """
+    Every mark, laid out to fit the room it is given: one column while the
+    marks fit the height, more columns after that, paths elided only once the
+    columns run out of width. Whatever still has no room is counted in a
+    "+N more" line, never cut off. Display only: the browser keeps the keys.
+    """
+
+    _HDR_H = 24
+    _ROW_H = 22
+    _PAD = 10
+    _VPAD = 4
+    _KEY_W = 14
+    _GAP = 10       # key to path
+    _COL_GAP = 24
+    _MIN_PATH = 90  # narrowest path column before marks go to "+N more"
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+        self._title = ""
+        self._note = ""
+        self._more = ""
+        self._more_rect = QRect()
+        self._cells: list[_Cell] = []
+
+    def show_marks(self, title: str, marks: list[tuple[str, str, bool]], empty: str,
+                   area: QRect, min_w: int) -> None:
+        """Marks are (key, path, is current dir). The popup sits on area's bottom-left."""
+        fm = _metrics(11)
+        self._title, self._cells, self._more = title, [], ""
+        self._note = "" if marks else empty
+        title_w = self._title_width() + 2 * self._PAD
+        if not marks:
+            width = max(title_w, fm.horizontalAdvance(empty) + 2 * self._PAD)
+            self._place(area, max(width, min_w), 1)
+            return
+
+        rows_fit = max(1, (area.height() - self._HDR_H - 2 * self._VPAD) // self._ROW_H)
+        key_w = self._KEY_W + self._GAP
+        max_cols = max(1, (area.width() - 2 * self._PAD + self._COL_GAP)
+                       // (key_w + self._MIN_PATH + self._COL_GAP))
+        cols = min(max_cols, -(-len(marks) // rows_fit))
+        if len(marks) > cols * rows_fit:
+            shown = marks[:cols * rows_fit - 1]
+            self._more = f"+{len(marks) - len(shown)} more"
+        else:
+            shown = marks
+        slots = len(shown) + bool(self._more)
+        rows = -(-slots // cols)
+        cols = -(-slots // rows)   # balanced, so no column stands empty
+        natural = max(fm.horizontalAdvance(path) for _, path, _ in shown)
+        fit = (area.width() - 2 * self._PAD - (cols - 1) * self._COL_GAP) // cols - key_w
+        path_w = max(1, min(natural, fit))
+        col_w = key_w + path_w
+        width = max(2 * self._PAD + cols * col_w + (cols - 1) * self._COL_GAP, title_w, min_w)
+
+        for i, (key, path, current) in enumerate(shown):
+            col, row = divmod(i, rows)
+            rect = QRect(self._PAD + col * (col_w + self._COL_GAP),
+                         self._HDR_H + self._VPAD + row * self._ROW_H, col_w, self._ROW_H)
+            text = fm.elidedText(path, Qt.TextElideMode.ElideMiddle, path_w)
+            self._cells.append(_Cell(rect, key, text, current))
+        if self._more:
+            col, row = divmod(len(shown), rows)
+            self._more_rect = QRect(self._PAD + col * (col_w + self._COL_GAP),
+                                    self._HDR_H + self._VPAD + row * self._ROW_H,
+                                    col_w, self._ROW_H)
+        self._place(area, width, rows)
+
+    def _title_width(self) -> int:
+        return QFontMetrics(_title_font()).horizontalAdvance(self._title)
+
+    def _place(self, area: QRect, width: int, rows: int) -> None:
+        width = min(width, area.width())
+        height = min(self._HDR_H + 2 * self._VPAD + rows * self._ROW_H, area.height())
+        self.setGeometry(area.left(), area.bottom() + 1 - height, width, height)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.bg_marks))
+        hdr = QRect(0, 0, self.width(), self._HDR_H)
+        p.fillRect(hdr, QColor(theme.bg_marks_header))
+        p.fillRect(0, self._HDR_H - 1, self.width(), 1, QColor(theme.border_hex))
+        p.setFont(_title_font())
+        p.setPen(QColor(theme.accent_hex))
+        p.drawText(hdr.adjusted(self._PAD, 0, -self._PAD, 0), _ALIGN, self._title)
+
+        if self._note:
+            p.setFont(_font(11))
+            p.setPen(QColor(theme.fg_dim_hex))
+            p.drawText(QRect(self._PAD, self._HDR_H + self._VPAD,
+                             self.width() - 2 * self._PAD, self._ROW_H), _ALIGN, self._note)
+        for cell in self._cells:
+            if cell.current:
+                p.fillRect(cell.rect.adjusted(-self._PAD // 2, 0, self._PAD // 2, 0),
+                           QColor("#12122a"))
+            key_c = theme.pick_color_hex if cell.current else theme.accent_hex
+            bold = QFont(_font(11))
+            bold.setBold(True)
+            p.setFont(bold)
+            p.setPen(QColor(key_c))
+            p.drawText(QRect(cell.rect.x(), cell.rect.y(), self._KEY_W, self._ROW_H),
+                       _ALIGN, cell.key)
+            p.setFont(_font(11))
+            p.setPen(QColor("#ffffff" if cell.current else theme.fg_dir_hex))
+            x = cell.rect.x() + self._KEY_W + self._GAP
+            p.drawText(QRect(x, cell.rect.y(), cell.rect.right() + 1 - x, self._ROW_H),
+                       _ALIGN, cell.text)
+        if self._more:
+            p.setFont(_font(11))
+            p.setPen(QColor(theme.fg_dim_hex))
+            p.drawText(self._more_rect, _ALIGN, self._more)
+        p.setPen(QColor(theme.border_hex))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
 # ── Browser base ──────────────────────────────────────────────────────────────
 
 _FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}   # with Ctrl
@@ -362,19 +725,23 @@ class _BrowserBase(QWidget):
     Key bindings:
       j / k    move cursor down / up
       h        go to parent directory
-      l        enter directory
-      Enter    select: load dir (open mode) or pick as destination (pick mode)
-      e        open the hovered dir, or drill into it when it has no images
+      l        enter directory, or open the hovered image
+      H / L    back / forward through visited directories
+      o{c}     sort by n name, m mtime, s size, e extension (capital: reversed), r reverse
+      Enter    open the dir, or the hovered image (open mode); pick it (pick mode)
+      e        open the hovered dir or image, or drill into a dir with no images
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
+      um{c}    delete mark
       n        new directory
       f        filter this folder by name
       /        find folders and images below this folder
-      Esc / o  emit dismissed
+      Esc / q  emit dismissed
     """
 
     directory_selected = pyqtSignal(Path)
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
+    sort_changed = pyqtSignal()
 
     _BG   = theme.bg_browser
     _HDR  = theme.bg_header
@@ -386,6 +753,15 @@ class _BrowserBase(QWidget):
     _PAD = 10       # side margin of the header, bars, marks and hints
     _HDR_GAP = 8
     _HINTS = ""
+    _MARKS_SPAN = False   # the marks popup is at least as wide as the browser
+
+    _MARK_TITLES = {
+        'm': "SET MARK  —  press any letter or digit",
+        "'": "JUMP TO MARK  —  press its key, ' = prev",
+        'um': "DELETE MARK  —  press its key",
+    }
+    _PROMPTS = {'g': "g →  h = home", 'u': "u →  m = delete a mark"}
+    _SORT_HINT = "o →  n name  m modified  s size  e extension  r reverse    ⇧ the other way"
 
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
@@ -421,14 +797,20 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Return: self._select_current,
             Qt.Key.Key_Enter: self._select_current,
             Qt.Key.Key_E: self._select,
-            Qt.Key.Key_O: self.dismissed.emit,
+            Qt.Key.Key_O: lambda: self._set_pending('o'),
             Qt.Key.Key_Escape: self.dismissed.emit,
+            Qt.Key.Key_Q: self.dismissed.emit,
             Qt.Key.Key_G: lambda: self._set_pending('g'),
             Qt.Key.Key_M: lambda: self._set_pending('m'),
             Qt.Key.Key_Apostrophe: lambda: self._set_pending("'"),
+            Qt.Key.Key_U: lambda: self._set_pending('u'),
             Qt.Key.Key_N: self._start_new_dir,
             Qt.Key.Key_F: self._start_filter,
             Qt.Key.Key_Slash: self._start_find,
+        }
+        self._shift_keys = {
+            Qt.Key.Key_H: lambda: self._history_step(-1),
+            Qt.Key.Key_L: lambda: self._history_step(1),
         }
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
@@ -440,8 +822,15 @@ class _BrowserBase(QWidget):
     def set_mode(self, mode: str) -> None:
         if self._finding:
             self._end_find()   # pick mode finds folders only
+        changed = mode != self._mode
         self._mode = mode
         self._update_header()
+        if changed:   # pick mode lists folders only
+            entry = self._hovered()
+            self._scan()
+            if entry:
+                self._hover(entry.path)
+            self._render()
 
     def set_directory(self, path: Path) -> None:
         if not path.is_dir():
@@ -469,6 +858,20 @@ class _BrowserBase(QWidget):
         """A walk still running when the interpreter tears down aborts the process."""
         self._finder.stop()
         self._finder.wait(5000)
+
+    def owns_next_key(self) -> bool:
+        """A pending key, the filter or the name prompt waits for the next key."""
+        return self._pending_key is not None or self._filtering or self._naming
+
+    def resort(self) -> None:
+        """Re-order the list in the current sort, the cursor kept on its entry."""
+        entry = self._hovered()
+        self._entries = _sort_entries(self._entries)
+        self._apply_filter()
+        if entry:
+            self._hover(entry.path)
+        self._update_header()
+        self._render()
 
     # ── subclass hooks ────────────────────────────────────────────────────────
 
@@ -517,8 +920,10 @@ class _BrowserBase(QWidget):
         self._path_lbl = QLabel()
         self._path_lbl.setStyleSheet(f"color:{self._DIM};font:13px 'JetBrains Mono';")
         self._path_lbl.setMinimumWidth(0)
+        self._sort_lbl = QLabel()
         hl.addWidget(self._mode_lbl)
         hl.addWidget(self._path_lbl, 1)
+        hl.addWidget(self._sort_lbl)
 
         self._fbar, fl = self._bar(26, theme.bg_overlay)
         self._fbar.hide()
@@ -559,59 +964,41 @@ class _BrowserBase(QWidget):
         nl.addWidget(self._ntxt, 1)
         nl.addWidget(self._nerr)
 
-        # Pending-key prompt bar (only the g sequence uses it)
+        # Pending-key prompt bar for g, o and u, which open no marks popup
         self._pbar, pl = self._bar(24, "#0e0e18")
         self._pbar.hide()
         self._plbl = QLabel("")
         self._plbl.setStyleSheet(f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';")
         pl.addWidget(self._plbl)
 
-        # Marks panel (shown when m/' pressed)
-        self._marks_panel = QWidget()
-        self._marks_panel.setStyleSheet(
-            f"background:{theme.bg_marks};border-top:1px solid {self._BORD};"
-        )
-        self._marks_panel.hide()
-        mp_lay = QVBoxLayout(self._marks_panel)
-        mp_lay.setContentsMargins(0, 0, 0, 0)
-        mp_lay.setSpacing(0)
-        self._marks_hdr = QLabel()
-        self._marks_hdr.setFixedHeight(22)
-        self._marks_hdr.setStyleSheet(
-            f"color:{theme.accent_hex};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
-            f"padding:0 {self._PAD}px;background:{theme.bg_marks_header};"
-            f"border-bottom:1px solid {self._BORD};"
-        )
-        self._marks_body = QWidget()
-        self._marks_body.setStyleSheet(f"background:{theme.bg_marks};")
-        self._marks_vbox = QVBoxLayout(self._marks_body)
-        self._marks_vbox.setContentsMargins(0, 2, 0, 2)
-        self._marks_vbox.setSpacing(0)
-        marks_scroll = QScrollArea()
-        marks_scroll.setFixedHeight(120)
-        marks_scroll.setWidgetResizable(True)
-        marks_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        marks_scroll.setStyleSheet(f"QScrollArea{{border:none;background:{theme.bg_marks};}}")
-        marks_scroll.setWidget(self._marks_body)
-        mp_lay.addWidget(self._marks_hdr)
-        mp_lay.addWidget(marks_scroll)
+        # Floats over the window once shown, so it can be wider than the sidebar
+        self._marks_panel = _MarksPopup(self)
 
-        hints = QLabel(self._HINTS)
-        hints.setFixedHeight(20)
-        hints.setStyleSheet(
+        self._hints = QLabel(self._HINTS)
+        self._hints.setFixedHeight(20)
+        self._hints.setStyleSheet(
             f"color:#303040;font:10px 'JetBrains Mono';padding:0 {self._PAD}px;"
             f"background:{self._HDR};border-top:1px solid {self._BORD};"
         )
 
+        self._hdr = hdr
         root.addWidget(hdr)
         root.addWidget(self._fbar)
         root.addWidget(self._sbar)
         root.addWidget(self._pbar)
         root.addWidget(self._nbar)
         root.addWidget(self._build_body(), 1)
-        root.addWidget(self._marks_panel)
-        root.addWidget(hints)
+        root.addWidget(self._hints)
         self._update_header()
+
+    def hideEvent(self, event) -> None:
+        self._marks_panel.hide()   # it lives on the window, not inside the browser
+        super().hideEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._marks_panel.isVisible():
+            self._show_marks()
 
     def _update_header(self) -> None:
         accent = self._PICK if self._mode == "pick" else theme.accent_hex
@@ -621,13 +1008,23 @@ class _BrowserBase(QWidget):
             f"color:{accent};font:900 11px 'JetBrains Mono';letter-spacing:2px;"
         )
         self._path_lbl.setText(str(self._current))
+        sort = _SORT_NAMES.get((settings.browser_sort, settings.browser_sort_reverse), "")
+        self._sort_lbl.setText(sort)
+        self._sort_lbl.setStyleSheet(f"color:{theme.accent_hex};font:11px 'JetBrains Mono';")
+        self._sort_lbl.setVisible(bool(sort))
 
     # ── directory scanning ────────────────────────────────────────────────────
 
-    def _navigate(self, path: Path) -> None:
+    def _navigate(self, path: Path, record: bool = True) -> None:
         global _PREV_DIR
         if path != self._current:
             _PREV_DIR = self._current
+            if record:
+                # The folder left counts once it was on screen; a browser
+                # pointed somewhere before it opens never showed its old one.
+                if self.isVisible():
+                    _HISTORY.add(self._current)
+                _HISTORY.add(path)
         came_from = self._current
         self._current = path
         self._filter_text = ""
@@ -654,10 +1051,13 @@ class _BrowserBase(QWidget):
     def _scan(self) -> None:
         entries = self._leading_entries()
         try:
-            entries += [Entry(d, _image_count(d)) for d in _subdirs(self._current)]
+            dirs, images = _listing(self._current)
         except OSError:
-            pass
-        self._entries = entries
+            dirs, images = [], []
+        entries += [Entry(d, _image_count(d)) for d in dirs]
+        if self._mode == "open":
+            entries += [Entry(f, 0, is_dir=False) for f in images]
+        self._entries = _sort_entries(entries)
         self._apply_filter()
 
     def _apply_filter(self) -> None:
@@ -686,6 +1086,14 @@ class _BrowserBase(QWidget):
             return Entry(path, _image_count(path) if hit.is_dir else 0, hit.is_dir)
         return self._entries[self._filtered[self._cursor]] if self._filtered else None
 
+    @staticmethod
+    def _row(entry: Entry) -> _Row:
+        if not entry.is_dir:
+            return _Row(entry.path.name, kind="file")
+        if entry.count == -1:
+            return _Row("../", kind="up")
+        return _Row(entry.path.name + "/", entry.count)
+
     # ── key handling ──────────────────────────────────────────────────────────
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -698,7 +1106,8 @@ class _BrowserBase(QWidget):
                 and not self._naming and not self._finding):
             win.keyPressEvent(event)
         elif self._pending_key is not None:
-            self._resolve_pending(key, event.text())
+            if key not in _MODIFIER_KEYS:
+                self._resolve_pending(key, event.text())
         elif self._naming:
             self._naming_key(key, event.text())
         elif self._finding:
@@ -710,10 +1119,15 @@ class _BrowserBase(QWidget):
             event.ignore()   # the window's: hidden files on h, pane focus on the rest
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             pass   # kept, or the window would cycle the panels behind the browser
+        elif key == Qt.Key.Key_U and event.modifiers() & (
+                Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier):
+            event.ignore()   # the window's: undo, or clear every selection
+        elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and key in self._shift_keys:
+            self._shift_keys[key]()
         elif key in self._keys:
             self._keys[key]()
         else:
-            super().keyPressEvent(event)   # x, s, q and friends reach the window
+            super().keyPressEvent(event)   # x, s and friends reach the window
 
     def _naming_key(self, key: int, text: str) -> None:
         if key == Qt.Key.Key_Escape:
@@ -866,66 +1280,59 @@ class _BrowserBase(QWidget):
 
     def _enter_dir(self) -> None:
         entry = self._hovered()
-        if entry:
+        if entry is None:
+            return
+        if entry.is_dir:
             self._navigate(entry.path)
+        else:
+            self.directory_selected.emit(entry.path)
+
+    def _history_step(self, step: int) -> None:
+        target = _HISTORY.step(self._current, step)
+        if target:
+            self._navigate(target, record=False)
 
     # ── marks and two-key sequences ───────────────────────────────────────────
 
     def _set_pending(self, pk: str) -> None:
         self._pending_key = pk
-        if pk == 'g':
-            self._plbl.setText("g →  h = home")
+        prompt = self._SORT_HINT if pk == 'o' else self._PROMPTS.get(pk)
+        if prompt:
+            self._plbl.setText(prompt)
+            self._plbl.ensurePolished()
+            extra = prompt.count("\n")   # the sidebar's sort prompt takes two lines
+            self._pbar.setFixedHeight(24 + extra * self._plbl.fontMetrics().lineSpacing())
             self._marks_panel.hide()
             self._pbar.show()
         else:
             self._pbar.hide()
-            self._rebuild_marks_panel(pk)
-            self._marks_panel.show()
+            self._show_marks()
 
-    def _rebuild_marks_panel(self, action: str) -> None:
-        self._marks_hdr.setText(
-            "SET MARK  —  press any letter or digit" if action == 'm'
-            else "JUMP TO MARK  —  press key, ' ' = prev"
-        )
-        while self._marks_vbox.count():
-            item = self._marks_vbox.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-        if _MARKS:
-            for ch in sorted(_MARKS.keys()):
-                path = _MARKS[ch]
-                is_cur = path == self._current
-                row = QWidget()
-                row.setFixedHeight(22)
-                row.setStyleSheet(
-                    "background:#12122a;" if is_cur else "background:transparent;"
-                )
-                rl = QHBoxLayout(row)
-                rl.setContentsMargins(self._PAD, 0, 8, 0)
-                rl.setSpacing(10)
-                kl = QLabel(ch)
-                kl.setFixedWidth(14)
-                kl.setStyleSheet(
-                    f"color:{theme.pick_color_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
-                    if is_cur else
-                    f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
-                )
-                pl = QLabel(str(path))
-                pl.setStyleSheet(
-                    "color:#ffffff;font:11px 'JetBrains Mono';background:transparent;"
-                    if is_cur else
-                    f"color:{self._DIR};font:11px 'JetBrains Mono';background:transparent;"
-                )
-                pl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                rl.addWidget(kl)
-                rl.addWidget(pl, 1)
-                self._marks_vbox.addWidget(row)
-        else:
-            el = QLabel("  (no marks set — press a key to create one)")
-            el.setStyleSheet(f"color:{self._DIM};font:11px 'JetBrains Mono';padding:4px 0;")
-            self._marks_vbox.addWidget(el)
-        self._marks_vbox.addStretch()
+    def _show_marks(self) -> None:
+        pk = self._pending_key
+        win = self.window()
+        popup = self._marks_panel
+        if popup.parentWidget() is not win:
+            popup.setParent(win)
+        marks = [(ch, _tilde(path), path == self._current)
+                 for ch, path in sorted(_MARKS.items())]
+        empty = ("(no marks set — press a key to create one)" if pk == 'm'
+                 else "(no marks set)")
+        popup.show_marks(self._MARK_TITLES[pk], marks, empty, self._marks_area(win),
+                         self.width() if self._MARKS_SPAN else 0)
+        popup.show()
+        popup.raise_()
+
+    def _marks_area(self, win: QWidget) -> QRect:
+        """From under the header down to the hints, and never onto the
+        window's thumbnail strip; the right edge is the window's."""
+        left = self.mapTo(win, QPoint(0, 0)).x()
+        top = self._hdr.mapTo(win, QPoint(0, self._hdr.height())).y()
+        bottom = self._hints.mapTo(win, QPoint(0, 0)).y()
+        strip = getattr(win, "thumb_bar", None)
+        if strip is not None and strip.isVisible():
+            bottom = min(bottom, strip.mapTo(win, QPoint(0, 0)).y())
+        return QRect(left, top, win.width() - 8 - left, bottom - top)
 
     def _resolve_pending(self, key: int, text: str) -> None:
         pk, self._pending_key = self._pending_key, None
@@ -936,6 +1343,18 @@ class _BrowserBase(QWidget):
         if pk == 'g':
             if key == Qt.Key.Key_H:
                 self._navigate(Path.home())
+        elif pk == 'u':
+            if key == Qt.Key.Key_M:
+                self._set_pending('um')
+        elif pk == 'um':
+            if text in _MARKS:
+                del _MARKS[text]
+                _save_marks()
+        elif pk == 'o':
+            if text == "r":
+                self._sort(settings.browser_sort, not settings.browser_sort_reverse)
+            elif text and text.lower() in _SORT_CHORDS:
+                self._sort(_SORT_CHORDS[text.lower()], text.isupper())
         elif pk == 'm':
             if text and (text.isalpha() or text.isdigit()):
                 _MARKS[text] = self._current
@@ -948,6 +1367,11 @@ class _BrowserBase(QWidget):
                 target = _MARKS.get(text)
                 if target and target.is_dir():
                     self._navigate(target)
+
+    def _sort(self, key: str, reverse: bool) -> None:
+        settings.set_browser_sort(key, reverse)
+        self.resort()
+        self.sort_changed.emit()
 
     # ── new directory ─────────────────────────────────────────────────────────
 
@@ -997,6 +1421,8 @@ class _BrowserBase(QWidget):
         entry = self._hovered()
         if entry is None:
             self._select_current()
+        elif not entry.is_dir:
+            self.directory_selected.emit(entry.path)
         elif entry.count == -1:
             self._navigate(self._current.parent)
         elif self._mode != "open":
@@ -1007,10 +1433,13 @@ class _BrowserBase(QWidget):
             self.directory_selected.emit(entry.path)
 
     def _select_current(self) -> None:
-        if self._mode == "open":
-            self.directory_selected.emit(self._current)
-        else:
+        entry = self._hovered()
+        if self._mode != "open":
             self.destination_picked.emit(self._current)
+        elif entry and not entry.is_dir:
+            self.directory_selected.emit(entry.path)   # the window opens its folder at it
+        else:
+            self.directory_selected.emit(self._current)
 
 
 # ── Single-pane file browser (sidebar) ───────────────────────────────────────
@@ -1018,8 +1447,12 @@ class _BrowserBase(QWidget):
 class FileBrowserWidget(_BrowserBase):
     """Single-pane directory browser for the sidebar, with a ../ row on top."""
 
-    _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  f filter  / find  Esc close")
+    _MARKS_SPAN = True
+
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  ↵/l/e image  "
+              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  f filter  "
+              "/ find  zh hidden  Esc/q close")
+    _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
@@ -1032,11 +1465,7 @@ class FileBrowserWidget(_BrowserBase):
         return []
 
     def _render(self) -> None:
-        rows = []
-        for i in self._filtered:
-            entry = self._entries[i]
-            rows.append(_Row("../", kind="up") if entry.count == -1
-                        else _Row(entry.path.name + "/", entry.count))
+        rows = [self._row(self._entries[i]) for i in self._filtered]
         self._list.set_rows(rows, self._cursor)
         self._list.scroll_to(self._cursor)
 
@@ -1055,17 +1484,33 @@ class ThreePaneBrowser(_BrowserBase):
 
     Left pane:   parent directory, current dir highlighted.
     Center pane: current directory, fully interactive (cursor, filter, find results).
-    Right pane:  preview of the hovered entry (image count + subdirs).
+    Right pane:  the hovered folder's contents, or the hovered image.
     """
 
     _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
-    _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  f filter  / find  Esc close")
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  ↵/l/e image  "
+              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  f filter  "
+              "/ find  zh hidden  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
+    _PEEK = 30   # most rows listed for the hovered folder; fewer when the pane is short
+    _peeked = 0  # rows the last listing had room for
+
+    _loader = None
+    _preview_path: Path | None = None
+
+    def set_loader(self, loader) -> None:
+        """Thumbnails for the image preview come from the window's loader."""
+        self._loader = loader
+        loader.thumbnail_ready.connect(self._on_thumb)
+        # Held j/k would queue a decode per image passed; ask once the cursor rests
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.setSingleShot(True)
+        self._thumb_timer.setInterval(80)
+        self._thumb_timer.timeout.connect(self._request_thumb)
 
     def _build_body(self) -> QWidget:
         cols = QWidget()
@@ -1077,12 +1522,24 @@ class ThreePaneBrowser(_BrowserBase):
         self._left = self._pane()
         self._center = self._pane(cursor=lambda: theme.bg_cursor_3p)
         self._right = self._pane()
+        self._preview = _Preview()
+        self._side = QStackedWidget()
+        self._side.addWidget(self._right)
+        self._side.addWidget(self._preview)
         cols_lay.addWidget(self._left,   1)
         cols_lay.addWidget(self._make_sep())
         cols_lay.addWidget(self._center, 2)
         cols_lay.addWidget(self._make_sep())
-        cols_lay.addWidget(self._right,  1)
+        cols_lay.addWidget(self._side,   1)
+        self._right.viewport().installEventFilter(self)
         return cols
+
+    def eventFilter(self, obj, event) -> bool:
+        # Relist when the pane fits a different number of rows, so "+N more" stays on screen
+        if (event.type() == QEvent.Type.Resize and obj is self._right.viewport()
+                and self._preview_path is None and self._room() != self._peeked):
+            self._rebuild_right()
+        return super().eventFilter(obj, event)
 
     @staticmethod
     def _pane(cursor=None) -> _FolderList:
@@ -1102,8 +1559,7 @@ class ThreePaneBrowser(_BrowserBase):
         self._rebuild_right()
 
     def _render_list(self) -> None:
-        rows = [_Row(self._entries[i].path.name + "/", self._entries[i].count)
-                for i in self._filtered]
+        rows = [self._row(self._entries[i]) for i in self._filtered]
         self._center.set_rows(rows, self._cursor)
         self._center.scroll_to(self._cursor)
 
@@ -1116,6 +1572,12 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _preview(self) -> None:
         self._rebuild_right()
+
+    def _refilter(self) -> None:
+        shown = self._hovered()
+        super()._refilter()
+        if self._hovered() != shown:   # the filter left the cursor on another entry
+            self._rebuild_right()
 
     def _rebuild_left(self) -> None:
         parent = self._current.parent
@@ -1134,18 +1596,50 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _rebuild_right(self) -> None:
         entry = self._hovered()
+        if entry is not None and not entry.is_dir:
+            self._preview_image(entry.path)
+            return
+        self._preview_path = None
+        self._side.setCurrentWidget(self._right)
+        room = self._peeked = self._room()
         if entry is None:
             self._right.set_rows([], note=self._EMPTY)
             return
-
-        rows = []
-        # Image count summary (data already scanned, no extra I/O)
-        if entry.count > 0:
-            rows.append(_Row(f"  {entry.count} image{'s' if entry.count != 1 else ''}",
-                             kind="summary"))
         try:
-            subdirs = _subdirs(entry.path)
+            dirs, images = _listing(entry.path)
         except OSError:
-            subdirs = []
-        rows += [_Row(d.name + "/", _image_count(d)) for d in subdirs[:30]]
+            dirs, images = [], []
+        total = len(dirs) + len(images)
+        keep = total if total <= min(self._PEEK, room) else min(self._PEEK, room - 1)
+        rows = [_Row(d.name + "/", _image_count(d)) for d in dirs[:keep]]
+        rows += [_Row(f.name, kind="file") for f in images[:keep - len(rows)]]
+        if total > keep:
+            rows.append(_Row(f"  +{total - keep} more", kind="summary"))
         self._right.set_rows(rows, note=self._EMPTY)
+
+    def _room(self) -> int:
+        view = self._right.viewport().height() - 2 * _FolderList._TOP
+        return max(1, view // _FolderList.ROW_H)
+
+    def _preview_image(self, path: Path) -> None:
+        self._preview_path = path
+        self._right.set_rows([])
+        try:
+            st = path.stat()
+            info = "  ·  ".join(filter(None, (
+                _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns))))
+        except OSError:
+            info = ""
+        pixmap = self._loader.get_thumbnail(path) if self._loader else None
+        self._preview.show_image(path.name, info, pixmap)
+        self._side.setCurrentWidget(self._preview)
+        if pixmap is None and self._loader:
+            self._thumb_timer.start()
+
+    def _request_thumb(self) -> None:
+        if self._preview_path is not None:
+            self._loader.request_thumbnail(self._preview_path)
+
+    def _on_thumb(self, path: Path, pixmap: QPixmap) -> None:
+        if path == self._preview_path:   # a failed load sends nothing: the name stays alone
+            self._preview.set_pixmap(pixmap)
