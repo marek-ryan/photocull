@@ -711,7 +711,8 @@ class _MarksPopup(QWidget):
         slots = len(shown) + bool(self._more)
         rows = -(-slots // cols)
         cols = -(-slots // rows)   # balanced, so no column stands empty
-        natural = max(fm.horizontalAdvance(path) for _, path, _ in shown)
+        # The advance is rounded, and elidedText cuts a text a fraction wider
+        natural = max(fm.horizontalAdvance(path) for _, path, _ in shown) + 1
         fit = (area.width() - 2 * self._PAD - (cols - 1) * self._COL_GAP) // cols - key_w
         path_w = max(1, min(natural, fit))
         col_w = key_w + path_w

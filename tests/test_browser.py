@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PyQt6.QtGui import QColor, QKeyEvent, QPixmap, QWheelEvent
+from PyQt6.QtGui import QColor, QFontMetrics, QFontMetricsF, QKeyEvent, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, state, theme
@@ -546,6 +546,20 @@ def test_the_marks_popup_lists_marks_by_key(browser, tree):
     browser_module._MARKS.clear()
     send(browser, Qt.Key.Key_M, "m")
     assert marks_listed(browser) == ["(no marks set — press a key to create one)"]
+
+
+def test_a_mark_path_a_fraction_wider_than_its_rounded_width_is_shown_whole(browser, tree):
+    roomy(browser)
+    font = browser_module._font(browser._marks_panel._PX)
+    fm, exact = QFontMetrics(font), QFontMetricsF(font)
+    path = next((p for p in (tree / ("n" * k) for k in range(1, 60))
+                 if exact.horizontalAdvance(str(p)) > fm.horizontalAdvance(str(p))), None)
+    if path is None:
+        pytest.skip("every advance of this font is a whole pixel")
+    path.mkdir()
+    browser_module._MARKS.update({"a": path})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    assert marks_listed(browser) == ["a", str(path)]
 
 
 def test_the_marks_popup_shortens_home_to_a_tilde(browser, tmp_path):
