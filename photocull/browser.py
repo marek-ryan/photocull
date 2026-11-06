@@ -9,11 +9,10 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from PIL import Image
-from PyQt6.QtCore import Qt, QObject, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QAbstractScrollArea, QHBoxLayout, QLabel, QScrollArea,
-    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractScrollArea, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .state import SUPPORTED_EXTS, trash
@@ -50,6 +49,16 @@ def _save_marks() -> None:
 
 
 _load_marks()
+
+
+def _tilde(path: Path) -> str:
+    home = Path.home()
+    if path == home:
+        return "~"
+    try:
+        return "~/" + str(path.relative_to(home))
+    except ValueError:
+        return str(path)
 
 
 # ── File operation worker ─────────────────────────────────────────────────────
@@ -417,6 +426,141 @@ class _Preview(QWidget):
             y += _metrics(px).height() + 4
 
 
+# ── Marks popup ───────────────────────────────────────────────────────────────
+
+class _Cell(NamedTuple):
+    rect: QRect
+    key: str
+    text: str        # the path as painted, elided when the columns run short
+    current: bool
+
+
+@lru_cache(maxsize=None)
+def _title_font() -> QFont:
+    font = QFont(_font(10))
+    font.setWeight(QFont.Weight.Black)
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1)
+    return font
+
+
+class _MarksPopup(QWidget):
+    """
+    Every mark, laid out to fit the room it is given: one column while the
+    marks fit the height, more columns after that, paths elided only once the
+    columns run out of width. Whatever still has no room is counted in a
+    "+N more" line, never cut off. Display only: the browser keeps the keys.
+    """
+
+    _HDR_H = 24
+    _ROW_H = 22
+    _PAD = 10
+    _VPAD = 4
+    _KEY_W = 14
+    _GAP = 10       # key to path
+    _COL_GAP = 24
+    _MIN_PATH = 90  # narrowest path column before marks go to "+N more"
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+        self._title = ""
+        self._note = ""
+        self._more = ""
+        self._more_rect = QRect()
+        self._cells: list[_Cell] = []
+
+    def show_marks(self, title: str, marks: list[tuple[str, str, bool]], empty: str,
+                   area: QRect, min_w: int) -> None:
+        """Marks are (key, path, is current dir). The popup sits on area's bottom-left."""
+        fm = _metrics(11)
+        self._title, self._cells, self._more = title, [], ""
+        self._note = "" if marks else empty
+        title_w = self._title_width() + 2 * self._PAD
+        if not marks:
+            width = max(title_w, fm.horizontalAdvance(empty) + 2 * self._PAD)
+            self._place(area, max(width, min_w), 1)
+            return
+
+        rows_fit = max(1, (area.height() - self._HDR_H - 2 * self._VPAD) // self._ROW_H)
+        key_w = self._KEY_W + self._GAP
+        max_cols = max(1, (area.width() - 2 * self._PAD + self._COL_GAP)
+                       // (key_w + self._MIN_PATH + self._COL_GAP))
+        cols = min(max_cols, -(-len(marks) // rows_fit))
+        if len(marks) > cols * rows_fit:
+            shown = marks[:cols * rows_fit - 1]
+            self._more = f"+{len(marks) - len(shown)} more"
+        else:
+            shown = marks
+        slots = len(shown) + bool(self._more)
+        rows = -(-slots // cols)
+        cols = -(-slots // rows)   # balanced, so no column stands empty
+        natural = max(fm.horizontalAdvance(path) for _, path, _ in shown)
+        fit = (area.width() - 2 * self._PAD - (cols - 1) * self._COL_GAP) // cols - key_w
+        path_w = max(1, min(natural, fit))
+        col_w = key_w + path_w
+        width = max(2 * self._PAD + cols * col_w + (cols - 1) * self._COL_GAP, title_w, min_w)
+
+        for i, (key, path, current) in enumerate(shown):
+            col, row = divmod(i, rows)
+            rect = QRect(self._PAD + col * (col_w + self._COL_GAP),
+                         self._HDR_H + self._VPAD + row * self._ROW_H, col_w, self._ROW_H)
+            text = fm.elidedText(path, Qt.TextElideMode.ElideMiddle, path_w)
+            self._cells.append(_Cell(rect, key, text, current))
+        if self._more:
+            col, row = divmod(len(shown), rows)
+            self._more_rect = QRect(self._PAD + col * (col_w + self._COL_GAP),
+                                    self._HDR_H + self._VPAD + row * self._ROW_H,
+                                    col_w, self._ROW_H)
+        self._place(area, width, rows)
+
+    def _title_width(self) -> int:
+        return QFontMetrics(_title_font()).horizontalAdvance(self._title)
+
+    def _place(self, area: QRect, width: int, rows: int) -> None:
+        width = min(width, area.width())
+        height = min(self._HDR_H + 2 * self._VPAD + rows * self._ROW_H, area.height())
+        self.setGeometry(area.left(), area.bottom() + 1 - height, width, height)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.bg_marks))
+        hdr = QRect(0, 0, self.width(), self._HDR_H)
+        p.fillRect(hdr, QColor(theme.bg_marks_header))
+        p.fillRect(0, self._HDR_H - 1, self.width(), 1, QColor(theme.border_hex))
+        p.setFont(_title_font())
+        p.setPen(QColor(theme.accent_hex))
+        p.drawText(hdr.adjusted(self._PAD, 0, -self._PAD, 0), _ALIGN, self._title)
+
+        if self._note:
+            p.setFont(_font(11))
+            p.setPen(QColor(theme.fg_dim_hex))
+            p.drawText(QRect(self._PAD, self._HDR_H + self._VPAD,
+                             self.width() - 2 * self._PAD, self._ROW_H), _ALIGN, self._note)
+        for cell in self._cells:
+            if cell.current:
+                p.fillRect(cell.rect.adjusted(-self._PAD // 2, 0, self._PAD // 2, 0),
+                           QColor("#12122a"))
+            key_c = theme.pick_color_hex if cell.current else theme.accent_hex
+            bold = QFont(_font(11))
+            bold.setBold(True)
+            p.setFont(bold)
+            p.setPen(QColor(key_c))
+            p.drawText(QRect(cell.rect.x(), cell.rect.y(), self._KEY_W, self._ROW_H),
+                       _ALIGN, cell.key)
+            p.setFont(_font(11))
+            p.setPen(QColor("#ffffff" if cell.current else theme.fg_dir_hex))
+            x = cell.rect.x() + self._KEY_W + self._GAP
+            p.drawText(QRect(x, cell.rect.y(), cell.rect.right() + 1 - x, self._ROW_H),
+                       _ALIGN, cell.text)
+        if self._more:
+            p.setFont(_font(11))
+            p.setPen(QColor(theme.fg_dim_hex))
+            p.drawText(self._more_rect, _ALIGN, self._more)
+        p.setPen(QColor(theme.border_hex))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
 # ── Browser base ──────────────────────────────────────────────────────────────
 
 class _BrowserBase(QWidget):
@@ -450,6 +594,12 @@ class _BrowserBase(QWidget):
     _PAD = 10       # side margin of the header, bars, marks and hints
     _HDR_GAP = 8
     _HINTS = ""
+    _MARKS_SPAN = False   # the marks popup is at least as wide as the browser
+
+    _MARK_TITLES = {
+        'm': "SET MARK  —  press any letter or digit",
+        "'": "JUMP TO MARK  —  press its key, ' = prev",
+    }
 
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
@@ -582,51 +732,33 @@ class _BrowserBase(QWidget):
         self._plbl.setStyleSheet(f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';")
         pl.addWidget(self._plbl)
 
-        # Marks panel (shown when m/' pressed)
-        self._marks_panel = QWidget()
-        self._marks_panel.setStyleSheet(
-            f"background:{theme.bg_marks};border-top:1px solid {self._BORD};"
-        )
-        self._marks_panel.hide()
-        mp_lay = QVBoxLayout(self._marks_panel)
-        mp_lay.setContentsMargins(0, 0, 0, 0)
-        mp_lay.setSpacing(0)
-        self._marks_hdr = QLabel()
-        self._marks_hdr.setFixedHeight(22)
-        self._marks_hdr.setStyleSheet(
-            f"color:{theme.accent_hex};font:900 10px 'JetBrains Mono';letter-spacing:1px;"
-            f"padding:0 {self._PAD}px;background:{theme.bg_marks_header};"
-            f"border-bottom:1px solid {self._BORD};"
-        )
-        self._marks_body = QWidget()
-        self._marks_body.setStyleSheet(f"background:{theme.bg_marks};")
-        self._marks_vbox = QVBoxLayout(self._marks_body)
-        self._marks_vbox.setContentsMargins(0, 2, 0, 2)
-        self._marks_vbox.setSpacing(0)
-        marks_scroll = QScrollArea()
-        marks_scroll.setFixedHeight(120)
-        marks_scroll.setWidgetResizable(True)
-        marks_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        marks_scroll.setStyleSheet(f"QScrollArea{{border:none;background:{theme.bg_marks};}}")
-        marks_scroll.setWidget(self._marks_body)
-        mp_lay.addWidget(self._marks_hdr)
-        mp_lay.addWidget(marks_scroll)
+        # Floats over the window once shown, so it can be wider than the sidebar
+        self._marks_panel = _MarksPopup(self)
 
-        hints = QLabel(self._HINTS)
-        hints.setFixedHeight(20)
-        hints.setStyleSheet(
+        self._hints = QLabel(self._HINTS)
+        self._hints.setFixedHeight(20)
+        self._hints.setStyleSheet(
             f"color:#303040;font:10px 'JetBrains Mono';padding:0 {self._PAD}px;"
             f"background:{self._HDR};border-top:1px solid {self._BORD};"
         )
 
+        self._hdr = hdr
         root.addWidget(hdr)
         root.addWidget(self._fbar)
         root.addWidget(self._pbar)
         root.addWidget(self._nbar)
         root.addWidget(self._build_body(), 1)
-        root.addWidget(self._marks_panel)
-        root.addWidget(hints)
+        root.addWidget(self._hints)
         self._update_header()
+
+    def hideEvent(self, event) -> None:
+        self._marks_panel.hide()   # it lives on the window, not inside the browser
+        super().hideEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._marks_panel.isVisible():
+            self._show_marks()
 
     def _update_header(self) -> None:
         accent = self._PICK if self._mode == "pick" else theme.accent_hex
@@ -797,53 +929,33 @@ class _BrowserBase(QWidget):
             self._pbar.show()
         else:
             self._pbar.hide()
-            self._rebuild_marks_panel(pk)
-            self._marks_panel.show()
+            self._show_marks()
 
-    def _rebuild_marks_panel(self, action: str) -> None:
-        self._marks_hdr.setText(
-            "SET MARK  —  press any letter or digit" if action == 'm'
-            else "JUMP TO MARK  —  press key, ' ' = prev"
-        )
-        while self._marks_vbox.count():
-            item = self._marks_vbox.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-        if _MARKS:
-            for ch in sorted(_MARKS.keys()):
-                path = _MARKS[ch]
-                is_cur = path == self._current
-                row = QWidget()
-                row.setFixedHeight(22)
-                row.setStyleSheet(
-                    "background:#12122a;" if is_cur else "background:transparent;"
-                )
-                rl = QHBoxLayout(row)
-                rl.setContentsMargins(self._PAD, 0, 8, 0)
-                rl.setSpacing(10)
-                kl = QLabel(ch)
-                kl.setFixedWidth(14)
-                kl.setStyleSheet(
-                    f"color:{theme.pick_color_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
-                    if is_cur else
-                    f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';background:transparent;"
-                )
-                pl = QLabel(str(path))
-                pl.setStyleSheet(
-                    "color:#ffffff;font:11px 'JetBrains Mono';background:transparent;"
-                    if is_cur else
-                    f"color:{self._DIR};font:11px 'JetBrains Mono';background:transparent;"
-                )
-                pl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                rl.addWidget(kl)
-                rl.addWidget(pl, 1)
-                self._marks_vbox.addWidget(row)
-        else:
-            el = QLabel("  (no marks set — press a key to create one)")
-            el.setStyleSheet(f"color:{self._DIM};font:11px 'JetBrains Mono';padding:4px 0;")
-            self._marks_vbox.addWidget(el)
-        self._marks_vbox.addStretch()
+    def _show_marks(self) -> None:
+        pk = self._pending_key
+        win = self.window()
+        popup = self._marks_panel
+        if popup.parentWidget() is not win:
+            popup.setParent(win)
+        marks = [(ch, _tilde(path), path == self._current)
+                 for ch, path in sorted(_MARKS.items())]
+        empty = ("(no marks set — press a key to create one)" if pk == 'm'
+                 else "(no marks set)")
+        popup.show_marks(self._MARK_TITLES[pk], marks, empty, self._marks_area(win),
+                         self.width() if self._MARKS_SPAN else 0)
+        popup.show()
+        popup.raise_()
+
+    def _marks_area(self, win: QWidget) -> QRect:
+        """From under the header down to the hints, and never onto the
+        window's thumbnail strip; the right edge is the window's."""
+        left = self.mapTo(win, QPoint(0, 0)).x()
+        top = self._hdr.mapTo(win, QPoint(0, self._hdr.height())).y()
+        bottom = self._hints.mapTo(win, QPoint(0, 0)).y()
+        strip = getattr(win, "thumb_bar", None)
+        if strip is not None and strip.isVisible():
+            bottom = min(bottom, strip.mapTo(win, QPoint(0, 0)).y())
+        return QRect(left, top, win.width() - 8 - left, bottom - top)
 
     def _resolve_pending(self, key: int, text: str) -> None:
         pk, self._pending_key = self._pending_key, None
@@ -940,6 +1052,8 @@ class _BrowserBase(QWidget):
 
 class FileBrowserWidget(_BrowserBase):
     """Single-pane directory browser for the sidebar, with a ../ row on top."""
+
+    _MARKS_SPAN = True
 
     _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  m{c} mark  "
               "'{c} jump  '' back  gh home  / filter  Esc close")

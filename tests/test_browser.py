@@ -1,10 +1,11 @@
 import json
 import os
+import string
 import time
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt6.QtGui import QColor, QKeyEvent, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
@@ -296,18 +297,95 @@ def test_marks_take_letters_and_digits_and_overwrite(browser, tree):
 
 
 def marks_listed(browser) -> list[str]:
+    popup = browser._marks_panel
+    if not popup._cells:
+        return [popup._note]
+    return [text for cell in popup._cells for text in (cell.key, cell.text)]
+
+
+def popup_rect(browser) -> QRect:
+    """The marks popup in the coordinates of the window it floats over."""
+    popup = browser._marks_panel
+    return QRect(popup.mapTo(popup.window(), QPoint(0, 0)), popup.size())
+
+
+def roomy(browser):
+    """Widens the window around the browser, as the panels beside a sidebar do."""
+    browser.parent().resize(1000, 400)
     settle()
-    return [label.text() for label in browser._marks_body.findChildren(QLabel)]
 
 
-def test_the_marks_panel_lists_marks_by_key(browser, tree):
+def assert_nothing_clipped(browser):
+    popup = browser._marks_panel
+    assert popup.window().rect().contains(popup_rect(browser))
+    for i, cell in enumerate(popup._cells):
+        assert popup.rect().contains(cell.rect)
+        room = cell.rect.width() - popup._KEY_W - popup._GAP
+        assert browser_module._metrics(11).horizontalAdvance(cell.text) <= room
+        assert not any(cell.rect.intersects(c.rect) for c in popup._cells[i + 1:])
+
+
+def test_the_marks_popup_lists_marks_by_key(browser, tree):
+    roomy(browser)
     browser_module._MARKS.update({"b": tree / "gamma", "a": tree / "alpha"})
     send(browser, Qt.Key.Key_Apostrophe, "'")
     assert marks_listed(browser) == ["a", str(tree / "alpha"), "b", str(tree / "gamma")]
     send(browser, Qt.Key.Key_Escape)
     browser_module._MARKS.clear()
     send(browser, Qt.Key.Key_M, "m")
-    assert marks_listed(browser) == ["  (no marks set — press a key to create one)"]
+    assert marks_listed(browser) == ["(no marks set — press a key to create one)"]
+
+
+def test_the_marks_popup_shortens_home_to_a_tilde(browser, tmp_path):
+    home = tmp_path / "home"
+    (home / "Pictures").mkdir()
+    browser_module._MARKS.update({"h": home, "p": home / "Pictures"})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    assert marks_listed(browser) == ["h", "~", "p", "~/Pictures"]
+
+
+def test_the_marks_popup_fits_every_mark_in_columns(browser, tree):
+    roomy(browser)
+    keys = string.ascii_letters[:40]
+    for i, ch in enumerate(keys):
+        browser_module._MARKS[ch] = tree / ("alpha", "beta", "gamma")[i % 3]
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    popup = browser._marks_panel
+    assert popup.isVisible() and marks_listed(browser)[::2] == sorted(keys)
+    assert len({c.rect.x() for c in popup._cells}) > 1
+    assert_nothing_clipped(browser)
+    assert popup_rect(browser).bottom() < browser._hints.mapTo(browser.window(), QPoint(0, 0)).y()
+
+
+def test_the_marks_popup_elides_long_paths_to_fit(browser, tree):
+    roomy(browser)
+    deep = tree / ("a long folder name " * 12).strip()
+    deep.mkdir()
+    browser_module._MARKS.update({"a": deep, "b": tree / "beta"})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    texts = marks_listed(browser)
+    assert texts[1] != str(deep) and "…" in texts[1] and texts[3] == str(tree / "beta")
+    assert_nothing_clipped(browser)
+
+
+def test_the_marks_popup_says_how_many_marks_have_no_room(browser, tree):
+    browser.parent().resize(browser.parent().width(), 150)
+    settle()
+    keys = string.ascii_letters + string.digits
+    browser_module._MARKS.update({ch: tree / "alpha" for ch in keys})
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    popup = browser._marks_panel
+    shown = len(popup._cells)
+    assert 0 < shown < len(keys) and popup._more == f"+{len(keys) - shown} more"
+    assert_nothing_clipped(browser)
+
+
+def test_the_marks_popup_hides_with_the_browser(browser, tree):
+    browser_module._MARKS["a"] = tree / "alpha"
+    send(browser, Qt.Key.Key_M, "m")
+    assert browser._marks_panel.isVisible()
+    browser.hide()
+    assert not browser._marks_panel.isVisible()
 
 
 def test_marks_tell_upper_and_lower_case_apart(browser, tree):
@@ -920,6 +998,35 @@ def test_an_image_picked_in_a_browser_opens_its_folder_at_it(win, tmp_path, wher
 
 def test_the_overlay_previews_with_the_window_loader(win):
     assert win._embedded_browser._loader is win.loader
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_the_marks_popup_floats_above_the_thumbnail_strip(win, folder, monkeypatch, where):
+    deep = folder / "a folder name long enough to need more room than the sidebar has"
+    deep.mkdir()
+    monkeypatch.setattr(browser_module, "_MARKS", {
+        ch: deep if i % 2 else folder for i, ch in enumerate(string.ascii_lowercase[:14])})
+    win.resize(1366, 768)
+    settle()
+    if where == "sidebar":
+        win._open_sidebar()
+        browser, close = win._sidebar, win._on_sidebar_dismissed
+    else:
+        win._open_overlay("open")
+        browser, close = win._embedded_browser, win._close_browser
+    settle()
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    popup = browser._marks_panel
+    strip = QRect(win.thumb_bar.mapTo(win, QPoint(0, 0)), win.thumb_bar.size())
+    assert popup.isVisible() and popup.parentWidget() is win and win.thumb_bar.isVisible()
+    assert popup_rect(browser).bottom() < strip.top()
+    assert marks_listed(browser)[::2] == list(string.ascii_lowercase[:14])
+    assert marks_listed(browser)[3] == str(deep)
+    if where == "sidebar":
+        assert popup.width() > browser.width()
+    assert_nothing_clipped(browser)
+    close()
+    assert not popup.isVisible()
 
 
 def test_tab_in_the_sidebar_leaves_the_panels_behind_it_alone(win):
