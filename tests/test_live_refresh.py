@@ -184,6 +184,26 @@ def test_an_unmount_keeps_the_photos_and_their_saved_marks(win, photos, tmp_path
     assert session.restore(AppState.from_directory(photos))[:2] == (1, 1)
 
 
+def test_a_folder_filled_again_one_by_one_gets_its_marks_back(win, photos, tmp_path):
+    st = win.state
+    marked, picked = st.images[:2]
+    st.toggle_delete(marked)
+    st.toggle_select(picked, Mark.SELECT_A)
+    win._save_session()
+    ticks = []
+    win._relist_timer.timeout.connect(lambda: ticks.append(1))
+    card = tmp_path / "card"
+    photos.rename(card)
+    photos.mkdir()
+    for path in sorted(card.iterdir()):
+        seen = len(ticks)
+        shutil.copy2(path, photos / path.name)   # a restore keeps the times
+        assert wait_for(lambda: len(ticks) > seen)
+    assert wait_for(lambda: len(st.images) == 6)
+    assert st.marks == {marked: Mark.DELETE} and st.selections == {picked: Mark.SELECT_A}
+    assert session.restore(AppState.from_directory(photos))[:2] == (1, 1)
+
+
 def test_every_photo_deleted_outside_the_app_drops_out(win, photos):
     st = win.state
     st.toggle_delete(st.images[0])

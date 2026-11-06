@@ -1933,15 +1933,19 @@ class MainWindow(QMainWindow):
             msg += f" {len(failed)} failed."
         self._flash(msg, 5000)
 
-    def _files_left(self, gone: list) -> None:
+    def _files_left(self, gone: list, keep_saved: bool = False) -> None:
         """Drop files that left the folder from the view, the marks and the
-        session, keeping every panel on the photo it showed."""
+        session, keeping every panel on the photo it showed. With `keep_saved`
+        their saved records stay, for when they come back."""
         saved, before = self._save_panel_paths(), list(self.state.images)
         for path in gone:
             self.loader.invalidate(path)
         self._remap_focus_return(gone)
+        if keep_saved:
+            recs = session.saved(self.state.directory)
+            self._session_carried.update({p.name: recs[p.name] for p in gone if p.name in recs})
         self.state.remove_images(set(gone))
-        self._save_session(dropped={p.name for p in gone})
+        self._save_session(dropped=None if keep_saved else {p.name for p in gone})
         self._rebuild_after_removal(saved, before)
 
     # ── drag out ──────────────────────────────────────────────────────────────
@@ -2077,7 +2081,8 @@ class MainWindow(QMainWindow):
             return   # unmounted or gone: no sign that any photo left
         here = _dir_id(str(directory))
         listed = AppState.from_directory(directory).images
-        if not listed and here != self._listed_id:
+        swapped = here != self._listed_id
+        if not listed and swapped:
             return   # the bare mount point an unmount leaves, or an empty folder made in its place
         self._listed_id = here
         self._leave_watch.check()   # what a drop moved away stays a drop
@@ -2088,7 +2093,8 @@ class MainWindow(QMainWindow):
         if gone:
             n = len(gone)
             self._flash(f"{n} image{'s' if n != 1 else ''} gone from the folder.", 3000)
-            self._files_left(gone)   # a focus left empty says so over this
+            # A folder swapped in at the path may still be filling up: keep their records.
+            self._files_left(gone, keep_saved=swapped)   # a focus left empty says so over this
         known = set(self.state.full_images or self.state.images)
         ready = self._settled([p for p in listed if p not in known])
         if ready:

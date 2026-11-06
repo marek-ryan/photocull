@@ -93,10 +93,15 @@ def apply_record(state, path: Path, rec) -> str | None:
     return flags
 
 
+def saved(directory: Path) -> dict:
+    """The records saved for `directory`, by file name."""
+    return _load().get(_key(directory), {}).get("files", {})
+
+
 def restore(state) -> tuple[int, int, dict]:
     """Apply saved marks to `state`. Returns (n_marks, n_selections, carried),
     where carried holds records that did not match anything listed now."""
-    files = _load().get(_key(state.directory), {}).get("files", {})
+    files = saved(state.directory)
     if not files:
         return 0, 0, {}
 
