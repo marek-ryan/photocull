@@ -142,3 +142,94 @@ def test_ctrl_drag_and_unselected_photos_go_alone(folder, shots):
     st.toggle_select(b, Mark.SELECT_A)
     assert st.drag_set(a, alone=True) == [a]
     assert st.drag_set(d) == [d]
+
+
+@pytest.fixture
+def tree(folder: Path) -> Path:
+    """Two rounds of design screenshots with the same names, plus the traps a
+    walk can fall into."""
+    for rnd in ("round-1", "round-2"):
+        (folder / rnd).mkdir()
+        for name in ("A-1-morning.png", "B-2-noon.png"):
+            save_photo(scene(len(rnd + name)), folder / rnd / name)
+    (folder / "round-2" / "deeper").mkdir()
+    save_photo(scene(7), folder / "round-2" / "deeper" / "C.png")
+    save_photo(scene(8), folder / "top.png")
+    (folder / ".hidden").mkdir()
+    save_photo(scene(9), folder / ".hidden" / "secret.png")
+    save_photo(scene(10), folder / "round-1" / ".dot.png")
+    (folder / "round-1" / "loop").symlink_to(folder, target_is_directory=True)
+    return folder
+
+
+def rels(st: AppState) -> list[str]:
+    return [st.rel(p) for p in st.images]
+
+
+def test_a_flat_open_lists_only_the_top_folder(tree):
+    assert rels(AppState.from_directory(tree)) == ["top.png"]
+
+
+def test_a_tree_open_walks_every_visible_subfolder(tree, monkeypatch):
+    monkeypatch.setattr(state.settings, "show_hidden", False)
+    st = AppState.from_directory(tree, recursive=True)
+    assert st.recursive
+    assert sorted(rels(st)) == [
+        "round-1/A-1-morning.png", "round-1/B-2-noon.png",
+        "round-2/A-1-morning.png", "round-2/B-2-noon.png",
+        "round-2/deeper/C.png", "top.png",
+    ]
+
+
+def test_hidden_folders_and_files_are_walked_once_shown(tree, monkeypatch):
+    monkeypatch.setattr(state.settings, "show_hidden", True)
+    listed = rels(AppState.from_directory(tree, recursive=True))
+    assert ".hidden/secret.png" in listed and "round-1/.dot.png" in listed
+
+
+def test_a_symlink_back_up_the_tree_is_not_followed(tree):
+    listed = rels(AppState.from_directory(tree, recursive=True))
+    assert not any("loop" in r for r in listed)
+    assert len(listed) == len(set(listed))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_an_unreadable_subfolder_is_skipped(tree):
+    locked = tree / "round-2" / "deeper"
+    locked.chmod(0)
+    try:
+        listed = rels(AppState.from_directory(tree, recursive=True))
+    finally:
+        locked.chmod(0o755)
+    assert "round-2/A-1-morning.png" in listed
+    assert not any(r.startswith("round-2/deeper") for r in listed)
+
+
+def test_name_sort_keeps_each_round_together(tree):
+    st = AppState.from_directory(tree, recursive=True)
+    st.sort(SortKey.NAME)
+    assert rels(st) == [
+        "round-1/A-1-morning.png", "round-1/B-2-noon.png",
+        "round-2/A-1-morning.png", "round-2/B-2-noon.png",
+        "round-2/deeper/C.png", "top.png",
+    ]
+
+
+def test_equal_dates_and_sizes_break_ties_by_relative_path(tree, monkeypatch):
+    monkeypatch.setattr(state.settings, "date_source", "mtime")
+    st = AppState.from_directory(tree, recursive=True)
+    same = [p for p in st.images if p.name == "A-1-morning.png"]
+    for path in same:
+        os.utime(path, (1_750_000_000, 1_750_000_000))
+    st.sort(SortKey.DATE_NEWEST)
+    assert [st.rel(p) for p in st.images if p in same] == [
+        "round-1/A-1-morning.png", "round-2/A-1-morning.png"]
+    monkeypatch.setattr(state, "_size", lambda p: 1)
+    st.sort(SortKey.SIZE)
+    assert rels(st)[:2] == ["round-1/A-1-morning.png", "round-1/B-2-noon.png"]
+
+
+def test_a_top_level_photo_is_its_bare_name(tree):
+    st = AppState.from_directory(tree, recursive=True)
+    assert st.rel(tree / "top.png") == "top.png"
+    assert st.rel(tree / "round-2" / "deeper" / "C.png") == "round-2/deeper/C.png"
