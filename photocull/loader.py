@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 
 from . import paths
@@ -20,6 +20,7 @@ THUMB_SIZE     = (220, 165)
 THUMB_CACHE_MAX = 600           # ~80 MB of decoded thumbs; folders can be huge
 FULL_MAX_SIZE  = (2560, 2560)   # sufficient for culling + zoom; avoids 12MP in RAM
 FULL_CACHE_MAX = 12
+RETRY_MS       = 250            # a file still being copied fails every read; look again at this pace
 
 # Persistent thumbnail cache — keyed by path+mtime, auto-invalidates on edit
 _DISK_CACHE = paths.CACHE / "thumbs"
@@ -158,12 +159,14 @@ class ImageLoader(QObject):
     def _on_thumb_failed(self, path: Path, stamp) -> None:
         self._pending_thumbs.discard(path)
         self._thumb_failed[path] = stamp
-        self.request_thumbnail(path)   # no-op unless it changed mid-read
+        if stamp != _stamp(path):   # it changed mid-read
+            QTimer.singleShot(RETRY_MS, lambda: self.request_thumbnail(path))
 
     def _on_full_failed(self, path: Path, stamp) -> None:
         self._pending_full.discard(path)
         self._full_failed[path] = stamp
-        self.request_full(path)
+        if stamp != _stamp(path):
+            QTimer.singleShot(RETRY_MS, lambda: self.request_full(path))
 
     def _on_thumb(self, path: Path, qimage: QImage, stamp) -> None:
         self._pending_thumbs.discard(path)
