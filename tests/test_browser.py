@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ from PyQt6.QtGui import QColor, QKeyEvent, QWheelEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, theme
-from photocull.browser import FileBrowserWidget, ThreePaneBrowser
+from photocull.browser import Entry, FileBrowserWidget, ThreePaneBrowser
 
 from conftest import save_photo, scene
 
@@ -37,6 +38,12 @@ def send(widget, key, text="", mods=NONE):
 def type_keys(widget, keys: str):
     for ch in keys:
         send(widget, Qt.Key(ord(ch.upper())), ch)
+
+
+def filter_by(browser, text: str):
+    """Narrows the list by name, through whichever key starts the filter."""
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, text)
 
 
 def wheel(folders, notches):
@@ -190,7 +197,7 @@ def test_h_lands_on_the_folder_it_came_from_and_l_goes_back_in(browser, tree):
     assert browser._current == tree and hovered(browser) == tree / "gamma"
     assert browser._path_lbl.text() == str(tree)
     send(browser, Qt.Key.Key_L, "l")
-    assert browser._current == tree / "gamma" and listed(browser) == ["inner"]
+    assert browser._current == tree / "gamma" and listed(browser) == ["inner", "IMG_0.jpg"]
 
 
 def test_j_and_k_move_the_cursor_and_stop_at_the_ends(browser, tree):
@@ -250,7 +257,7 @@ def test_a_relist_closes_the_filter_prompt(browser, tree):
     type_keys(browser, "in")
     browser.set_directory(tree / "gamma")
     assert not browser._filtering and not browser._fbar.isVisible()
-    assert listed(browser) == ["inner"]
+    assert listed(browser) == ["inner", "IMG_0.jpg"]
 
 
 def test_m_sets_a_mark_and_quote_jumps_back_to_it(browser, tree):
@@ -450,6 +457,75 @@ def test_uppercase_camera_extensions_count_as_images(browser, tree):
     hover(browser, tree / "camera")
     send(browser, Qt.Key.Key_E, "e")
     assert opened == [tree / "camera"]
+
+
+def test_images_list_under_the_folders_by_name(browser, tree):
+    for name in ("b.PNG", "A.jpg", "c.HEIC", "notes.txt", "clip.mov"):
+        (tree / name).touch()
+    browser.set_directory(tree)
+    assert listed(browser) == ["alpha", "beta", "gamma", "A.jpg", "b.PNG", "c.HEIC"]
+    assert [e for e in browser._entries if not e.is_dir] == [
+        Entry(tree / n, 0, is_dir=False) for n in ("A.jpg", "b.PNG", "c.HEIC")]
+
+
+@pytest.mark.parametrize("show", [False, True])
+def test_hidden_images_list_only_with_show_hidden(browser, tree, monkeypatch, show):
+    monkeypatch.setattr(settings, "show_hidden", show)
+    browser.set_directory(tree / "alpha")
+    names = [".hidden.jpg", "IMG_0.jpg", "IMG_1.jpg"]
+    assert listed(browser) == (names if show else names[1:])
+
+
+def test_image_rows_paint_dimmer_than_folders_and_without_a_badge(browser, tree):
+    lit, dim, image = map(hex_color, (theme.fg_dir_hex, theme.fg_dim_hex, theme.fg_file_hex))
+    (tree / "gamma" / "inner" / "IMG_0.jpg").touch()
+    browser.set_directory(tree / "gamma")
+    rows = [[("inner/", lit), ("1", hex_color(theme.accent_hex))], [("IMG_0.jpg", image)]]
+    if isinstance(browser, FileBrowserWidget):
+        rows.insert(0, [("../", dim)])
+    assert drawn(pane(browser)) == dict(enumerate(rows))
+    assert QColor(dim).lightness() < QColor(image).lightness() < QColor(lit).lightness()
+
+
+@pytest.mark.parametrize("key, text", [
+    (Qt.Key.Key_Return, ""), (Qt.Key.Key_Enter, ""), (Qt.Key.Key_L, "l"), (Qt.Key.Key_E, "e")],
+    ids=["return", "enter", "l", "e"])
+def test_enter_l_and_e_on_an_image_open_it(browser, tree, key, text):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    browser.set_directory(tree / "gamma")
+    hover(browser, tree / "gamma" / "IMG_0.jpg")
+    send(browser, key, text)
+    assert opened == [tree / "gamma" / "IMG_0.jpg"] and browser._current == tree / "gamma"
+
+
+def test_the_filter_matches_image_names(browser, tree):
+    browser.set_directory(tree / "alpha")
+    filter_by(browser, "_1")
+    assert listed(browser) == ["IMG_1.jpg"]
+
+
+def test_pick_mode_lists_folders_only(browser, tree):
+    browser.set_directory(tree / "gamma")
+    hover(browser, tree / "gamma" / "inner")
+    browser.set_mode("pick")
+    assert listed(browser) == ["inner"] and hovered(browser) == tree / "gamma" / "inner"
+    browser.set_directory(tree / "alpha")
+    assert listed(browser) == []
+    browser.set_mode("open")
+    assert listed(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
+
+
+def test_a_folder_of_3000_images_lists_without_a_stat_per_file(browser, tree, monkeypatch):
+    big = tree / "big"
+    big.mkdir()
+    for i in range(3000):
+        (big / f"IMG_{i:04d}.jpg").touch()
+    stats = []
+    real = os.stat
+    monkeypatch.setattr(os, "stat", lambda *a, **k: stats.append(a) or real(*a, **k))
+    browser.set_directory(big)
+    assert len(listed(browser)) == 3000 and len(stats) < 50
 
 
 def test_set_directory_ignores_files(browser, tree):
@@ -725,6 +801,25 @@ def test_the_overlay_takes_keys_the_window_forwards(win, folder):
     win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, NONE, "j"))
     assert win._embedded_browser._current == folder
     assert hovered(win._embedded_browser) == folder / "b"
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_an_image_picked_in_a_browser_opens_its_folder_at_it(win, tmp_path, where):
+    other = tmp_path / "other"
+    other.mkdir()
+    for i in range(3):
+        save_photo(scene(i), other / f"IMG_{i}.jpg")
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    browser.set_directory(other)
+    hover(browser, other / "IMG_1.jpg")
+    send(browser, Qt.Key.Key_L, "l")
+    assert win.state.directory == other and not win._browser_active
+    assert win.state.images[win.panel_imgs[0]] == other / "IMG_1.jpg"
 
 
 def test_tab_in_the_sidebar_leaves_the_panels_behind_it_alone(win):

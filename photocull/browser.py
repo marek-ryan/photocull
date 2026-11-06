@@ -2,6 +2,7 @@
 File browser for directory navigation and move/copy destination picking.
 """
 import json
+import os
 import shutil
 from pathlib import Path
 from functools import lru_cache
@@ -102,20 +103,48 @@ class Entry(NamedTuple):
     is_dir: bool = True
 
 
-def _visible(path: Path) -> bool:
+def _visible(path: Path | os.DirEntry) -> bool:
     return settings.show_hidden or not settings.is_hidden(path)
+
+
+def _is_image(entry: os.DirEntry) -> bool:
+    return os.path.splitext(entry.name)[1].lower() in SUPPORTED_EXTS and entry.is_file()
+
+
+def _by_name(paths: list[Path]) -> list[Path]:
+    return sorted(paths, key=lambda p: p.name.lower())
+
+
+def _listing(path: Path) -> tuple[list[Path], list[Path]]:
+    """
+    Visible subdirectories and images, each by name. One scandir pass: the
+    entry types come from the directory itself, so a folder of thousands of
+    photos costs no stat per file. Raises OSError when unreadable.
+    """
+    dirs, images = [], []
+    with os.scandir(path) as it:
+        for e in it:
+            if not _visible(e):
+                continue
+            try:
+                if e.is_dir():
+                    dirs.append(Path(e.path))
+                elif _is_image(e):
+                    images.append(Path(e.path))
+            except OSError:
+                pass
+    return _by_name(dirs), _by_name(images)
 
 
 def _subdirs(path: Path) -> list[Path]:
     """Visible subdirectories by name. Raises OSError when unreadable."""
-    return sorted((p for p in path.iterdir() if p.is_dir() and _visible(p)),
-                  key=lambda p: p.name.lower())
+    return _listing(path)[0]
 
 
 def _image_count(path: Path) -> int:
     try:
-        return sum(1 for f in path.iterdir()
-                   if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS and _visible(f))
+        with os.scandir(path) as it:
+            return sum(1 for e in it if _visible(e) and _is_image(e))
     except OSError:
         return 0
 
@@ -125,7 +154,7 @@ def _image_count(path: Path) -> int:
 class _Row(NamedTuple):
     text: str
     count: int = 0      # image count, drawn as a badge when > 0
-    kind: str = "dir"   # dir | up (the ../ row) | here (current dir) | summary
+    kind: str = "dir"   # dir | file | up (the ../ row) | here (current dir) | summary
 
 
 _ALIGN = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -268,6 +297,11 @@ class _FolderList(QAbstractScrollArea):
             return
 
         lit = row.count > 0
+        if row.kind == "file":
+            # No glyph, but the name lines up with the folder names above it
+            x = 10 + _width(10, "▶") + self._gap
+            self._text(p, QRect(x, y, width - 8 - x, self.ROW_H), 14, theme.fg_file_hex, row.text)
+            return
         if row.kind == "up":
             glyph, glyph_c, text_c, x = "↑", theme.fg_dim_hex, theme.fg_dim_hex, 6
         elif row.kind == "here":
@@ -324,9 +358,9 @@ class _BrowserBase(QWidget):
     Key bindings:
       j / k    move cursor down / up
       h        go to parent directory
-      l        enter directory
-      Enter    select: load dir (open mode) or pick as destination (pick mode)
-      e        open the hovered dir, or drill into it when it has no images
+      l        enter directory, or open the hovered image
+      Enter    open the dir, or the hovered image (open mode); pick it (pick mode)
+      e        open the hovered dir or image, or drill into a dir with no images
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       n        new directory
       /        start name filter
@@ -386,8 +420,15 @@ class _BrowserBase(QWidget):
     # ── public ────────────────────────────────────────────────────────────────
 
     def set_mode(self, mode: str) -> None:
+        changed = mode != self._mode
         self._mode = mode
         self._update_header()
+        if changed:   # pick mode lists folders only
+            entry = self._hovered()
+            self._scan()
+            if entry:
+                self._hover(entry.path)
+            self._render()
 
     def set_directory(self, path: Path) -> None:
         if path.is_dir():
@@ -554,9 +595,12 @@ class _BrowserBase(QWidget):
     def _scan(self) -> None:
         entries = self._leading_entries()
         try:
-            entries += [Entry(d, _image_count(d)) for d in _subdirs(self._current)]
+            dirs, images = _listing(self._current)
         except OSError:
-            pass
+            dirs, images = [], []
+        entries += [Entry(d, _image_count(d)) for d in dirs]
+        if self._mode == "open":
+            entries += [Entry(f, 0, is_dir=False) for f in images]
         self._entries = entries
         self._apply_filter()
 
@@ -579,6 +623,14 @@ class _BrowserBase(QWidget):
 
     def _hovered(self) -> Entry | None:
         return self._entries[self._filtered[self._cursor]] if self._filtered else None
+
+    @staticmethod
+    def _row(entry: Entry) -> _Row:
+        if not entry.is_dir:
+            return _Row(entry.path.name, kind="file")
+        if entry.count == -1:
+            return _Row("../", kind="up")
+        return _Row(entry.path.name + "/", entry.count)
 
     # ── key handling ──────────────────────────────────────────────────────────
 
@@ -659,8 +711,12 @@ class _BrowserBase(QWidget):
 
     def _enter_dir(self) -> None:
         entry = self._hovered()
-        if entry:
+        if entry is None:
+            return
+        if entry.is_dir:
             self._navigate(entry.path)
+        else:
+            self.directory_selected.emit(entry.path)
 
     # ── marks and two-key sequences ───────────────────────────────────────────
 
@@ -790,6 +846,8 @@ class _BrowserBase(QWidget):
         entry = self._hovered()
         if entry is None:
             self._select_current()
+        elif not entry.is_dir:
+            self.directory_selected.emit(entry.path)
         elif entry.count == -1:
             self._navigate(self._current.parent)
         elif self._mode != "open":
@@ -800,10 +858,13 @@ class _BrowserBase(QWidget):
             self.directory_selected.emit(entry.path)
 
     def _select_current(self) -> None:
-        if self._mode == "open":
-            self.directory_selected.emit(self._current)
-        else:
+        entry = self._hovered()
+        if self._mode != "open":
             self.destination_picked.emit(self._current)
+        elif entry and not entry.is_dir:
+            self.directory_selected.emit(entry.path)   # the window opens its folder at it
+        else:
+            self.directory_selected.emit(self._current)
 
 
 # ── Single-pane file browser (sidebar) ───────────────────────────────────────
@@ -825,11 +886,7 @@ class FileBrowserWidget(_BrowserBase):
         return []
 
     def _render(self) -> None:
-        rows = []
-        for i in self._filtered:
-            entry = self._entries[i]
-            rows.append(_Row("../", kind="up") if entry.count == -1
-                        else _Row(entry.path.name + "/", entry.count))
+        rows = [self._row(self._entries[i]) for i in self._filtered]
         self._list.set_rows(rows, self._cursor)
         self._list.scroll_to(self._cursor)
 
@@ -892,8 +949,7 @@ class ThreePaneBrowser(_BrowserBase):
         self._rebuild_right()
 
     def _render_list(self) -> None:
-        rows = [_Row(self._entries[i].path.name + "/", self._entries[i].count)
-                for i in self._filtered]
+        rows = [self._row(self._entries[i]) for i in self._filtered]
         self._center.set_rows(rows, self._cursor)
         self._center.scroll_to(self._cursor)
 
