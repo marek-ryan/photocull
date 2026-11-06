@@ -14,6 +14,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `o` opens the three-pane folder browser and `b` the sidebar one. Both list a folder's photos under its subfolders, ranger style, and Enter, `l` or `e` on a photo opens its folder at that photo. The three-pane one previews the photo under the cursor in its right pane, or lists what the hovered folder holds. `zh` or Ctrl+H shows hidden files.
 - Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
 - `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
+- `gj` / `gk` open the next or previous folder beside this one, by name, skipping folders with no photos. A set of rounds side by side can be walked without the browser.
 - Launching it again hands the path to the window already open instead of starting a second one. Without a path it just brings that window forward.
 - JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
 
@@ -28,8 +29,8 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ![Four-up compare of a four-frame burst: two frames marked DELETE, the keeper in selection A](images/compare.jpg)
 
-- `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, and Ctrl+hjkl, Tab or Shift+hjkl moves the focus.
-- Shift+V on a burst frame narrows the view to that run: two shots side by side, three or more in four panels. Shift+V or Esc goes back. It works with the `zb` tint off too.
+- `1`, `2`, `3` and `4` switch between one, two, three and four panels; two and three sit in one row. Each panel steps through the folder on its own, and Ctrl+hjkl, Tab or Shift+hjkl moves the focus.
+- Shift+V on a burst frame narrows the view to that run: two or three shots side by side, four or more in four panels. Shift+V or Esc goes back. It works with the `zb` tint off too.
 - `+` / `-` zoom the active panel up to 12x, arrows pan and `0` resets.
 - `p` is preview mode: the grid on the left, the photo under the cursor large on the right. `f` hides the grid.
 
@@ -48,14 +49,14 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ![Picking a move destination in the three-pane browser](images/browser.png)
 
-- `m` / `c` move or copy a selection. A ranger-style three-pane browser picks the destination: h/l for parent and child, `n` makes a folder, `m{c}` sets a bookmark, `'{c}` jumps to it and `um{c}` deletes it.
+- `m` / `c` move or copy a selection. A ranger-style three-pane browser picks the destination: h/l for parent and child, `H` / `L` back and forward through the folders visited, `n` makes a folder, `m{c}` sets a bookmark, `'{c}` jumps to it and `um{c}` deletes it. `o` sorts as in ranger: `on` name, `om` modified, `os` size (image count for a folder), `oe` extension, a capital for the other way round and `or` to reverse. The sort is kept across runs. Esc or `q` closes the browser.
 - `d` trashes a selection and Ctrl+D trashes everything marked `x`. Both go through the desktop trash (Send2Trash) on a worker thread, never a plain delete.
 - Ctrl+U / Ctrl+R undo and redo the last 5 moves, copies and rotations. Trashing clears the history, since the trash has no restore call to undo it with.
 - `R` rotates 90 degrees clockwise on disk, lossless through jpegtran for JPEGs when it is installed.
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
 - Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
-`?` shows all 74 bindings and `/` searches them.
+`?` shows all 80 bindings and `/` searches them.
 
 ![Keyboard shortcut sheet](images/help.png)
 
