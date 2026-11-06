@@ -785,7 +785,6 @@ class _BrowserBase(QWidget):
     def _set_find(self, query: str) -> None:
         self._search.set_query(query)
         self._stxt.setText(query)
-        self._hit = 0
         self._show_found()
 
     def _found_more(self) -> None:

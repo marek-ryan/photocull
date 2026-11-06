@@ -523,6 +523,18 @@ def test_the_preview_waits_for_the_top_hit_to_change(browser, tree, monkeypatch)
     assert previews == [0]
 
 
+@overlay_only
+def test_the_preview_follows_the_cursor_back_to_an_unchanged_top_hit(browser, tree):
+    find(browser, "al")
+    send(browser, Qt.Key.Key_J, mods=CTRL)
+    assert browser._right._rows == []
+    type_keys(browser, "p")
+    assert browser._hit == 0 and [r.text for r in browser._right._rows] == ["  2 images"]
+    send(browser, Qt.Key.Key_J, mods=CTRL)
+    send(browser, Qt.Key.Key_Backspace)
+    assert browser._hit == 0 and [r.text for r in browser._right._rows] == ["  2 images"]
+
+
 @sidebar_only
 def test_sidebar_elides_long_paths_from_the_left(browser, tree):
     deep = tree / "gamma" / "inner" / "a-folder-name-far-too-long-for-the-sidebar"
