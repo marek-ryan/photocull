@@ -96,7 +96,7 @@ def test_ctrl_h_in_a_browser_toggles_hidden_files(shown, folder, where):
         shown._open_overlay("open")
         browser = shown._embedded_browser
     QApplication.processEvents()
-    listed = lambda: any(p.name == ".trips" for p, _ in browser._entries)
+    listed = lambda: any(e.path.name == ".trips" for e in browser._entries)
     hidden = settings.show_hidden
     send(browser, Qt.Key.Key_H, CTRL)
     assert settings.show_hidden != hidden and browser._current == folder
