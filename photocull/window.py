@@ -1695,12 +1695,12 @@ class MainWindow(QMainWindow):
         self._focus_return = _FocusReturn(self.mode, self.active_panel, self._save_panel_paths(),
                                           run_start=bounds[0], grids=grids, preview=preview)
         self.state.enter_run(run)
-        # Two shots side by side, more in quad; a bigger run pages through the
-        # active panel, with the photo you were on in view.
+        # Two or three shots side by side, more in quad; a bigger run pages
+        # through the active panel, with the photo you were on in view.
         n = len(run)
         pos = run.index(path)
         first = min(pos, max(0, n - 4))
-        self.mode = 2 if n == 2 else 4
+        self.mode = n if n in (2, 3) else 4
         self.panel_imgs = [first + s if first + s < n else None for s in range(4)]
         self.active_panel = pos - first
         self._apply_mode()

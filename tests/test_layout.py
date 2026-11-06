@@ -6,10 +6,10 @@ from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
-from photocull import session, state
+from photocull import session, similar, state
 from photocull.state import Mark
 
-from conftest import save_photo, scene
+from conftest import burst, cache_thumb, save_photo, scene
 
 SHIFT = Qt.KeyboardModifier.ShiftModifier
 CTRL = Qt.KeyboardModifier.ControlModifier
@@ -210,3 +210,20 @@ def test_grid_and_back_keeps_3_up(win):
     press(win, Qt.Key.Key_Return)
     press(win, Qt.Key.Key_Escape)
     assert win.mode == 3 and win._slot_mode == ["image"] * 4
+
+
+def test_a_run_from_3_up_goes_back_to_3_up(open_window, folder):
+    for i, img in enumerate(burst(7, 3) + [scene(1), scene(2)]):
+        cache_thumb(save_photo(img, folder / f"{i}.jpg", taken=f"2025:06:14 10:00:{i:02d}"))
+    session.forget(folder)
+    similar.forget(folder)
+    win = open_window(folder)
+    shots = list(win.state.images)
+    at = {p.name: i for i, p in enumerate(shots)}
+    three_up(win, photos=(at["4.jpg"], at["3.jpg"], at["1.jpg"]), active=2)
+    press(win, Qt.Key.Key_V, SHIFT)
+    assert win.state.focus_run and win.mode == 3 and win.panel_imgs[3] is None
+    assert win.state.images[win.panel_imgs[win.active_panel]].name == "1.jpg"
+    press(win, Qt.Key.Key_V, SHIFT)
+    assert not win.state.focused and win.mode == 3 and win.active_panel == 2
+    assert [p.name for p in on_screen(win)] == ["4.jpg", "3.jpg", "1.jpg"]
