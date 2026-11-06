@@ -295,7 +295,7 @@ class HelpOverlay(_BaseOverlay):
             ("⇧ h / l (grid)", "row start / end"),
             ("⇧ j / k",      "down / up panel"),
             ("Tab / ⇧ Tab",  "next / prev panel"),
-            ("1 · 2 · 4",    "single / two / quad"),
+            ("1 · 2 · 3 · 4", "single / two / three / quad"),
         ]),
         ("VIEW & SORT", [
             ("p",            "preview mode"),
@@ -2769,7 +2769,7 @@ class MainWindow(QMainWindow):
 
     def _repaint_mark_views(self) -> None:
         """A mark can be visible in more than one panel at once — repaint the lot
-        so a 2-up or 4-up layout never shows a stale DELETE tint."""
+        so a 2-up, 3-up or 4-up layout never shows a stale DELETE tint."""
         for i in range(self.mode):
             self._img_panels[i].update()
             self._grid_panels[i].update()

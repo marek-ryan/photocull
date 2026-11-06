@@ -227,3 +227,8 @@ def test_a_run_from_3_up_goes_back_to_3_up(open_window, folder):
     press(win, Qt.Key.Key_V, SHIFT)
     assert not win.state.focused and win.mode == 3 and win.active_panel == 2
     assert [p.name for p in on_screen(win)] == ["4.jpg", "3.jpg", "1.jpg"]
+
+
+def test_help_search_finds_the_3_key(win):
+    hits = win._help_overlay._filtered("3")
+    assert [e[1] for _, entries in hits for e in entries] == ["single / two / three / quad"]
