@@ -28,8 +28,8 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ![Four-up compare of a four-frame burst: two frames marked DELETE, the keeper in selection A](images/compare.jpg)
 
-- `1`, `2` and `4` switch between one, two and four panels. Each panel steps through the folder on its own, and Ctrl+hjkl, Tab or Shift+hjkl moves the focus.
-- Shift+V on a burst frame narrows the view to that run: two shots side by side, three or more in four panels. Shift+V or Esc goes back. It works with the `zb` tint off too.
+- `1`, `2`, `3` and `4` switch between one, two, three and four panels; two and three sit in one row. Each panel steps through the folder on its own, and Ctrl+hjkl, Tab or Shift+hjkl moves the focus.
+- Shift+V on a burst frame narrows the view to that run: two or three shots side by side, four or more in four panels. Shift+V or Esc goes back. It works with the `zb` tint off too.
 - `+` / `-` zoom the active panel up to 12x, arrows pan and `0` resets.
 - `p` is preview mode: the grid on the left, the photo under the cursor large on the right. `f` hides the grid.
 
