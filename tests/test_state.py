@@ -263,3 +263,22 @@ def test_a_top_level_photo_is_its_bare_name(tree):
     st = AppState.from_directory(tree, recursive=True)
     assert st.rel(tree / "top.png") == "top.png"
     assert st.rel(tree / "round-2" / "deeper" / "C.png") == "round-2/deeper/C.png"
+
+
+def test_new_photos_in_a_tree_join_their_folder_band(folder, monkeypatch):
+    monkeypatch.setattr(state.settings, "group_mode", "folder")
+    monkeypatch.setattr(state.settings, "date_source", "capture")
+
+    def at(sub, name, hour):
+        (folder / sub).mkdir(exist_ok=True)
+        return save_photo(scene(hour), folder / sub / name, taken=f"2025:06:14 {hour:02d}:00:00")
+
+    old = [at("r1", "a.jpg", 9), at("r1", "b.jpg", 10), at("r2", "a.jpg", 12), at("r2", "b.jpg", 13)]
+    st = AppState.from_directory(folder, recursive=True)
+    assert st.images == old[::-1]
+    late = at("r1", "c.jpg", 20)    # newest of all, in the band that sorts last
+    fresh = at("r3", "a.jpg", 15)   # a folder of its own, newer than every band's top
+    stale = at("r0", "a.jpg", 8)    # older than all of them
+    st.add_images([late, fresh, stale])
+    assert st.images == [fresh, old[3], old[2], late, old[1], old[0], stale]
+

@@ -120,6 +120,29 @@ def _by_folder(key_fn, paths: list[Path]):
     return lambda p: (first[p.parent], keys[p])
 
 
+def _insert_banded(target: list[Path], paths, key_fn) -> None:
+    """Put `paths` into `target`, which is kept in folder bands. A photo joins
+    its folder's band at its sort place; a new folder's photos come as a band
+    of their own, before the first band whose top photo sorts after theirs.
+    Bands already listed stay where they are."""
+    by_folder: dict[Path, list[Path]] = {}
+    for path in paths:
+        by_folder.setdefault(path.parent, []).append(path)
+    for folder, group in by_folder.items():
+        at = [i for i, p in enumerate(target) if p.parent == folder]
+        if at:
+            hi = at[-1] + 1
+            for path in group:
+                bisect.insort(target, path, at[0], hi, key=key_fn)
+                hi += 1
+            continue
+        group.sort(key=key_fn)
+        top = key_fn(group[0])
+        starts = (i for i, p in enumerate(target) if i == 0 or target[i - 1].parent != p.parent)
+        i = next((i for i in starts if key_fn(target[i]) > top), len(target))
+        target[i:i] = group
+
+
 def list_images(directory: Path, recursive: bool = False) -> list[Path]:
     """Photos in `directory`, and with `recursive` in every folder below it.
     Symlinked folders are not followed, so a link back up the tree can't loop.
@@ -209,6 +232,9 @@ class AppState:
                 and settings.date_source == "capture"):
             exif.load_dir(self.directory, target + list(paths))
         key_fn = _key_fn(self.sort_key, self.directory)
+        if self.recursive and settings.grouping(True) == "folder":
+            _insert_banded(target, paths, key_fn)
+            return
         for path in paths:
             bisect.insort(target, path, key=key_fn)
 
