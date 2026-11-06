@@ -173,6 +173,16 @@ def test_a_folder_back_after_a_while_is_watched_again(win, photos, tmp_path):
     assert win.state.images == reopened(photos)
 
 
+def test_a_folder_made_again_at_the_same_path_is_watched(win, photos, tmp_path):
+    away = tmp_path / "away"
+    photos.rename(away)                  # the watch follows the folder it had
+    idle(0.3)
+    shutil.copytree(away, photos)
+    new = shot(photos, "IMG_new.jpg", 30)
+    assert wait_for(lambda: new in win.state.images)
+    assert win.state.images == reopened(photos)
+
+
 @pytest.fixture
 def no_trash_dir(monkeypatch):
     monkeypatch.setattr(state, "send2trash", lambda p: Path(p).unlink())
