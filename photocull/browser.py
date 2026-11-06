@@ -154,6 +154,27 @@ def _image_count(path: Path) -> int:
         return 0
 
 
+def _by_name(path: Path) -> tuple[str, str]:
+    return path.name.lower(), path.name
+
+
+def sibling(path: Path, step: int) -> Path | None:
+    """The nearest folder with images beside path, by name: after it for
+    step 1, before it for -1. Hidden ones only when hidden files are shown."""
+    if path.parent == path:
+        return None
+    try:
+        dirs = sorted(_subdirs(path.parent), key=_by_name)
+    except OSError:
+        return None
+    here = _by_name(path)
+    if step > 0:
+        ahead = [d for d in dirs if _by_name(d) > here]
+    else:
+        ahead = [d for d in reversed(dirs) if _by_name(d) < here]
+    return next((d for d in ahead if _image_count(d)), None)
+
+
 # ── Sorting (ranger's o chord) ────────────────────────────────────────────────
 
 def _mtime(path: Path) -> float:
@@ -175,7 +196,7 @@ def _size(entry: Entry) -> int:
 
 # Each in its natural order (A-Z, newest first, largest first), ties by name
 _SORT_KEYS = {
-    "name": lambda e: (e.path.name.lower(), e.path.name),
+    "name": lambda e: _by_name(e.path),
     "mtime": lambda e: (-_mtime(e.path), e.path.name.lower()),
     "size": lambda e: (-_size(e), e.path.name.lower()),
     "ext": lambda e: (e.path.suffix.lower(), e.path.name.lower()),

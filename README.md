@@ -13,6 +13,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `photocull ~/Pictures/Trip` opens the folder, `photocull IMG_4734.JPG` opens it at that photo and no argument reopens the last folder I had open. The folder browser opens instead when that folder has no photos or has gone, and in my home folder on a first run.
 - Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
 - `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
+- `gj` / `gk` open the next or previous folder beside this one, by name, skipping folders with no photos. A set of rounds side by side can be walked without the browser.
 - Launching it again hands the path to the window already open instead of starting a second one. Without a path it just brings that window forward.
 - JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
 

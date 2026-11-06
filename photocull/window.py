@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker
+from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker, sibling
 from . import settings, theme
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
@@ -285,6 +285,7 @@ class HelpOverlay(_BaseOverlay):
             ("j · h",        "prev image"),
             ("k · l",        "next image"),
             ("gg",           "first image"),
+            ("gj / gk",      "next / prev folder beside this one"),
             ("n / N",        "next / prev day"),
             ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
@@ -1390,6 +1391,14 @@ class MainWindow(QMainWindow):
         self._restore_session()
         self._prefetch_visible()
         self.bring_forward()
+
+    def _open_sibling(self, step: int) -> None:
+        """gj / gk: the next or previous folder beside this one that has images."""
+        target = sibling(self.state.directory, step)
+        if target is None:
+            self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
+        else:
+            self.load_path(target)
 
     def _exit_all_modes(self) -> None:
         self._preview_mode = False
@@ -3063,6 +3072,10 @@ class MainWindow(QMainWindow):
 
         self._last_grid_key = (key, shift)  # non-g key resets gg chain
 
+        if prev == (Qt.Key.Key_G, False) and not shift and key in (Qt.Key.Key_J, Qt.Key.Key_K):
+            self._open_sibling(1 if key == Qt.Key.Key_J else -1)
+            return
+
         if key == Qt.Key.Key_H:
             if shift:
                 gp.move_row_edge(False)
@@ -3186,6 +3199,10 @@ class MainWindow(QMainWindow):
             return
 
         self._last_image_key = (key, shift)
+
+        if prev_img == (Qt.Key.Key_G, False) and not shift and key in (Qt.Key.Key_J, Qt.Key.Key_K):
+            self._open_sibling(1 if key == Qt.Key.Key_J else -1)
+            return
 
         if key == Qt.Key.Key_J:
             if shift:
