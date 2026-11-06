@@ -9,14 +9,16 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
 from photocull import finder, settings, theme
-from photocull.browser import FileBrowserWidget
 from photocull.finder import Finder, Index, Search
 
+import test_browser
 from conftest import save_photo, scene
-from test_browser import (  # noqa: F401  (fixtures)
-    CTRL, browser, drawn, hex_color, hover, hovered, listed, overlay_only, pane, send,
-    settle as settle_ui, sidebar_only, tree, type_keys,
+from test_browser import (
+    CTRL, drawn, hex_color, hover, hovered, listed, overlay_only, pane, send,
+    settle as settle_ui, sidebar_only, type_keys,
 )
+
+browser, tree = test_browser.browser, test_browser.tree   # the browser tests' fixtures
 
 
 @pytest.fixture(autouse=True)
@@ -540,3 +542,19 @@ def test_ctrl_jk_in_the_sidebar_finder_keep_the_focus(win):
     find(win._sidebar, "")
     send(win._sidebar, Qt.Key.Key_J, mods=CTRL)
     assert win._sidebar_has_focus() and win._sidebar._hit == 1
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_ctrl_h_while_finding_shows_hidden_files_and_finds_again(win, where):
+    (win.state.directory / ".edits").mkdir()
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    find(browser, "edits")
+    assert found(browser) == []
+    send(browser if where == "sidebar" else win, Qt.Key.Key_H, mods=CTRL)
+    finish(browser)
+    assert settings.show_hidden and browser._finding and found(browser) == [".edits/"]
