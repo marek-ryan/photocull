@@ -1025,8 +1025,9 @@ class MainWindow(QMainWindow):
         self._folder_ids: dict[str, tuple] = {}   # watched folder -> the directory it was then
         self._walked: list[str] = []   # the folders the last listing looked in
         self._listed_id: tuple | None = None   # the open folder's directory when last listed
-        self._arriving: dict[Path, tuple] = {}   # new or rewritten file -> (stat last seen, since when)
+        self._arriving: dict[Path, tuple] = {}   # new or rewritten file -> (stat seen, since when)
         self._sigs: dict[Path, tuple | None] = {}   # listed photo -> its stat when last loaded
+        self._unwatched: set[str] = set()   # photos the watch refused, tried again on a relist
         self._session_carried: dict = {}
         self._session_carried_for: tuple | None = None   # (directory, recursive)
         self._pending_yank: Path | None = None
@@ -2136,10 +2137,10 @@ class MainWindow(QMainWindow):
         failed = set(self._folder_watch.addPaths(add)) if add else set()
         kept = {d: i for d, i in self._folder_ids.items() if d in have & want and d not in stale}
         self._folder_ids = kept | {d: ids[d] for d in add if d not in failed}
-        self._watch_files()
+        self._watch_files(listed)
         return len(failed) < len(add)
 
-    def _watch_files(self) -> None:
+    def _watch_files(self, listed: bool) -> None:
         """Watch every listed photo, and note the stat of the ones new to the
         list, so a rewrite under the same name is told from the file it was.
         A file replaced by a rename loses its watch and gets a new one here."""
@@ -2149,8 +2150,11 @@ class MainWindow(QMainWindow):
         have = set(self._folder_watch.files())
         if have - want:
             self._folder_watch.removePaths(sorted(have - want))
-        if want - have:
-            self._folder_watch.addPaths(sorted(want - have))
+        if listed:
+            self._unwatched.clear()
+        add = sorted(want - have - self._unwatched)
+        if add:
+            self._unwatched.update(self._folder_watch.addPaths(add))
 
     def _check_folders(self) -> None:
         """The watch lets go of a folder that is deleted or unmounted, and
@@ -2214,9 +2218,9 @@ class MainWindow(QMainWindow):
             self._relist_timer.start()
 
     def _settled(self, paths: list) -> list:
-        """The new or rewritten files done being written: the same size and mtime as on the
-        last look, and decoding. One that never decodes shows up in the end,
-        as a reopen would list it."""
+        """The new or rewritten files done being written: the same size and
+        mtime as on the last look, and decoding. One that never decodes shows
+        up in the end, as a reopen would list it."""
         now = time.monotonic()
         ready, arriving = [], {}
         for path in paths:
@@ -2297,7 +2301,7 @@ class MainWindow(QMainWindow):
             self._session_sig = None   # the saved stat is the old file's
             self._touch_session()
 
-    def _resign(self, path: Path) -> None:
+    def _restamp(self, path: Path) -> None:
         """The app rewrote `path` itself and reloads it already."""
         if path in self._sigs:
             self._sigs[path] = _file_sig(path)
@@ -2687,7 +2691,7 @@ class MainWindow(QMainWindow):
             (self._history.push_redo if forward else self._history.push_undo)(rec)
             self._flash(f"Rotate failed: {exc}", 4000)
             return
-        self._resign(item.src)
+        self._restamp(item.src)
         self.loader.request_thumbnail(item.src)
         self.loader.request_full(item.src)
         self._refresh_all()
@@ -3138,7 +3142,7 @@ class MainWindow(QMainWindow):
         except (RotateError, OSError) as exc:
             self._flash(f"Rotate failed: {exc}", 4000)
             return
-        self._resign(path)
+        self._restamp(path)
         self.loader.request_thumbnail(path)
         self.loader.request_full(path)
         for i in range(self.mode):

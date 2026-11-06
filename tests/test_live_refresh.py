@@ -624,3 +624,23 @@ def test_a_copy_over_a_listed_namesake_reloads_it(open_window, rounds, monkeypat
     ops_done(win)
     assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_cell(win, dst)._pixmap))
     assert win._save_panel_paths()[:2] == [dst, src]
+
+
+def test_photos_the_watch_refuses_are_asked_for_again_only_on_a_relist(win, photos, monkeypatch):
+    watch = win._folder_watch
+    watch.removePaths(watch.files())
+    real, asked = watch.addPaths, []
+
+    def refuse_files(paths):
+        files = [p for p in paths if not os.path.isdir(p)]
+        asked.extend(files)
+        return files + real([p for p in paths if os.path.isdir(p)])
+
+    monkeypatch.setattr(watch, "addPaths", refuse_files)
+    win._watch_folder()
+    assert len(asked) == 6
+    win._check_folders()
+    win._check_folders()
+    assert len(asked) == 6   # a watch limit costs nothing on each tick
+    win._watch_folder()
+    assert len(asked) == 12
