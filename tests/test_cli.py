@@ -1,5 +1,7 @@
 from photocull import settings
-from photocull.cli import _reopen_dir
+from photocull.cli import _last_state, _reopen_dir, _target
+
+from conftest import save_photo, scene
 
 
 def test_nothing_stored_means_nothing_to_reopen():
@@ -28,3 +30,40 @@ def test_the_last_folder_survives_a_restart(folder, monkeypatch):
     settings.last_dir = ""
     settings.load_persisted()
     assert settings.last_dir == str(folder)
+
+
+def test_r_opens_a_folder_with_its_subfolders(folder):
+    shot = save_photo(scene(1), folder / "a.jpg")
+    assert _target(["-r", str(folder)]) == (folder, None, True)
+    assert _target([str(folder), "--recursive"]) == (folder, None, True)
+    assert _target([str(folder)]) == (folder, None, False)
+    assert _target(["-r", str(shot)]) == (folder, shot, False)   # a file opens its folder flat
+    assert _target(["-r"]) == (None, None, True)
+    assert _target([]) == (None, None, False)
+
+
+def test_a_subfolder_open_reopens_with_its_subfolders(folder, monkeypatch):
+    (folder / "round-1").mkdir()
+    save_photo(scene(1), folder / "round-1" / "a.png")
+    monkeypatch.setattr(settings, "last_dir", "")
+    monkeypatch.setattr(settings, "last_recursive", False)
+    settings.set_last_dir(folder, recursive=True)
+    settings.last_dir, settings.last_recursive = "", False
+    settings.load_persisted()
+    assert settings.last_recursive is True
+
+    st = _last_state()
+    assert st.recursive and [st.rel(p) for p in st.images] == ["round-1/a.png"]
+    settings.set_last_dir(folder)
+    assert not _last_state().recursive
+
+
+def test_a_fallback_parent_never_opens_with_subfolders(folder, monkeypatch):
+    (folder / "round-1").mkdir()
+    save_photo(scene(1), folder / "round-1" / "a.png")
+    monkeypatch.setenv("HOME", str(folder.parent))
+    monkeypatch.setattr(settings, "last_dir", "")
+    monkeypatch.setattr(settings, "last_recursive", False)
+    settings.set_last_dir(folder / "gone", recursive=True)
+    st = _last_state()
+    assert st.directory == folder and not st.recursive and st.images == []

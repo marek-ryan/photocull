@@ -31,6 +31,18 @@ def _resolve(args: list[str]) -> tuple[Path, Path | None]:
     return Path.cwd(), None
 
 
+def _target(argv: list[str]) -> tuple[Path | None, Path | None, bool]:
+    """(directory, focus_file, recursive) from raw CLI args. -r / --recursive
+    applies to a folder only; a file opens its own folder flat."""
+    flags = {"-r", "--recursive"}
+    args = [a for a in argv if a not in flags]
+    recursive = len(args) < len(argv)
+    if not args:
+        return None, None, recursive
+    directory, focus_file = _resolve(args)
+    return directory, focus_file, recursive and focus_file is None
+
+
 def _reopen_dir(stored: str) -> Path | None:
     """The last folder opened, or its nearest readable parent when it has gone.
     The parent must sit inside home: an unmounted card would otherwise land on
@@ -44,15 +56,22 @@ def _reopen_dir(stored: str) -> Path | None:
     return None
 
 
+def _last_state(recursive: bool = False) -> AppState:
+    """The last folder opened, with its subfolders again when it was opened
+    that way. A parent it falls back to opens flat in the browser, so a stored
+    flag never turns into a walk of all of home."""
+    last = _reopen_dir(_settings.last_dir)
+    if last is not None and last == Path(_settings.last_dir):
+        return AppState.from_directory(last, recursive or _settings.last_recursive)
+    return AppState(directory=last or Path.home(), images=[], marks={})
+
+
 def main():
-    if len(sys.argv) >= 2:
-        directory, focus_file = _resolve(sys.argv[1:])
-    else:
-        directory, focus_file = None, None
+    directory, focus_file, recursive = _target(sys.argv[1:])
 
     # ── try to hand off to a running instance ────────────────────────────────
     # Without a path it only raises that window, so two never share a folder
-    if try_send(focus_file or directory):
+    if try_send(focus_file or directory, recursive):
         sys.exit(0)
 
     app = QApplication(sys.argv)
@@ -62,7 +81,7 @@ def main():
     _settings.load_persisted()
 
     if directory is not None:
-        state = AppState.from_directory(directory)
+        state = AppState.from_directory(directory, recursive)
         if not state.images:
             print("No supported images found.")
             sys.exit(1)
@@ -70,16 +89,12 @@ def main():
         initial_idx = 0
         if focus_file and focus_file in state.images:
             initial_idx = state.images.index(focus_file)
-        _settings.set_last_dir(directory)
+        _settings.set_last_dir(directory, recursive)
     else:
         # No args — reopen the last folder. The browser overlay opens instead
         # when it holds no images, at its parent when it has gone, or at home
         # on a first run.
-        last = _reopen_dir(_settings.last_dir)
-        if last is not None and last == Path(_settings.last_dir):
-            state = AppState.from_directory(last)
-        else:
-            state = AppState(directory=last or Path.home(), images=[], marks={})
+        state = _last_state(recursive)
         initial_idx = 0
 
     loader = ImageLoader()

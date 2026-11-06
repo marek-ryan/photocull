@@ -954,7 +954,7 @@ class MainWindow(QMainWindow):
         self._session_carried: dict = {}
         self._session_carried_for: tuple | None = None   # (directory, recursive)
         self._pending_yank: Path | None = None
-        self._ipc_pending: Path | None = None
+        self._ipc_pending: tuple[Path, bool] | None = None   # (path, recursive)
         self._session_seen: tuple = (0, 0)
         self._session_sig = None
         self._session_timer = QTimer(self)
@@ -1053,7 +1053,7 @@ class MainWindow(QMainWindow):
         old_focus = self.state.focus_mark
         old_run = list(self.state.images) if self.state.focus_run else None
 
-        self.state = AppState.from_directory(self.state.directory)
+        self.state = AppState.from_directory(self.state.directory, self.state.recursive)
         keep = set(self.state.images)
         # Files that just went out of view keep their marks in the carried record,
         # otherwise the next save would drop them for good.
@@ -1303,31 +1303,39 @@ class MainWindow(QMainWindow):
 
     # ── IPC / directory switching ─────────────────────────────────────────────
 
-    def load_path_str(self, path_str: str) -> None:
+    def load_path_str(self, path_str: str, recursive: bool = False) -> None:
         """Slot for IPC signal (receives str, not Path)."""
-        self.load_path(Path(path_str))
+        self.load_path(Path(path_str), recursive)
 
-    def load_path(self, path: Path) -> None:
-        """Open a file or directory, switching context in the running instance."""
+    def _open_target(self, path: Path, recursive: bool) -> tuple[Path, Path | None, bool]:
+        """(directory, focus_file, recursive) that opening `path` lands on.
+        A file inside the open tree stays in the tree."""
+        if not path.is_file():
+            return path, None, recursive
+        if self.state.recursive and path.is_relative_to(self.state.directory):
+            return self.state.directory, path, True
+        return path.parent, path, False
+
+    def _is_open(self, directory: Path, recursive: bool) -> bool:
+        return directory == self.state.directory and recursive == self.state.recursive
+
+    def load_path(self, path: Path, recursive: bool = False) -> None:
+        """Open a file or directory, switching context in the running instance.
+        With `recursive` a directory opens with every folder below it."""
         self._close_browser()   # else keys keep going to a detached browser
         if self._pending_op or self._sidebar_pick_mode:
             self._cancel_pick_mode()
         if QApplication.activeModalWidget() is not None or self._dragging:
             # A confirm or a drag is open; swapping state now would run it
             # against the wrong folder. Queue and drain once it closes.
-            self._ipc_pending = path
+            self._ipc_pending = (path, recursive)
             return
         self._session_timer.stop()
         self._save_session()
-        if path.is_file():
-            directory = path.parent
-            focus_file = path
-        else:
-            directory = path
-            focus_file = None
+        directory, focus_file, recursive = self._open_target(path, recursive)
 
         # Same directory — just jump to the file, no full rebuild
-        if directory == self.state.directory and focus_file:
+        if focus_file and self._is_open(directory, recursive):
             if focus_file in self.state.images:
                 idx = self.state.images.index(focus_file)
                 self._exit_all_modes()
@@ -1346,7 +1354,7 @@ class MainWindow(QMainWindow):
             self._flash(f"Cannot read {directory}", 4000)
             self.bring_forward()
             return
-        settings.set_last_dir(directory)
+        settings.set_last_dir(directory, recursive)
         self._leave_watch.clear()
         self._gone.clear()
 
@@ -1355,7 +1363,7 @@ class MainWindow(QMainWindow):
         self._pending_op = None
         self._pending_sel = None
         self._sidebar_pick_mode = False
-        self.state = AppState.from_directory(directory)
+        self.state = AppState.from_directory(directory, recursive)
         for panel in self._img_panels:
             panel.state = self.state
         for panel in self._grid_panels:
@@ -1866,7 +1874,7 @@ class MainWindow(QMainWindow):
         self._ops_busy = False
         if len(failed) < len(paths):
             self._history.clear()   # send2trash has no restore — undo stops here
-        if st.directory != self.state.directory:
+        if not self._is_open(st.directory, st.recursive):
             n = len(paths) - len(failed)
             self._flash(f"Finished trashing {n} image(s) in the previous folder.", 5000)
             return
@@ -1936,7 +1944,7 @@ class MainWindow(QMainWindow):
         self._update_status()
         if self._ipc_pending is not None:
             pending, self._ipc_pending = self._ipc_pending, None
-            QTimer.singleShot(0, lambda: self.load_path(pending))
+            QTimer.singleShot(0, lambda: self.load_path(*pending))
 
     def _on_dragged_away(self, gone: list) -> None:
         self._gone.update(gone)
@@ -1966,7 +1974,7 @@ class MainWindow(QMainWindow):
                          paths: list | None = None, clash: set | None = None,
                          st=None) -> None:
         self._ops_busy = False
-        if st is not None and st.directory != self.state.directory:
+        if st is not None and not self._is_open(st.directory, st.recursive):
             # The user switched directories mid-op; touching the new state here
             # would clear its selections and persist the wipe.
             self._flash(f"Finished {op} of {n_done} image(s) in the previous folder.", 5000)
@@ -2328,7 +2336,7 @@ class MainWindow(QMainWindow):
 
     def _on_history_done(self, rec, forward: bool, ok: list, failed: list, st=None) -> None:
         self._ops_busy = False
-        if st is not None and st.directory != self.state.directory:
+        if st is not None and not self._is_open(st.directory, st.recursive):
             self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
             return
         for it in ok:
@@ -2830,9 +2838,9 @@ class MainWindow(QMainWindow):
         answer = box.clickedButton() is yes
         if self._ipc_pending is not None:
             pending, self._ipc_pending = self._ipc_pending, None
-            target = pending.parent if pending.is_file() else pending
-            QTimer.singleShot(0, lambda: self.load_path(pending))
-            if target != self.state.directory:
+            directory, _, recursive = self._open_target(*pending)
+            QTimer.singleShot(0, lambda: self.load_path(*pending))
+            if not self._is_open(directory, recursive):
                 return False   # the folder is changing under this answer — drop it
         return answer
 
@@ -3297,7 +3305,7 @@ class MainWindow(QMainWindow):
         if self.state.images:
             # Last window closed wins. A browser-only window leaves it alone,
             # so an unmounted card's folder still reopens once it is back.
-            settings.set_last_dir(self.state.directory)
+            settings.set_last_dir(self.state.directory, self.state.recursive)
         count = self.state.delete_count()
         if not count:
             event.accept()
@@ -3317,7 +3325,7 @@ class MainWindow(QMainWindow):
         clicked = box.clickedButton()
         if self._ipc_pending is not None:
             pending, self._ipc_pending = self._ipc_pending, None
-            QTimer.singleShot(0, lambda: self.load_path(pending))
+            QTimer.singleShot(0, lambda: self.load_path(*pending))
         if clicked is cancel:
             event.ignore()
             return
