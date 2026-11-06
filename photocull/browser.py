@@ -9,7 +9,9 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from PIL import Image
-from PyQt6.QtCore import Qt, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    Qt, QEvent, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal,
+)
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractScrollArea, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
@@ -1111,7 +1113,8 @@ class ThreePaneBrowser(_BrowserBase):
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
-    _PEEK = 30   # rows listed for the hovered folder
+    _PEEK = 30   # most rows listed for the hovered folder; fewer when the pane is short
+    _peeked = 0  # rows the last listing had room for
 
     _loader = None
     _preview_path: Path | None = None
@@ -1145,7 +1148,15 @@ class ThreePaneBrowser(_BrowserBase):
         cols_lay.addWidget(self._center, 2)
         cols_lay.addWidget(self._make_sep())
         cols_lay.addWidget(self._side,   1)
+        self._right.viewport().installEventFilter(self)
         return cols
+
+    def eventFilter(self, obj, event) -> bool:
+        # Relist when the pane fits a different number of rows, so "+N more" stays on screen
+        if (event.type() == QEvent.Type.Resize and obj is self._right.viewport()
+                and self._preview_path is None and self._room() != self._peeked):
+            self._rebuild_right()
+        return super().eventFilter(obj, event)
 
     @staticmethod
     def _pane(cursor=None) -> _FolderList:
@@ -1195,6 +1206,7 @@ class ThreePaneBrowser(_BrowserBase):
             return
         self._preview_path = None
         self._side.setCurrentWidget(self._right)
+        room = self._peeked = self._room()
         if entry is None:
             self._right.set_rows([], note=self._EMPTY)
             return
@@ -1202,12 +1214,17 @@ class ThreePaneBrowser(_BrowserBase):
             dirs, images = _listing(entry.path)
         except OSError:
             dirs, images = [], []
-        rows = [_Row(d.name + "/", _image_count(d)) for d in dirs[:self._PEEK]]
-        rows += [_Row(f.name, kind="file") for f in images[:self._PEEK - len(rows)]]
-        rest = len(dirs) + len(images) - len(rows)
-        if rest:
-            rows.append(_Row(f"  +{rest} more", kind="summary"))
+        total = len(dirs) + len(images)
+        keep = total if total <= min(self._PEEK, room) else min(self._PEEK, room - 1)
+        rows = [_Row(d.name + "/", _image_count(d)) for d in dirs[:keep]]
+        rows += [_Row(f.name, kind="file") for f in images[:keep - len(rows)]]
+        if total > keep:
+            rows.append(_Row(f"  +{total - keep} more", kind="summary"))
         self._right.set_rows(rows, note=self._EMPTY)
+
+    def _room(self) -> int:
+        view = self._right.viewport().height() - 2 * _FolderList._TOP
+        return max(1, view // _FolderList.ROW_H)
 
     def _preview_image(self, path: Path) -> None:
         self._preview_path = path

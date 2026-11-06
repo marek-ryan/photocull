@@ -868,8 +868,14 @@ def test_overlay_preview_is_redrawn_with_the_folder(browser, tree):
     assert drawn(browser._right) == {0: [("  empty", dim)]}
 
 
+def tall(browser):
+    browser.parent().resize(browser.parent().width(), 1200)
+    settle()
+
+
 @overlay_only
 def test_overlay_preview_lists_the_first_30_subfolders(browser, tree):
+    tall(browser)
     for i in range(35):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
     browser.set_directory(tree)
@@ -880,6 +886,7 @@ def test_overlay_preview_lists_the_first_30_subfolders(browser, tree):
 
 @overlay_only
 def test_overlay_preview_lists_folders_then_images_up_to_30(browser, tree):
+    tall(browser)
     many = tree / "many"
     for i in range(20):
         (many / f"d{i:02d}").mkdir(parents=True)
@@ -890,6 +897,21 @@ def test_overlay_preview_lists_folders_then_images_up_to_30(browser, tree):
         [f"d{i:02d}/" for i in range(20)] + [f"IMG_{i:02d}.jpg" for i in range(10)]
         + ["  +10 more"])
     assert browser._side.currentWidget() is browser._right
+
+
+@overlay_only
+def test_overlay_preview_keeps_its_more_line_on_screen_in_a_short_pane(browser, tree):
+    (tree / "many").mkdir()
+    for i in range(35):
+        (tree / "many" / f"IMG_{i:02d}.jpg").touch()
+    browser.set_directory(tree)
+    hover(browser, tree / "many")
+    right = browser._right
+    rows = right._rows
+    assert 1 < len(rows) < 30 and rows[-1].text == f"  +{35 - len(rows) + 1} more"
+    assert 2 * right._TOP + len(rows) * right.ROW_H <= right.viewport().height()
+    tall(browser)
+    assert len(right._rows) == 31 and right._rows[-1].text == "  +5 more"
 
 
 @pytest.fixture
