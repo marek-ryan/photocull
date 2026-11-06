@@ -14,6 +14,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Sorted by EXIF capture time, newest first. Photos with no capture time fall back to file time and sort after the dated ones, since after a card copy every mtime is the copy time.
 - `s` cycles name, newest, oldest and size. `zs` switches the date sort between capture time and file mtime.
 - Launching it again hands the path to the window already open instead of starting a second one. Without a path it just brings that window forward.
+- The open folder stays live. Photos written into it slot in at their sort place and photos deleted or moved away drop out with their marks. Every panel, the grid cursor and the strip stay on the photo they show, so a folder a screenshot tool or a tethered camera keeps writing to can be culled as it fills.
 - JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
 
 ### 2. Find the bursts and the copies
@@ -70,6 +71,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Marks are saved to `~/.local/share/photocull/sessions.json` (or under `$XDG_DATA_HOME`) with each file's mtime and size, so a photo edited elsewhere drops its stale mark instead of carrying it. Writes are atomic with fsync, and two windows on the same folder merge their marks rather than the last one winning.
 - Rotation folds any existing EXIF orientation into the pixels and resets the tag, so every viewer shows the same thing.
 - A drag carries file URLs and plain paths but no image bytes, so a browser uploads the file itself rather than a nameless copy. Hyprland passes no copy or move result back to the app, and Thunar turns any drag that allows a move into one on the same disk, so only Shift+drag offers it. The app then watches the folder and drops each dragged file once it is gone, however long the move takes.
+- Live refresh is a `QFileSystemWatcher` on the open folder. It lists the folder again once changes go quiet for 400 ms, or every 2 s while they keep coming. A new file waits until its size and mtime hold still between two looks and it decodes, so a half-written PNG never shows up broken. A confirm, a file operation, a drag or the folder browser holds the refresh until it closes, and by then the app's own trashes and moves are already out of the list, so nothing is removed twice. `live_refresh=false` under `[General]` in `~/.config/photocull/photocull.conf` turns it off.
 - Trash, move, copy, undo and quit all go through a y/n prompt that defaults to no. A stray Enter or Esc does nothing.
 
 ## Run it
