@@ -47,7 +47,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ![Picking a move destination in the three-pane browser](images/browser.png)
 
-- `m` / `c` move or copy a selection. A ranger-style three-pane browser picks the destination: h/l for parent and child, `n` makes a folder, `m{c}` sets a bookmark and `'{c}` jumps to it.
+- `m` / `c` move or copy a selection. A ranger-style three-pane browser picks the destination: h/l for parent and child, `H` / `L` back and forward through the folders visited, `n` makes a folder, `m{c}` sets a bookmark and `'{c}` jumps to it.
 - `d` trashes a selection and Ctrl+D trashes everything marked `x`. Both go through the desktop trash (Send2Trash) on a worker thread, never a plain delete.
 - Ctrl+U / Ctrl+R undo and redo the last 5 moves, copies and rotations. Trashing clears the history, since the trash has no restore call to undo it with.
 - `R` rotates 90 degrees clockwise on disk, lossless through jpegtran for JPEGs when it is installed.

@@ -349,6 +349,7 @@ class HelpOverlay(_BaseOverlay):
             ("o",            "toggle overlay browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
+            ("H / L (in browser)", "back / forward through visited dirs"),
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (drills in if empty)"),

@@ -23,6 +23,40 @@ from . import paths, settings, theme
 _MARKS: dict[str, Path] = {}   # char → absolute directory path
 _PREV_DIR: Path | None = None  # last directory before most recent navigation
 
+
+class _History:
+    """Folders the browsers went to, oldest first. H / L walk it, as in ranger."""
+
+    CAP = 100
+
+    def __init__(self):
+        self.paths: list[Path] = []
+        self.pos = -1
+
+    def add(self, path: Path) -> None:
+        if self.paths and self.paths[self.pos] == path:
+            return
+        del self.paths[self.pos + 1:]   # a new folder after going back ends the way forward
+        self.paths.append(path)
+        del self.paths[:-self.CAP]
+        self.pos = len(self.paths) - 1
+
+    def step(self, current: Path, step: int) -> Path | None:
+        """The nearest folder still there before (-1) or after (1) current.
+        Counts from current's own place, since the other browser may have
+        moved on since."""
+        here = [i for i, p in enumerate(self.paths) if p == current]
+        i = min(here, key=lambda i: abs(i - self.pos), default=self.pos) + step
+        while 0 <= i < len(self.paths):
+            if self.paths[i] != current and self.paths[i].is_dir():
+                self.pos = i
+                return self.paths[i]
+            i += step
+        return None
+
+
+_HISTORY = _History()
+
 _MARKS_FILE = paths.DATA / "marks.json"
 
 
@@ -325,6 +359,7 @@ class _BrowserBase(QWidget):
       j / k    move cursor down / up
       h        go to parent directory
       l        enter directory
+      H / L    back / forward through visited directories
       Enter    select: load dir (open mode) or pick as destination (pick mode)
       e        open the hovered dir, or drill into it when it has no images
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
@@ -377,6 +412,10 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Apostrophe: lambda: self._set_pending("'"),
             Qt.Key.Key_N: self._start_new_dir,
             Qt.Key.Key_Slash: self._start_filter,
+        }
+        self._shift_keys = {
+            Qt.Key.Key_H: lambda: self._history_step(-1),
+            Qt.Key.Key_L: lambda: self._history_step(1),
         }
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
@@ -529,10 +568,16 @@ class _BrowserBase(QWidget):
 
     # ── directory scanning ────────────────────────────────────────────────────
 
-    def _navigate(self, path: Path) -> None:
+    def _navigate(self, path: Path, record: bool = True) -> None:
         global _PREV_DIR
         if path != self._current:
             _PREV_DIR = self._current
+            if record:
+                # The folder left counts once it was on screen; a browser
+                # pointed somewhere before it opens never showed its old one.
+                if self.isVisible():
+                    _HISTORY.add(self._current)
+                _HISTORY.add(path)
         came_from = self._current
         self._current = path
         self._filter_text = ""
@@ -601,6 +646,8 @@ class _BrowserBase(QWidget):
             event.ignore()   # the window's: hidden files on h, pane focus on the rest
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             pass   # kept, or the window would cycle the panels behind the browser
+        elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and key in self._shift_keys:
+            self._shift_keys[key]()
         elif key in self._keys:
             self._keys[key]()
         else:
@@ -661,6 +708,11 @@ class _BrowserBase(QWidget):
         entry = self._hovered()
         if entry:
             self._navigate(entry.path)
+
+    def _history_step(self, step: int) -> None:
+        target = _HISTORY.step(self._current, step)
+        if target:
+            self._navigate(target, record=False)
 
     # ── marks and two-key sequences ───────────────────────────────────────────
 
@@ -811,8 +863,8 @@ class _BrowserBase(QWidget):
 class FileBrowserWidget(_BrowserBase):
     """Single-pane directory browser for the sidebar, with a ../ row on top."""
 
-    _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  m{c} mark  "
+              "'{c} jump  '' prev  gh home  / filter  Esc close")
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
@@ -851,8 +903,8 @@ class ThreePaneBrowser(_BrowserBase):
     _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
-    _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  m{c} mark  "
+              "'{c} jump  '' prev  gh home  / filter  Esc close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)

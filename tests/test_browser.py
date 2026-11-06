@@ -344,6 +344,131 @@ def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
     assert browser._current == tree / "alpha"
 
 
+@pytest.fixture(autouse=True)
+def fresh_nav(monkeypatch):
+    """Empty folder history and the default sort, also in the saved settings."""
+    monkeypatch.setattr(browser_module, "_HISTORY", browser_module._History())
+    yield
+
+
+def back(browser):
+    send(browser, Qt.Key.Key_H, "H", SHIFT)
+
+
+def forward(browser):
+    send(browser, Qt.Key.Key_L, "L", SHIFT)
+
+
+def test_shift_h_and_l_step_back_and_forward_through_visited_folders(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    browser.set_directory(tree / "gamma" / "inner")
+    back(browser)
+    assert browser._current == tree / "gamma"
+    back(browser)
+    assert browser._current == tree / "alpha"
+    forward(browser)
+    assert browser._current == tree / "gamma"
+    forward(browser)
+    forward(browser)
+    assert browser._current == tree / "gamma" / "inner"
+
+
+def test_two_quotes_after_going_back_return_to_the_folder_left(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    back(browser)
+    type_keys(browser, "''")
+    assert browser._current == tree / "gamma"
+
+
+def test_history_runs_back_to_the_first_folder_and_stops(browser, tree, tmp_path):
+    browser.set_directory(tree / "alpha")
+    back(browser)
+    assert browser._current == tree
+    for _ in range(3):
+        back(browser)
+    assert browser._current == tmp_path / "home"
+    forward(browser)
+    assert browser._current == tree
+
+
+def test_h_and_l_follow_keyed_moves_and_land_on_the_folder_they_left(browser, tree):
+    hover(browser, tree / "gamma")
+    send(browser, Qt.Key.Key_L, "l")
+    hover(browser, tree / "gamma" / "inner")
+    send(browser, Qt.Key.Key_L, "l")
+    assert browser._current == tree / "gamma" / "inner"
+    send(browser, Qt.Key.Key_H, "h")
+    send(browser, Qt.Key.Key_H, "h")
+    back(browser)
+    assert browser._current == tree / "gamma"
+    back(browser)
+    assert browser._current == tree / "gamma" / "inner"
+    back(browser)
+    back(browser)
+    assert browser._current == tree and hovered(browser) == tree / "gamma"
+
+
+def test_a_new_folder_after_going_back_drops_the_way_forward(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    back(browser)
+    browser.set_directory(tree / "beta")
+    forward(browser)
+    assert browser._current == tree / "beta"
+    back(browser)
+    assert browser._current == tree / "alpha"
+    back(browser)
+    assert browser._current == tree
+
+
+def test_history_skips_folders_that_are_gone(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "beta")
+    browser.set_directory(tree / "gamma")
+    (tree / "beta").rmdir()
+    back(browser)
+    assert browser._current == tree / "alpha"
+
+
+def test_history_keeps_the_last_hundred_folders(browser, tree):
+    many = [tree / "many" / f"d{i:03d}" for i in range(150)]
+    for path in many:
+        path.mkdir(parents=True)
+        browser.set_directory(path)
+    for _ in range(160):
+        back(browser)
+    assert browser._current == many[50]
+
+
+def test_other_shifted_letters_act_as_their_plain_key(browser, tree):
+    hover(browser, tree / "alpha")
+    send(browser, Qt.Key.Key_J, "J", SHIFT)
+    assert hovered(browser) == tree / "beta"
+    send(browser, Qt.Key.Key_K, "K", SHIFT)
+    assert hovered(browser) == tree / "alpha" and browser._current == tree
+
+
+def test_both_browsers_share_one_history(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    host = Host()
+    lay = QVBoxLayout(host)
+    other = (ThreePaneBrowser if isinstance(browser, FileBrowserWidget) else FileBrowserWidget)()
+    lay.addWidget(other)
+    other.set_directory(tree / "beta")   # as the window does, before showing it
+    host.show()
+    back(other)
+    assert other._current == tree / "gamma"
+    back(other)
+    assert other._current == tree / "alpha"
+    forward(browser)
+    assert browser._current == tree / "beta"
+    host.close()
+    host.deleteLater()
+
+
 def test_gh_goes_home(browser, tree, tmp_path):
     send(browser, Qt.Key.Key_G, "g")
     send(browser, Qt.Key.Key_J, "j")
