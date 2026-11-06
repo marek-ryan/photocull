@@ -398,7 +398,7 @@ class HelpOverlay(_BaseOverlay):
             ("⇧ ↵ / E",      "the same, with all subfolders"),
             ("↵ · l · e (image)", "open its folder at it"),
             ("\'\'",           "jump to prev location"),
-            ("gh",           "go to home dir"),
+            ("gh · gj / gk", "home dir · next / prev sibling"),
             ("Esc / q (in browser)", "close browser"),
         ]),
         ("BROWSE: MARK, FIND, SORT", [

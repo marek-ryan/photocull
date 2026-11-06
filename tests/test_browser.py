@@ -919,6 +919,56 @@ def test_gh_goes_home(browser, tree, tmp_path):
     assert browser._current == tmp_path / "home"
 
 
+def test_gj_and_gk_step_to_the_folders_beside_this_one(browser, tree):
+    browser.set_directory(tree / "alpha")
+    type_keys(browser, "gj")
+    assert browser._current == tree / "beta"   # no photos, still a stop
+    type_keys(browser, "gjgj")
+    assert browser._current == tree / "gamma"   # the last one: it stays
+    type_keys(browser, "gkgkgk")
+    assert browser._current == tree / "alpha"
+    assert browser._pending_key is None and not browser._pbar.isVisible()
+    browser.set_directory(Path("/"))
+    type_keys(browser, "gj")
+    assert browser._current == Path("/")
+
+
+def test_gk_reaches_a_hidden_folder_only_with_show_hidden(browser, tree, monkeypatch):
+    browser.set_directory(tree / "alpha")
+    type_keys(browser, "gk")
+    assert browser._current == tree / "alpha"
+    monkeypatch.setattr(settings, "show_hidden", True)
+    type_keys(browser, "gk")
+    assert browser._current == tree / ".secret"
+
+
+def test_gj_follows_the_order_the_parent_pane_shows(browser, aged):
+    browser.set_directory(aged / "gamma")
+    type_keys(browser, "om")   # newest first: beta gamma alpha x.b y.a
+    type_keys(browser, "gj")
+    assert browser._current == aged / "alpha"
+    type_keys(browser, "gkgk")
+    assert browser._current == aged / "beta"
+
+
+def test_gj_is_a_visit_that_history_and_quotes_go_back_through(browser, tree):
+    browser.set_directory(tree / "alpha")
+    type_keys(browser, "gj")
+    back(browser)
+    assert browser._current == tree / "alpha"
+    forward(browser)
+    assert browser._current == tree / "beta"
+    type_keys(browser, "''")
+    assert browser._current == tree / "alpha"
+
+
+def test_gj_steps_in_pick_mode_too(browser, tree):
+    browser.set_mode("pick")
+    browser.set_directory(tree / "alpha")
+    type_keys(browser, "gj")
+    assert browser._current == tree / "beta" and browser._mode == "pick"
+
+
 def test_a_relist_drops_a_half_typed_sequence(browser, tree):
     send(browser, Qt.Key.Key_G, "g")
     browser.set_directory(tree / "gamma")

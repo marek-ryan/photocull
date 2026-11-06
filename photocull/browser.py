@@ -218,6 +218,16 @@ def _pixel_size(path: Path, mtime_ns: int) -> str:
         return ""
 
 
+def _beside(path: Path) -> list[Path]:
+    """The folders in path's parent, in the browser sort, as the overlay's left
+    pane lists them. Counts cost a scan each, so only a size sort reads them."""
+    try:
+        dirs = _subdirs(path.parent)
+    except OSError:
+        return []
+    return [e.path for e in _sort_entries(_counted(dirs, settings.browser_sort == "size"))]
+
+
 def sibling(path: Path, step: int, recursive: bool = False) -> Path | None:
     """The nearest folder with images beside path, by name: after it for
     step 1, before it for -1. With `recursive` the images may sit in any
@@ -794,6 +804,7 @@ class _BrowserBase(QWidget):
       h        go to parent directory
       l        enter directory, or open the hovered image
       H / L    back / forward through visited directories
+      gj / gk  next / previous folder beside this one, as ranger's ] and [
       o{c}     sort by n name, m mtime, s size, e extension (capital: reversed), r reverse
       Enter    open the dir, or the hovered image (open mode); pick it (pick mode)
       e        open the hovered dir or image, or drill into a dir with no images
@@ -829,7 +840,7 @@ class _BrowserBase(QWidget):
         "'": "JUMP TO MARK  —  press its key, ' = prev",
         'um': "DELETE MARK  —  press its key",
     }
-    _PROMPTS = {'g': "g →  h = home", 'u': "u →  m = delete a mark"}
+    _PROMPTS = {'g': "g →  h = home  j / k = sibling", 'u': "u →  m = delete a mark"}
     _SORT_HINT = "o →  n name  m modified  s size  e extension  r reverse    ⇧ the other way"
 
     def __init__(self, mode: str = "open", parent=None):
@@ -1441,6 +1452,15 @@ class _BrowserBase(QWidget):
         else:
             self.directory_selected.emit(entry.path)
 
+    def _step_sibling(self, step: int) -> None:
+        if self._current.parent == self._current:
+            return
+        dirs = _beside(self._current)
+        if self._current in dirs:   # a hidden one is not while hidden files are not shown
+            i = dirs.index(self._current) + step
+            if 0 <= i < len(dirs):
+                self._navigate(dirs[i])
+
     def _history_step(self, step: int) -> None:
         target = _HISTORY.step(self._current, step)
         if target:
@@ -1497,6 +1517,8 @@ class _BrowserBase(QWidget):
         if pk == 'g':
             if key == Qt.Key.Key_H:
                 self._navigate(Path.home())
+            elif key in (Qt.Key.Key_J, Qt.Key.Key_K):
+                self._step_sibling(1 if key == Qt.Key.Key_J else -1)
         elif pk == 'u':
             if key == Qt.Key.Key_M:
                 self._set_pending('um')
@@ -1621,7 +1643,7 @@ class FileBrowserWidget(_BrowserBase):
 
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  "
               "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
-              "'' prev  gh home  f filter  / find  zh hidden  Esc/q close")
+              "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
     _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
 
     def _build_body(self) -> QWidget:
@@ -1662,7 +1684,7 @@ class ThreePaneBrowser(_BrowserBase):
     _HDR_GAP = 10
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  "
               "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
-              "'' prev  gh home  f filter  / find  zh hidden  Esc/q close")
+              "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
@@ -1768,16 +1790,10 @@ class ThreePaneBrowser(_BrowserBase):
         return watched
 
     def _rebuild_left(self) -> None:
-        parent = self._current.parent
-        if parent == self._current:
+        if self._current.parent == self._current:
             self._left.set_rows([], note=self._ROOT)
             return
-        try:
-            dirs = _subdirs(parent)
-        except OSError:
-            dirs = []
-        # The parent listing skips image counts, so its rows stay dim; a size sort needs them
-        dirs = [e.path for e in _sort_entries(_counted(dirs, settings.browser_sort == "size"))]
+        dirs = _beside(self._current)   # no image counts, so its rows stay dim
         rows = [_Row(d.name + "/", kind="here" if d == self._current else "dir") for d in dirs]
         self._left.set_rows(rows)
         if self._current in dirs:
