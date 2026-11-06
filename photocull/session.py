@@ -1,5 +1,9 @@
 """Per-directory delete marks and selections, remembered across runs.
 
+A folder opened with its subfolders keeps a record of its own, keyed by each
+file's path below the root. A flat record's bare names are the same thing for
+top-level files.
+
 Entries are validated against mtime and size, so a file edited outside the app
 loses its mark rather than carrying a stale one. Records for files that were
 not listed this session are carried forward untouched — a slow mount or a
@@ -23,8 +27,8 @@ _FLAG = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
 _UNFLAG = {v: k for k, v in _FLAG.items()}
 
 
-def _key(directory: Path) -> str:
-    return os.path.realpath(directory)
+def _key(directory: Path, recursive: bool = False) -> str:
+    return ("r:" if recursive else "") + os.path.realpath(directory)
 
 
 def _load() -> dict:
@@ -80,16 +84,16 @@ def record_for(path: Path, mark, selection) -> list | None:
 def restore(state) -> tuple[int, int, dict]:
     """Apply saved marks to `state`. Returns (n_marks, n_selections, carried),
     where carried holds records that did not match anything listed now."""
-    files = _load().get(_key(state.directory), {}).get("files", {})
+    files = _load().get(_key(state.directory, state.recursive), {}).get("files", {})
     if not files:
         return 0, 0, {}
 
     # full_images while focused — otherwise every unfocused file looks missing
-    by_name = {p.name: p for p in (state.full_images or state.images)}
+    by_rel = {state.rel(p): p for p in (state.full_images or state.images)}
     n_marks = n_sels = 0
     carried = {}
     for name, rec in files.items():
-        path = by_name.get(name)
+        path = by_rel.get(name)
         stat = _stat(path) if path else None
         if not path or not stat or len(rec) != 3 or [stat[0], stat[1]] != rec[1:]:
             carried[name] = rec
@@ -116,8 +120,9 @@ def _fingerprint() -> tuple:
 
 def save(state, carried: dict | None = None, dropped: set | None = None,
          seen: tuple | None = None) -> bool:
-    """`dropped` names files that genuinely left (trashed, moved) — they are
-    removed from the record even when the directory is now empty."""
+    """`dropped` names files that genuinely left (trashed, moved), by their
+    path below the root — they are removed from the record even when the
+    directory is now empty."""
     if not state.images and not dropped:
         return False   # an empty listing is never evidence that marks were removed
     files = dict(carried or {})
@@ -134,10 +139,10 @@ def save(state, carried: dict | None = None, dropped: set | None = None,
         if sel in _FLAG:
             flags += _FLAG[sel]
         if flags:
-            files[path.name] = [flags, stat[0], stat[1]]
+            files[state.rel(path)] = [flags, stat[0], stat[1]]
 
     dirs = _load()
-    key = _key(state.directory)
+    key = _key(state.directory, state.recursive)
     conflict = seen is not None and seen != _fingerprint()
     if conflict:
         # Another window wrote since we last read. Keep every record it made
@@ -154,7 +159,7 @@ def save(state, carried: dict | None = None, dropped: set | None = None,
     return conflict
 
 
-def forget(directory: Path) -> None:
+def forget(directory: Path, recursive: bool = False) -> None:
     dirs = _load()
-    if dirs.pop(_key(directory), None) is not None:
+    if dirs.pop(_key(directory, recursive), None) is not None:
         _save(dirs)

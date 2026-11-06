@@ -147,7 +147,7 @@ def test_nothing_refreshes_until_the_drag_ends(win, tmp_path):
 
     FakeDrag.during = drop
     win._drag_out(win.thumb_bar, b, Qt.KeyboardModifier.NoModifier)
-    assert during == {"images": 4, "queued": tmp_path}
+    assert during == {"images": 4, "queued": (tmp_path, False)}
     assert wait_for(lambda: a not in st.images)
     assert win._history.peek_undo() is None
 

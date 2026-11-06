@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -81,3 +82,73 @@ def test_two_windows_on_one_folder_merge(folder, listed):
 
     again = fresh(folder)
     assert session.restore(again)[:2] == (1, 1)
+
+
+@pytest.fixture
+def rounds(folder: Path) -> Path:
+    """The same two names in two rounds, plus one loose photo at the top."""
+    for i, rnd in enumerate(("round-1", "round-2")):
+        (folder / rnd).mkdir()
+        for name in ("A.jpg", "B.jpg"):
+            save_photo(scene(i * 10 + len(name)), folder / rnd / name)
+    save_photo(scene(5), folder / "A.jpg")
+    session.forget(folder)
+    session.forget(folder, recursive=True)
+    return folder
+
+
+def test_a_tree_keeps_same_named_files_apart(rounds):
+    st = AppState.from_directory(rounds, recursive=True)
+    st.toggle_delete(rounds / "round-1" / "A.jpg")
+    st.toggle_select(rounds / "round-2" / "A.jpg", Mark.SELECT_C)
+    st.toggle_select(rounds / "A.jpg", Mark.SELECT_A)
+    session.save(st)
+
+    again = AppState.from_directory(rounds, recursive=True)
+    assert session.restore(again)[:2] == (1, 2)
+    assert again.marks == {rounds / "round-1" / "A.jpg": Mark.DELETE}
+    assert again.selections == {rounds / "round-2" / "A.jpg": Mark.SELECT_C,
+                                rounds / "A.jpg": Mark.SELECT_A}
+
+
+def test_an_old_flat_record_still_loads(rounds):
+    photo = rounds / "A.jpg"
+    st = photo.stat()
+    session._FILE.parent.mkdir(parents=True, exist_ok=True)
+    session._FILE.write_text(json.dumps({"version": 1, "dirs": {
+        os.path.realpath(rounds): {"saved": 1, "files": {
+            "A.jpg": ["xB", int(st.st_mtime * 1000), st.st_size]}}}}))
+    flat = AppState.from_directory(rounds)
+    assert session.restore(flat)[:2] == (1, 1)
+    assert flat.marks == {photo: Mark.DELETE} and flat.selections == {photo: Mark.SELECT_B}
+
+
+def test_a_flat_and_a_tree_open_of_one_folder_keep_their_own_marks(rounds):
+    flat = AppState.from_directory(rounds)
+    flat.toggle_delete(rounds / "A.jpg")
+    session.save(flat)
+    assert session.restore(AppState.from_directory(rounds, recursive=True))[:2] == (0, 0)
+
+    tree = AppState.from_directory(rounds, recursive=True)
+    tree.toggle_select(rounds / "A.jpg", Mark.SELECT_B)
+    session.save(tree)
+    again = AppState.from_directory(rounds)
+    session.restore(again)
+    assert again.marks == {rounds / "A.jpg": Mark.DELETE} and not again.selections
+
+    session.forget(rounds, recursive=True)
+    assert session.restore(AppState.from_directory(rounds, recursive=True))[:2] == (0, 0)
+    assert session.restore(AppState.from_directory(rounds))[0] == 1
+
+
+def test_a_dropped_file_below_the_root_leaves_the_tree_record(rounds):
+    st = AppState.from_directory(rounds, recursive=True)
+    gone = rounds / "round-2" / "B.jpg"
+    st.toggle_delete(gone)
+    st.toggle_delete(rounds / "round-1" / "B.jpg")
+    session.save(st)
+    gone.unlink()
+    st.remove_images({gone})
+    session.save(st, dropped={"round-2/B.jpg"})
+    again = AppState.from_directory(rounds, recursive=True)
+    assert session.restore(again) == (1, 0, {})

@@ -102,8 +102,8 @@ def open_window(qapp):
     from photocull.window import MainWindow
     made = []
 
-    def open_(folder: Path):
-        win = MainWindow(AppState.from_directory(folder), ImageLoader())
+    def open_(folder: Path, recursive: bool = False):
+        win = MainWindow(AppState.from_directory(folder, recursive), ImageLoader())
         made.append(win)
         return win
 

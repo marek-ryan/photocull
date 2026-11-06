@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -74,26 +75,80 @@ def _size(path: Path) -> int:
         return 0
 
 
-def _key_fn(key: SortKey):
+def _rel_parts(path: Path, root: Path) -> tuple[tuple[str, ...], str]:
+    """(folder below root, name). A folder's own photos sort before its
+    subfolders', so none of them splits around a subfolder's name."""
+    try:
+        folder = path.parent.relative_to(root).parts
+    except ValueError:
+        folder = ()
+    return tuple(part.lower() for part in folder), path.name.lower()
+
+
+def _key_fn(key: SortKey, root: Path):
     """Sort keys carry their own direction — no reverse= anywhere, so the
-    status label and the actual order cannot drift apart."""
+    status label and the actual order cannot drift apart. Names compare by
+    the path below the root, so each folder of a tree stays together."""
     if key is SortKey.NAME:
-        return lambda p: p.name.lower()
+        return lambda p: _rel_parts(p, root)
     if key is SortKey.SIZE:
-        return lambda p: (-_size(p), p.name.lower())
+        return lambda p: (-_size(p), _rel_parts(p, root))
     sign = 1 if key is SortKey.DATE_OLDEST else -1
     if settings.date_source != "capture":
-        return lambda p: (0, sign * _mtime(p), p.name.lower())
+        return lambda p: (0, sign * _mtime(p), _rel_parts(p, root))
 
     # Files with a capture time always precede files without, either direction —
     # after a card copy every mtime is the copy time, so interleaving is noise.
     def key_fn(p: Path):
         s = exif.stamp(p)
         if s is None:
-            return (1, sign * _mtime(p), p.name.lower())
-        return (0, sign * s, p.name.lower())
+            return (1, sign * _mtime(p), _rel_parts(p, root))
+        return (0, sign * s, _rel_parts(p, root))
 
     return key_fn
+
+
+def _by_folder(key_fn, paths: list[Path]):
+    """`key_fn` with each folder's photos kept together, the folders in the
+    order their first photo would come."""
+    keys = {p: key_fn(p) for p in paths}
+    first = {}
+    for path, k in keys.items():
+        if path.parent not in first or k < first[path.parent]:
+            first[path.parent] = k
+    return lambda p: (first[p.parent], keys[p])
+
+
+def list_images(directory: Path, recursive: bool = False) -> list[Path]:
+    """Photos in `directory`, and with `recursive` in every folder below it.
+    Symlinked folders are not followed, so a link back up the tree can't loop.
+    An unreadable folder lists nothing rather than failing the walk."""
+    found = []
+    for root, dirs, files in os.walk(directory):
+        if not settings.show_hidden:
+            dirs[:] = [d for d in dirs if not settings.is_hidden(Path(d))]
+        for name in files:
+            path = Path(root, name)
+            if (path.suffix.lower() in SUPPORTED_EXTS
+                    and (settings.show_hidden or not settings.is_hidden(path))
+                    and path.is_file()):
+                found.append(path)
+        if not recursive:
+            break
+    return found
+
+
+def in_tree(path: Path, root: Path) -> bool:
+    """Whether a recursive walk of `root` looks in the folder `path` sits in:
+    one below it through no hidden or symlinked folder."""
+    folder = path.parent
+    if not folder.is_relative_to(root):
+        return False
+    while folder != root:
+        if folder.is_symlink() or (not settings.show_hidden and settings.is_hidden(folder)):
+            return False
+        folder = folder.parent
+    return True
 
 
 @dataclass
@@ -103,23 +158,14 @@ class AppState:
     marks: dict[Path, Mark] = field(default_factory=dict)       # DELETE only
     selections: dict[Path, Mark] = field(default_factory=dict)  # SELECT_A/B/C only
     sort_key: SortKey = DEFAULT_SORT
+    recursive: bool = False                       # subfolders listed too
     focus_mark: Mark | None = None                # selection currently isolated
     focus_run: bool = False                       # or a run of lookalikes
     full_images: list[Path] | None = None         # whole list, stashed while focused
 
     @classmethod
-    def from_directory(cls, path: Path) -> "AppState":
-        try:
-            entries = list(path.iterdir())
-        except OSError:
-            entries = []   # unreadable or vanished — an empty list, never a crash
-        images = [
-            p for p in entries
-            if p.is_file()
-            and p.suffix.lower() in SUPPORTED_EXTS
-            and (settings.show_hidden or not settings.is_hidden(p))
-        ]
-        state = cls(directory=path, images=images)
+    def from_directory(cls, path: Path, recursive: bool = False) -> "AppState":
+        state = cls(directory=path, images=list_images(path, recursive), recursive=recursive)
         state.sort(DEFAULT_SORT)
         return state
 
@@ -139,10 +185,20 @@ class AppState:
         self.sort_key = key
         if key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST) and settings.date_source == "capture":
             exif.load_dir(self.directory, self.full_images or self.images)
-        key_fn = _key_fn(key)
+        key_fn = _key_fn(key, self.directory)
+        if self.recursive and settings.grouping(True) == "folder":
+            key_fn = _by_folder(key_fn, self.full_images or self.images)
         self.images.sort(key=key_fn)
         if self.full_images is not None:
             self.full_images.sort(key=key_fn)
+
+    def rel(self, path: Path) -> str:
+        """`path` below the open folder, posix style. A top-level photo is its
+        bare name, so flat and tree records of one file line up."""
+        try:
+            return path.relative_to(self.directory).as_posix()
+        except ValueError:
+            return path.name
 
     def remove_images(self, paths) -> None:
         """Drop paths from the visible list and the stashed full list."""

@@ -81,3 +81,16 @@ def test_runs_are_consecutive_lookalikes_of_two_or_more(folder):
 def test_a_run_stops_at_the_end_of_a_day(folder):
     paths = fingerprinted(folder, {f"{i}.jpg": img for i, img in enumerate(burst(7, 4))})
     assert similar.runs(paths, days=["sat", "sat", "sun", "sun"]) == [(0, 1), (2, 3)]
+
+
+def test_a_run_never_crosses_into_another_folder(folder):
+    frames = burst(7, 4)
+    for sub in ("round-1", "round-2"):
+        (folder / sub).mkdir()
+    paths = [save_photo(img, folder / ("round-1" if i < 2 else "round-2") / f"{i}.jpg")
+             for i, img in enumerate(frames)]
+    for path in paths:
+        cache_thumb(path)
+    similar.load_dir(folder, paths)
+    assert all(similar.hash_of(p) is not None for p in paths)
+    assert similar.runs(paths) == [(0, 1), (2, 3)]

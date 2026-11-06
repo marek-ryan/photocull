@@ -106,18 +106,26 @@ class _FileOpSignals(QObject):
 
 
 class FileOpWorker(QRunnable):
-    """Executes a move or copy operation in a thread pool."""
+    """Executes a move or copy operation in a thread pool. Every file lands
+    straight in dest, so of two with one name (rounds of a subfolder open)
+    only the first goes and the second is refused. `taken` holds the names
+    of batch files already in dest, so their namesakes are refused too."""
 
-    def __init__(self, paths: list[Path], dest: Path, op: str):
+    def __init__(self, paths: list[Path], dest: Path, op: str, taken=()):
         super().__init__()
         self.signals = _FileOpSignals()
         self._paths = paths
         self._dest = dest
         self._op = op  # "move" | "copy"
+        self._taken = set(taken)
 
     def run(self) -> None:
-        done, failed = 0, []
+        done, failed, taken = 0, [], set(self._taken)
         for src in self._paths:
+            if src.name in taken:
+                failed.append(src)
+                continue
+            taken.add(src.name)
             try:
                 target = self._dest / src.name
                 if self._op == "move":
@@ -730,6 +738,7 @@ class _BrowserBase(QWidget):
       o{c}     sort by n name, m mtime, s size, e extension (capital: reversed), r reverse
       Enter    open the dir, or the hovered image (open mode); pick it (pick mode)
       e        open the hovered dir or image, or drill into a dir with no images
+      ⇧Enter/E the same, opened with every folder below it
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       um{c}    delete mark
       n        new directory
@@ -739,6 +748,7 @@ class _BrowserBase(QWidget):
     """
 
     directory_selected = pyqtSignal(Path)
+    tree_selected = pyqtSignal(Path)        # open with every folder below it
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
     sort_changed = pyqtSignal()
@@ -811,6 +821,9 @@ class _BrowserBase(QWidget):
         self._shift_keys = {
             Qt.Key.Key_H: lambda: self._history_step(-1),
             Qt.Key.Key_L: lambda: self._history_step(1),
+            Qt.Key.Key_Return: self._select_current_tree,
+            Qt.Key.Key_Enter: self._select_current_tree,
+            Qt.Key.Key_E: self._select_tree,
         }
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
@@ -1439,6 +1452,22 @@ class _BrowserBase(QWidget):
         else:
             self.directory_selected.emit(self._current)
 
+    def _select_tree(self) -> None:
+        entry = self._hovered()
+        if entry is None:
+            self._select_current_tree()
+        elif not entry.is_dir or entry.count == -1 or self._mode != "open":
+            self._select()
+        else:
+            # Opened even with no images of its own: its subfolders may have them.
+            self.tree_selected.emit(entry.path)
+
+    def _select_current_tree(self) -> None:
+        if self._mode == "open":
+            self.tree_selected.emit(self._current)
+        else:
+            self.destination_picked.emit(self._current)
+
 
 # ── Single-pane file browser (sidebar) ───────────────────────────────────────
 
@@ -1447,9 +1476,9 @@ class FileBrowserWidget(_BrowserBase):
 
     _MARKS_SPAN = True
 
-    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  ↵/l/e image  "
-              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  f filter  "
-              "/ find  zh hidden  Esc/q close")
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  "
+              "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
+              "'' prev  gh home  f filter  / find  zh hidden  Esc/q close")
     _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
 
     def _build_body(self) -> QWidget:
@@ -1488,9 +1517,9 @@ class ThreePaneBrowser(_BrowserBase):
     _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
-    _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  ↵/l/e image  "
-              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  f filter  "
-              "/ find  zh hidden  Esc/q close")
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  "
+              "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
+              "'' prev  gh home  f filter  / find  zh hidden  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)

@@ -46,6 +46,7 @@ class _ThumbCell(QWidget):
         self.setFixedSize(CELL_W, CELL_H)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(state.rel(path))
 
     def set_pixmap(self, pixmap: QPixmap) -> None:
         self._pixmap = pixmap
@@ -106,12 +107,15 @@ class _ThumbCell(QWidget):
             p.setPen(pen)
             p.drawRect(img_x, img_y, THUMB_W, THUMB_H)
 
-        name = self.path.name
-        if len(name) > 18:
-            name = name[:15] + "…"
         font = QFont()
         font.setPointSize(7)
         p.setFont(font)
+        name = self.state.rel(self.path)
+        if "/" in name:
+            # Rounds share file names, so the folder's tail is what tells them apart.
+            name = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideLeft, THUMB_W)
+        elif len(name) > 18:
+            name = name[:15] + "…"
         p.setPen(_NAME_FG)
         # text sits below the image, within the remaining cell height
         p.drawText(img_x, img_y + THUMB_H + 13, name)
