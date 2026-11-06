@@ -951,10 +951,11 @@ def test_overlay_preview_shows_the_hovered_image_name_and_sizes(browser, photos)
 
 
 @overlay_only
+@pytest.mark.parametrize("ext", [".jpg", ".tif"])
 @pytest.mark.parametrize("orientation, size", [
     (3, "640 × 480"), (6, "480 × 640"), (8, "480 × 640")])
-def test_overlay_preview_sizes_a_turned_shot_the_way_it_shows(browser, tree, orientation, size):
-    shot = save_photo(scene(0), tree / "gamma" / "IMG_0.jpg", orientation=orientation)
+def test_overlay_preview_sizes_a_turned_shot_the_way_it_shows(browser, tree, ext, orientation, size):
+    shot = save_photo(scene(0), tree / "gamma" / f"IMG_0{ext}", orientation=orientation)
     browser.set_directory(tree / "gamma")
     hover(browser, shot)
     assert browser._preview._info.endswith(f"  ·  {size}")

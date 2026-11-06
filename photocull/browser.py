@@ -173,8 +173,10 @@ def _pixel_size(path: Path, mtime_ns: int) -> str:
     try:
         with Image.open(path) as img:
             w, h = img.size
-            # Orientations 5-8 turn the shot a quarter; PNG/BMP have none to read
-            if path.suffix.lower() in _EXIF_EXTS and img.getexif().get(0x0112) in (5, 6, 7, 8):
+            # Orientations 5-8 turn the shot a quarter; PNG/BMP have none to read,
+            # and Pillow's TIFF reader already reports the turned size
+            if (path.suffix.lower() in _EXIF_EXTS and img.format != "TIFF"
+                    and img.getexif().get(0x0112) in (5, 6, 7, 8)):
                 w, h = h, w
             return f"{w} × {h}"
     except Exception:
