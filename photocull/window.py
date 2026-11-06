@@ -2641,6 +2641,8 @@ class MainWindow(QMainWindow):
     # ── mode switching ────────────────────────────────────────────────────────
 
     def _set_mode(self, mode: int) -> None:
+        if self._preview_mode:
+            self._exit_preview_mode()
         if mode == self.mode:
             return
         base = self.panel_imgs[self.active_panel] or 0
@@ -3098,20 +3100,12 @@ class MainWindow(QMainWindow):
             self._update_highlights()
             self._update_status()
         elif key == Qt.Key.Key_1:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(1)
         elif key == Qt.Key.Key_2:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(2)
         elif key == Qt.Key.Key_3:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(3)
         elif key == Qt.Key.Key_4:
-            if self._preview_mode:
-                self._exit_preview_mode()
             self._set_mode(4)
         elif key == Qt.Key.Key_P:
             if self._preview_mode:

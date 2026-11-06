@@ -86,7 +86,19 @@ def test_3_in_preview_leaves_it_for_3_up(win):
     assert win.panel_imgs[:3] == [5, 5, 5] and win._slot_mode[:3] == ["image"] * 3
 
 
-@pytest.mark.parametrize("start, end", [(2, 4), (4, 2), (1, 4), (4, 1)])
+@pytest.mark.parametrize("n", [1, 2, 3, 4])
+def test_layout_keys_on_the_preview_photo_leave_preview(win, n):
+    win._enter_preview_mode()
+    win._grid_panels[0].set_selection(5)
+    press(win, Qt.Key.Key_Tab)
+    assert win.active_panel == 1 and win._slot_mode[1] == "image"
+    press(win, getattr(Qt.Key, f"Key_{n}"))
+    assert win.mode == n and not win._preview_mode
+    assert win.panel_imgs == [5 if s < n else None for s in range(4)]
+    assert win._slot_mode[:n] == ["image"] * n
+
+
+@pytest.mark.parametrize("start, end",[(2, 4), (4, 2), (1, 4), (4, 1)])
 def test_switching_between_layouts(win, start, end):
     press(win, getattr(Qt.Key, f"Key_{start}"))
     win._move_panel(win.active_panel, 3)
