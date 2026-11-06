@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -35,8 +36,11 @@ def send(widget, key, text="", mods=NONE):
 
 
 def type_keys(widget, keys: str):
+    """Types like a keyboard: Shift goes down on its own before a capital."""
     for ch in keys:
-        send(widget, Qt.Key(ord(ch.upper())), ch)
+        if ch.isupper():
+            send(widget, Qt.Key.Key_Shift, mods=SHIFT)
+        send(widget, Qt.Key(ord(ch.upper())), ch, SHIFT if ch.isupper() else NONE)
 
 
 def wheel(folders, notches):
@@ -182,6 +186,123 @@ def test_folders_sort_by_name_with_their_image_counts(browser, tree):
     assert listed(browser) == ["alpha", "beta", "gamma"]
     assert [count(browser, tree / n) for n in listed(browser)] == [2, 0, 1]
     assert browser._path_lbl.text() == str(tree)
+
+
+@pytest.fixture
+def aged(tree):
+    """tree plus two empty folders with extensions, each given its own mtime."""
+    for name in ("x.b", "y.a"):
+        (tree / name).mkdir()
+    for name, stamp in (("alpha", 1000), ("gamma", 2000), ("beta", 3000), ("x.b", 500), ("y.a", 400)):
+        os.utime(tree / name, (stamp, stamp))
+    return tree
+
+
+@pytest.mark.parametrize("chord, order", [
+    ("on", "alpha beta gamma x.b y.a"),
+    ("oN", "y.a x.b gamma beta alpha"),
+    ("om", "beta gamma alpha x.b y.a"),
+    ("oM", "y.a x.b alpha gamma beta"),
+    ("os", "alpha gamma beta x.b y.a"),     # folders by image count
+    ("oS", "beta x.b y.a gamma alpha"),     # ties stay A-Z either way
+    ("oe", "alpha beta gamma y.a x.b"),
+    ("oE", "x.b y.a alpha beta gamma"),
+])
+def test_o_chords_sort_the_folders(browser, aged, chord, order):
+    browser.set_directory(aged)
+    type_keys(browser, chord)
+    assert listed(browser) == order.split()
+    assert browser._pending_key is None and not browser._pbar.isVisible()
+    if isinstance(browser, FileBrowserWidget):
+        assert pane(browser)._rows[0].kind == "up"
+    browser.set_directory(aged / "alpha")
+    send(browser, Qt.Key.Key_H, "h")
+    assert listed(browser) == order.split() and hovered(browser) == aged / "alpha"
+
+
+def test_or_reverses_whatever_sort_is_on(browser, aged):
+    browser.set_directory(aged)
+    type_keys(browser, "or")
+    assert listed(browser) == "y.a x.b gamma beta alpha".split()
+    type_keys(browser, "omor")
+    assert listed(browser) == "y.a x.b alpha gamma beta".split()
+    type_keys(browser, "or")
+    assert listed(browser) == "beta gamma alpha x.b y.a".split()
+
+
+def test_o_waits_for_a_sort_key_and_escape_or_a_stray_key_drops_it(browser, tree):
+    send(browser, Qt.Key.Key_O, "o")
+    assert browser._pending_key == "o" and browser._pbar.isVisible()
+    assert browser._plbl.text().startswith("o →")
+    send(browser, Qt.Key.Key_Escape)
+    type_keys(browser, "ox")
+    assert browser._pending_key is None and not browser._pbar.isVisible()
+    assert settings.browser_sort == "name" and listed(browser) == ["alpha", "beta", "gamma"]
+    assert browser.parent().keys == []
+
+
+@pytest.mark.parametrize("prefix", ["o", "m", "'"])
+def test_a_modifier_pressed_on_its_own_keeps_the_chord_waiting(browser, tree, prefix):
+    type_keys(browser, prefix)
+    for key, mods in ((Qt.Key.Key_Shift, SHIFT), (Qt.Key.Key_Control, CTRL),
+                      (Qt.Key.Key_Alt, Qt.KeyboardModifier.AltModifier),
+                      (Qt.Key.Key_Meta, Qt.KeyboardModifier.MetaModifier)):
+        send(browser, key, mods=mods)
+    assert browser._pending_key == prefix and not browser._naming
+    assert browser.parent().keys == []
+
+
+def test_the_header_names_the_sort_unless_it_is_by_name(browser, tree):
+    assert not browser._sort_lbl.isVisible()
+    type_keys(browser, "om")
+    assert browser._sort_lbl.isVisible() and browser._sort_lbl.text() == "newest first"
+    type_keys(browser, "oS")
+    assert browser._sort_lbl.text() == "smallest first"
+    type_keys(browser, "oN")
+    assert browser._sort_lbl.text() == "name Z-A"
+    type_keys(browser, "on")
+    assert not browser._sort_lbl.isVisible()
+
+
+def test_the_cursor_stays_on_its_folder_through_a_sort(browser, tree):
+    hover(browser, tree / "alpha")
+    type_keys(browser, "oN")
+    assert listed(browser) == ["gamma", "beta", "alpha"]
+    assert hovered(browser) == tree / "alpha" and cursor_on_screen(browser)
+
+
+def test_the_sort_is_saved_and_new_browsers_use_it(browser, tree, monkeypatch):
+    for name in ("show_hidden", "dynamic_select", "date_source", "persist_marks",
+                 "group_by_date", "group_similar", "last_dir"):
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    type_keys(browser, "oS")
+    settings.browser_sort, settings.browser_sort_reverse = "name", False
+    settings.load_persisted()
+    assert (settings.browser_sort, settings.browser_sort_reverse) == ("size", True)
+    other = (ThreePaneBrowser if isinstance(browser, FileBrowserWidget) else FileBrowserWidget)()
+    other.set_directory(tree)
+    assert listed(other) == ["beta", "gamma", "alpha"]
+    other.deleteLater()
+
+
+def test_sorts_keep_folders_above_files_and_the_parent_row_on_top(tree, monkeypatch):
+    small, big = tree / "small.jpg", tree / "big.jpg"
+    small.write_bytes(b"x" * 10)
+    big.write_bytes(b"x" * 300)
+    up = browser_module.Entry(tree.parent, -1)
+    dirs = [browser_module.Entry(tree / "alpha", 2), browser_module.Entry(tree / "beta", 0)]
+    files = [browser_module.Entry(small, 0, False), browser_module.Entry(big, 0, False)]
+    for key in ("name", "mtime", "size", "ext"):
+        for reverse in (False, True):
+            monkeypatch.setattr(settings, "browser_sort", key)
+            monkeypatch.setattr(settings, "browser_sort_reverse", reverse)
+            out = browser_module._sort_entries(files + dirs + [up])
+            assert out[0] == up and sorted(out[1:3]) == sorted(dirs)
+            assert sorted(out[3:]) == sorted(files)
+    monkeypatch.setattr(settings, "browser_sort", "size")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
+    assert [e.path.name for e in browser_module._sort_entries(files + dirs)] == [
+        "alpha", "beta", "big.jpg", "small.jpg"]
 
 
 def test_h_lands_on_the_folder_it_came_from_and_l_goes_back_in(browser, tree):
@@ -344,6 +465,134 @@ def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
     assert browser._current == tree / "alpha"
 
 
+@pytest.fixture(autouse=True)
+def fresh_nav(monkeypatch):
+    """Empty folder history and the default sort, also in the saved settings."""
+    monkeypatch.setattr(browser_module, "_HISTORY", browser_module._History())
+    monkeypatch.setattr(settings, "browser_sort", "name")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
+    yield
+    settings.set_browser_sort("name", False)
+
+
+def back(browser):
+    send(browser, Qt.Key.Key_H, "H", SHIFT)
+
+
+def forward(browser):
+    send(browser, Qt.Key.Key_L, "L", SHIFT)
+
+
+def test_shift_h_and_l_step_back_and_forward_through_visited_folders(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    browser.set_directory(tree / "gamma" / "inner")
+    back(browser)
+    assert browser._current == tree / "gamma"
+    back(browser)
+    assert browser._current == tree / "alpha"
+    forward(browser)
+    assert browser._current == tree / "gamma"
+    forward(browser)
+    forward(browser)
+    assert browser._current == tree / "gamma" / "inner"
+
+
+def test_two_quotes_after_going_back_return_to_the_folder_left(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    back(browser)
+    type_keys(browser, "''")
+    assert browser._current == tree / "gamma"
+
+
+def test_history_runs_back_to_the_first_folder_and_stops(browser, tree, tmp_path):
+    browser.set_directory(tree / "alpha")
+    back(browser)
+    assert browser._current == tree
+    for _ in range(3):
+        back(browser)
+    assert browser._current == tmp_path / "home"
+    forward(browser)
+    assert browser._current == tree
+
+
+def test_h_and_l_follow_keyed_moves_and_land_on_the_folder_they_left(browser, tree):
+    hover(browser, tree / "gamma")
+    send(browser, Qt.Key.Key_L, "l")
+    hover(browser, tree / "gamma" / "inner")
+    send(browser, Qt.Key.Key_L, "l")
+    assert browser._current == tree / "gamma" / "inner"
+    send(browser, Qt.Key.Key_H, "h")
+    send(browser, Qt.Key.Key_H, "h")
+    back(browser)
+    assert browser._current == tree / "gamma"
+    back(browser)
+    assert browser._current == tree / "gamma" / "inner"
+    back(browser)
+    back(browser)
+    assert browser._current == tree and hovered(browser) == tree / "gamma"
+
+
+def test_a_new_folder_after_going_back_drops_the_way_forward(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    back(browser)
+    browser.set_directory(tree / "beta")
+    forward(browser)
+    assert browser._current == tree / "beta"
+    back(browser)
+    assert browser._current == tree / "alpha"
+    back(browser)
+    assert browser._current == tree
+
+
+def test_history_skips_folders_that_are_gone(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "beta")
+    browser.set_directory(tree / "gamma")
+    (tree / "beta").rmdir()
+    back(browser)
+    assert browser._current == tree / "alpha"
+
+
+def test_history_keeps_the_last_hundred_folders(browser, tree):
+    many = [tree / "many" / f"d{i:03d}" for i in range(150)]
+    for path in many:
+        path.mkdir(parents=True)
+        browser.set_directory(path)
+    for _ in range(160):
+        back(browser)
+    assert browser._current == many[50]
+
+
+def test_other_shifted_letters_act_as_their_plain_key(browser, tree):
+    hover(browser, tree / "alpha")
+    send(browser, Qt.Key.Key_J, "J", SHIFT)
+    assert hovered(browser) == tree / "beta"
+    send(browser, Qt.Key.Key_K, "K", SHIFT)
+    assert hovered(browser) == tree / "alpha" and browser._current == tree
+
+
+def test_both_browsers_share_one_history(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma")
+    host = Host()
+    lay = QVBoxLayout(host)
+    other = (ThreePaneBrowser if isinstance(browser, FileBrowserWidget) else FileBrowserWidget)()
+    lay.addWidget(other)
+    other.set_directory(tree / "beta")   # as the window does, before showing it
+    host.show()
+    back(other)
+    assert other._current == tree / "gamma"
+    back(other)
+    assert other._current == tree / "alpha"
+    forward(browser)
+    assert browser._current == tree / "beta"
+    host.close()
+    host.deleteLater()
+
+
 def test_gh_goes_home(browser, tree, tmp_path):
     send(browser, Qt.Key.Key_G, "g")
     send(browser, Qt.Key.Key_J, "j")
@@ -457,21 +706,30 @@ def test_set_directory_ignores_files(browser, tree):
     assert browser._current == tree
 
 
-def test_escape_and_o_dismiss(browser):
+def test_escape_dismisses_and_o_does_not(browser):
     dismissed = []
     browser.dismissed.connect(lambda: dismissed.append(True))
-    send(browser, Qt.Key.Key_Escape)
     send(browser, Qt.Key.Key_O, "o")
-    assert len(dismissed) == 2
+    assert not dismissed
+    send(browser, Qt.Key.Key_Escape)
+    assert not dismissed and browser._pending_key is None
+    send(browser, Qt.Key.Key_Escape)
+    assert dismissed == [True]
+
+
+def test_q_dismisses_and_stays_in_the_browser(browser):
+    dismissed = []
+    browser.dismissed.connect(lambda: dismissed.append(True))
+    send(browser, Qt.Key.Key_Q, "q")
+    assert dismissed == [True] and browser.parent().keys == []
 
 
 def test_keys_it_does_not_use_reach_the_window(browser, tree):
-    for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s"), (Qt.Key.Key_Q, "q")):
+    for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s")):
         send(browser, key, ch)
     send(browser, Qt.Key.Key_H, mods=CTRL)
     assert browser.parent().keys == [
-        (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_Q, NONE),
-        (Qt.Key.Key_H, CTRL)]
+        (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_H, CTRL)]
     assert browser._current == tree
 
 
@@ -716,6 +974,31 @@ def test_a_z_chord_takes_the_next_key_from_the_sidebar(win, monkeypatch):
     send(win._sidebar, Qt.Key.Key_M, "m")
     assert not settings.persist_marks and win._chord_prefix is None
     assert win._sidebar._pending_key is None and not browser_module._MARKS
+
+
+def test_q_closes_a_browser_and_never_asks_to_quit(win, monkeypatch):
+    asked = []
+    monkeypatch.setattr(win, "_ask", lambda *args: asked.append(args))
+    win._open_sidebar()
+    send(win._sidebar, Qt.Key.Key_Q, "q")
+    assert not win._sidebar.isVisible()
+    win._open_overlay("open")
+    send(win._embedded_browser, Qt.Key.Key_Q, "q")
+    assert not win._browser_active and not win._embedded_browser.isVisible()
+    assert not asked and win.isVisible()
+
+
+def test_a_sort_in_one_browser_resorts_the_other(win, folder):
+    for name in ("a", "b"):
+        (folder / name).mkdir()
+    win._open_sidebar()
+    win._open_overlay("open")
+    type_keys(win._embedded_browser, "oN")
+    assert win._browser_active and listed(win._embedded_browser) == ["b", "a"]
+    assert listed(win._sidebar) == ["b", "a"]
+    assert win._sidebar._sort_lbl.text() == "name Z-A"
+    type_keys(win._sidebar, "on")
+    assert listed(win._embedded_browser) == ["a", "b"]
 
 
 def test_the_overlay_takes_keys_the_window_forwards(win, folder):

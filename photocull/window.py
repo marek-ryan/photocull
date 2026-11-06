@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker
+from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker, sibling
 from . import settings, theme
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
@@ -285,6 +285,7 @@ class HelpOverlay(_BaseOverlay):
             ("j · h",        "prev image"),
             ("k · l",        "next image"),
             ("gg",           "first image"),
+            ("gj / gk",      "next / prev folder"),
             ("n / N",        "next / prev day"),
             ("w / W",        "next / prev lookalike run"),
             ("G",            "last image"),
@@ -317,11 +318,11 @@ class HelpOverlay(_BaseOverlay):
             ("y",            "menu of the y options"),
             ("yy",           "copy image to clipboard"),
             ("yn / yp",      "copy file name / full path"),
-            ("Ctrl+Space / e (grid)", "whole row into A / B"),
+            ("Ctrl+Space / e (grid)", "row into A / B"),
             ("e",            "toggle selection B"),
             ("r",            "toggle selection C"),
             ("v",            "focus selection (2-up)"),
-            ("⇧ v",          "focus lookalike run (side by side)"),
+            ("⇧ v",          "focus lookalike run"),
             ("m",            "move selection"),
             ("c",            "copy selection"),
             ("d",            "trash selection"),
@@ -346,9 +347,10 @@ class HelpOverlay(_BaseOverlay):
             ("↑ ↓ ← →",     "pan when zoomed"),
         ]),
         ("BROWSE", [
-            ("o",            "toggle overlay browser"),
+            ("o",            "overlay browser"),
             ("b",            "show / focus / close sidebar"),
             ("h / l",        "parent / enter dir"),
+            ("H / L (in browser)", "back / forward in history"),
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (drills in if empty)"),
@@ -357,7 +359,11 @@ class HelpOverlay(_BaseOverlay):
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
             ("/",            "filter entries"),
+            ("on om os oe",  "sort: name, modified, size, ext"),
+            ("oN oM oS oE",  "same sort the other way round"),
+            ("or",           "reverse the sort"),
             ("Ctrl+H",       "toggle hidden files"),
+            ("Esc / q (in browser)", "close browser"),
         ]),
         ("GLOBAL", [
             ("i",            "image info (per panel)"),
@@ -1153,6 +1159,8 @@ class MainWindow(QMainWindow):
         self._embedded_browser.directory_selected.connect(self._on_embedded_dir)
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
         self._embedded_browser.dismissed.connect(self._close_browser)
+        self._sidebar.sort_changed.connect(self._embedded_browser.resort)
+        self._embedded_browser.sort_changed.connect(self._sidebar.resort)
 
         self._sidebar_sep = QWidget()
         self._sidebar_sep.setFixedWidth(1)
@@ -1383,6 +1391,16 @@ class MainWindow(QMainWindow):
         self._restore_session()
         self._prefetch_visible()
         self.bring_forward()
+
+    def _open_sibling(self, step: int) -> None:
+        """gj / gk: the next or previous folder beside this one that has images."""
+        target = sibling(self.state.directory, step)
+        if target is None:
+            self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
+            return
+        self.load_path(target)
+        if self.state.directory == target:
+            self._flash(f"{target.name}/", 1500)   # also clears a no-folder flash still up
 
     def _exit_all_modes(self) -> None:
         self._preview_mode = False
@@ -3065,6 +3083,10 @@ class MainWindow(QMainWindow):
 
         self._last_grid_key = (key, shift)  # non-g key resets gg chain
 
+        if prev == (Qt.Key.Key_G, False) and not shift and key in (Qt.Key.Key_J, Qt.Key.Key_K):
+            self._open_sibling(1 if key == Qt.Key.Key_J else -1)
+            return
+
         if key == Qt.Key.Key_H:
             if shift:
                 gp.move_row_edge(False)
@@ -3184,6 +3206,10 @@ class MainWindow(QMainWindow):
             return
 
         self._last_image_key = (key, shift)
+
+        if prev_img == (Qt.Key.Key_G, False) and not shift and key in (Qt.Key.Key_J, Qt.Key.Key_K):
+            self._open_sibling(1 if key == Qt.Key.Key_J else -1)
+            return
 
         if key == Qt.Key.Key_J:
             if shift:

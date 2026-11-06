@@ -23,6 +23,40 @@ from . import paths, settings, theme
 _MARKS: dict[str, Path] = {}   # char → absolute directory path
 _PREV_DIR: Path | None = None  # last directory before most recent navigation
 
+
+class _History:
+    """Folders the browsers went to, oldest first. H / L walk it, as in ranger."""
+
+    CAP = 100
+
+    def __init__(self):
+        self.paths: list[Path] = []
+        self.pos = -1
+
+    def add(self, path: Path) -> None:
+        if self.paths and self.paths[self.pos] == path:
+            return
+        del self.paths[self.pos + 1:]   # a new folder after going back ends the way forward
+        self.paths.append(path)
+        del self.paths[:-self.CAP]
+        self.pos = len(self.paths) - 1
+
+    def step(self, current: Path, step: int) -> Path | None:
+        """The nearest folder still there before (-1) or after (1) current.
+        Steps from current's own place in the list: the other browser may
+        have moved the position on."""
+        here = [i for i, p in enumerate(self.paths) if p == current]
+        i = min(here, key=lambda h: abs(h - self.pos), default=self.pos) + step
+        while 0 <= i < len(self.paths):
+            if self.paths[i] != current and self.paths[i].is_dir():
+                self.pos = i
+                return self.paths[i]
+            i += step
+        return None
+
+
+_HISTORY = _History()
+
 _MARKS_FILE = paths.DATA / "marks.json"
 
 
@@ -118,6 +152,83 @@ def _image_count(path: Path) -> int:
                    if f.is_file() and f.suffix.lower() in SUPPORTED_EXTS and _visible(f))
     except OSError:
         return 0
+
+
+def _by_name(path: Path) -> tuple[str, str]:
+    return path.name.lower(), path.name
+
+
+def sibling(path: Path, step: int) -> Path | None:
+    """The nearest folder with images beside path, by name: after it for
+    step 1, before it for -1. Hidden ones only when hidden files are shown."""
+    if path.parent == path:
+        return None
+    try:
+        dirs = sorted(_subdirs(path.parent), key=_by_name)
+    except OSError:
+        return None
+    here = _by_name(path)
+    if step > 0:
+        ahead = [d for d in dirs if _by_name(d) > here]
+    else:
+        ahead = [d for d in reversed(dirs) if _by_name(d) < here]
+    return next((d for d in ahead if _image_count(d)), None)
+
+
+# ── Sorting (ranger's o chord) ────────────────────────────────────────────────
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _size(entry: Entry) -> int:
+    """Folders by image count, which their badge already shows; files by bytes."""
+    if entry.is_dir:
+        return entry.count
+    try:
+        return entry.path.stat().st_size
+    except OSError:
+        return 0
+
+
+# Each in its natural order: newest first, largest first, extension A-Z
+_SORT_KEYS = {
+    "mtime": lambda e: -_mtime(e.path),
+    "size": lambda e: -_size(e),
+    "ext": lambda e: e.path.suffix.lower(),
+}
+_SORT_CHORDS = {"n": "name", "m": "mtime", "s": "size", "e": "ext"}
+_SORT_NAMES = {   # header text; the default, name A-Z, shows none
+    ("name", True): "name Z-A",
+    ("mtime", False): "newest first", ("mtime", True): "oldest first",
+    ("size", False): "largest first", ("size", True): "smallest first",
+    ("ext", False): "ext A-Z", ("ext", True): "ext Z-A",
+}
+
+# A keyboard sends Shift on its own before a capital, so a pending chord skips these
+_MODIFIER_KEYS = {
+    Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr,
+    Qt.Key.Key_Meta, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+}
+
+
+def _sorted(group: list[Entry]) -> list[Entry]:
+    by, rev = settings.browser_sort, settings.browser_sort_reverse
+    out = sorted(group, key=lambda e: _by_name(e.path), reverse=rev and by == "name")
+    if by in _SORT_KEYS:
+        out.sort(key=_SORT_KEYS[by], reverse=rev)   # stable, so ties stay A-Z
+    return out
+
+
+def _sort_entries(entries: list[Entry]) -> list[Entry]:
+    """Entries in the browser sort: the ../ row on top, then folders, then files."""
+    up = [e for e in entries if e.count == -1]
+    dirs = _sorted([e for e in entries if e.is_dir and e.count != -1])
+    files = _sorted([e for e in entries if not e.is_dir])
+    return up + dirs + files
 
 
 # ── Painted folder list ───────────────────────────────────────────────────────
@@ -325,17 +436,20 @@ class _BrowserBase(QWidget):
       j / k    move cursor down / up
       h        go to parent directory
       l        enter directory
+      H / L    back / forward through visited directories
+      o{c}     sort by n name, m mtime, s size, e extension (capital: reversed), r reverse
       Enter    select: load dir (open mode) or pick as destination (pick mode)
       e        open the hovered dir, or drill into it when it has no images
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       n        new directory
       /        start name filter
-      Esc / o  emit dismissed
+      Esc / q  emit dismissed
     """
 
     directory_selected = pyqtSignal(Path)
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
+    sort_changed = pyqtSignal()
 
     _BG   = theme.bg_browser
     _HDR  = theme.bg_header
@@ -347,6 +461,7 @@ class _BrowserBase(QWidget):
     _PAD = 10       # side margin of the header, bars, marks and hints
     _HDR_GAP = 8
     _HINTS = ""
+    _SORT_HINT = "o →  n name  m modified  s size  e extension  r reverse    ⇧ the other way"
 
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
@@ -370,13 +485,18 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Return: self._select_current,
             Qt.Key.Key_Enter: self._select_current,
             Qt.Key.Key_E: self._select,
-            Qt.Key.Key_O: self.dismissed.emit,
+            Qt.Key.Key_O: lambda: self._set_pending('o'),
             Qt.Key.Key_Escape: self.dismissed.emit,
+            Qt.Key.Key_Q: self.dismissed.emit,
             Qt.Key.Key_G: lambda: self._set_pending('g'),
             Qt.Key.Key_M: lambda: self._set_pending('m'),
             Qt.Key.Key_Apostrophe: lambda: self._set_pending("'"),
             Qt.Key.Key_N: self._start_new_dir,
             Qt.Key.Key_Slash: self._start_filter,
+        }
+        self._shift_keys = {
+            Qt.Key.Key_H: lambda: self._history_step(-1),
+            Qt.Key.Key_L: lambda: self._history_step(1),
         }
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
@@ -394,6 +514,16 @@ class _BrowserBase(QWidget):
             self._navigate(path)
 
     def restyle(self) -> None:
+        self._update_header()
+        self._render()
+
+    def resort(self) -> None:
+        """Re-order the list in the current sort, the cursor kept on its entry."""
+        entry = self._hovered()
+        self._entries = _sort_entries(self._entries)
+        self._apply_filter()
+        if entry:
+            self._hover(entry.path)
         self._update_header()
         self._render()
 
@@ -437,8 +567,10 @@ class _BrowserBase(QWidget):
         self._path_lbl = QLabel()
         self._path_lbl.setStyleSheet(f"color:{self._DIM};font:13px 'JetBrains Mono';")
         self._path_lbl.setMinimumWidth(0)
+        self._sort_lbl = QLabel()
         hl.addWidget(self._mode_lbl)
         hl.addWidget(self._path_lbl, 1)
+        hl.addWidget(self._sort_lbl)
 
         self._fbar, fl = self._bar(26, theme.bg_overlay)
         self._fbar.hide()
@@ -465,7 +597,7 @@ class _BrowserBase(QWidget):
         nl.addWidget(self._ntxt, 1)
         nl.addWidget(self._nerr)
 
-        # Pending-key prompt bar (only the g sequence uses it)
+        # Pending-key prompt bar for the g and o sequences
         self._pbar, pl = self._bar(24, "#0e0e18")
         self._pbar.hide()
         self._plbl = QLabel("")
@@ -526,13 +658,23 @@ class _BrowserBase(QWidget):
             f"color:{accent};font:900 11px 'JetBrains Mono';letter-spacing:2px;"
         )
         self._path_lbl.setText(str(self._current))
+        sort = _SORT_NAMES.get((settings.browser_sort, settings.browser_sort_reverse), "")
+        self._sort_lbl.setText(sort)
+        self._sort_lbl.setStyleSheet(f"color:{theme.accent_hex};font:11px 'JetBrains Mono';")
+        self._sort_lbl.setVisible(bool(sort))
 
     # ── directory scanning ────────────────────────────────────────────────────
 
-    def _navigate(self, path: Path) -> None:
+    def _navigate(self, path: Path, record: bool = True) -> None:
         global _PREV_DIR
         if path != self._current:
             _PREV_DIR = self._current
+            if record:
+                # The folder left counts once it was on screen; a browser
+                # pointed somewhere before it opens never showed its old one.
+                if self.isVisible():
+                    _HISTORY.add(self._current)
+                _HISTORY.add(path)
         came_from = self._current
         self._current = path
         self._filter_text = ""
@@ -557,7 +699,7 @@ class _BrowserBase(QWidget):
             entries += [Entry(d, _image_count(d)) for d in _subdirs(self._current)]
         except OSError:
             pass
-        self._entries = entries
+        self._entries = _sort_entries(entries)
         self._apply_filter()
 
     def _apply_filter(self) -> None:
@@ -591,7 +733,8 @@ class _BrowserBase(QWidget):
         if getattr(win, "_chord_prefix", None) and not self._filtering and not self._naming:
             win.keyPressEvent(event)
         elif self._pending_key is not None:
-            self._resolve_pending(key, event.text())
+            if key not in _MODIFIER_KEYS:
+                self._resolve_pending(key, event.text())
         elif self._naming:
             self._naming_key(key, event.text())
         elif self._filtering:
@@ -601,10 +744,12 @@ class _BrowserBase(QWidget):
             event.ignore()   # the window's: hidden files on h, pane focus on the rest
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             pass   # kept, or the window would cycle the panels behind the browser
+        elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and key in self._shift_keys:
+            self._shift_keys[key]()
         elif key in self._keys:
             self._keys[key]()
         else:
-            super().keyPressEvent(event)   # x, s, q and friends reach the window
+            super().keyPressEvent(event)   # x, s and friends reach the window
 
     def _naming_key(self, key: int, text: str) -> None:
         if key == Qt.Key.Key_Escape:
@@ -662,12 +807,21 @@ class _BrowserBase(QWidget):
         if entry:
             self._navigate(entry.path)
 
+    def _history_step(self, step: int) -> None:
+        target = _HISTORY.step(self._current, step)
+        if target:
+            self._navigate(target, record=False)
+
     # ── marks and two-key sequences ───────────────────────────────────────────
 
     def _set_pending(self, pk: str) -> None:
         self._pending_key = pk
-        if pk == 'g':
-            self._plbl.setText("g →  h = home")
+        if pk in ('g', 'o'):
+            prompt = "g →  h = home" if pk == 'g' else self._SORT_HINT
+            self._plbl.setText(prompt)
+            self._plbl.ensurePolished()
+            extra = prompt.count("\n")   # the sidebar's sort prompt takes two lines
+            self._pbar.setFixedHeight(24 + extra * self._plbl.fontMetrics().lineSpacing())
             self._marks_panel.hide()
             self._pbar.show()
         else:
@@ -729,6 +883,11 @@ class _BrowserBase(QWidget):
         if pk == 'g':
             if key == Qt.Key.Key_H:
                 self._navigate(Path.home())
+        elif pk == 'o':
+            if text == "r":
+                self._sort(settings.browser_sort, not settings.browser_sort_reverse)
+            elif text and text.lower() in _SORT_CHORDS:
+                self._sort(_SORT_CHORDS[text.lower()], text.isupper())
         elif pk == 'm':
             if text and (text.isalpha() or text.isdigit()):
                 _MARKS[text] = self._current
@@ -741,6 +900,11 @@ class _BrowserBase(QWidget):
                 target = _MARKS.get(text)
                 if target and target.is_dir():
                     self._navigate(target)
+
+    def _sort(self, key: str, reverse: bool) -> None:
+        settings.set_browser_sort(key, reverse)
+        self.resort()
+        self.sort_changed.emit()
 
     # ── new directory ─────────────────────────────────────────────────────────
 
@@ -811,8 +975,9 @@ class _BrowserBase(QWidget):
 class FileBrowserWidget(_BrowserBase):
     """Single-pane directory browser for the sidebar, with a ../ row on top."""
 
-    _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  o sort  "
+              "m{c} mark  '{c} jump  '' prev  gh home  / filter  Esc/q close")
+    _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
@@ -851,8 +1016,8 @@ class ThreePaneBrowser(_BrowserBase):
     _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
-    _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  o sort  "
+              "m{c} mark  '{c} jump  '' prev  gh home  / filter  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
