@@ -334,8 +334,7 @@ def test_keys_it_does_not_use_reach_the_window(browser, tree):
     assert browser._current == tree
 
 
-@sidebar_only
-def test_sidebar_passes_ctrl_jkl_to_the_window(browser, tree):
+def test_ctrl_jkl_go_to_the_window(browser, tree):
     for key in (Qt.Key.Key_J, Qt.Key.Key_K, Qt.Key.Key_L):
         send(browser, key, mods=CTRL)
     assert [k for k, _ in browser.parent().keys] == [
