@@ -205,13 +205,15 @@ def test_an_unreadable_subfolder_is_skipped(tree):
     assert not any(r.startswith("round-2/deeper") for r in listed)
 
 
-def test_name_sort_keeps_each_round_together(tree):
+def test_name_sort_keeps_each_folder_together(tree):
+    save_photo(scene(11), tree / "aaa.png")   # root photos on both sides of round-*
     st = AppState.from_directory(tree, recursive=True)
     st.sort(SortKey.NAME)
     assert rels(st) == [
+        "aaa.png", "top.png",
         "round-1/A-1-morning.png", "round-1/B-2-noon.png",
         "round-2/A-1-morning.png", "round-2/B-2-noon.png",
-        "round-2/deeper/C.png", "top.png",
+        "round-2/deeper/C.png",
     ]
 
 
@@ -226,7 +228,7 @@ def test_equal_dates_and_sizes_break_ties_by_relative_path(tree, monkeypatch):
         "round-1/A-1-morning.png", "round-2/A-1-morning.png"]
     monkeypatch.setattr(state, "_size", lambda p: 1)
     st.sort(SortKey.SIZE)
-    assert rels(st)[:2] == ["round-1/A-1-morning.png", "round-1/B-2-noon.png"]
+    assert rels(st)[:3] == ["top.png", "round-1/A-1-morning.png", "round-1/B-2-noon.png"]
 
 
 def test_a_top_level_photo_is_its_bare_name(tree):

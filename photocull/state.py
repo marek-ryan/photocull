@@ -75,18 +75,20 @@ def _size(path: Path) -> int:
         return 0
 
 
-def _rel_parts(path: Path, root: Path) -> tuple[str, ...]:
+def _rel_parts(path: Path, root: Path) -> tuple[tuple[str, ...], str]:
+    """(folder below root, name). A folder's own photos sort before its
+    subfolders', so none of them splits around a subfolder's name."""
     try:
-        parts = path.relative_to(root).parts
+        folder = path.parent.relative_to(root).parts
     except ValueError:
-        parts = (path.name,)
-    return tuple(part.lower() for part in parts)
+        folder = ()
+    return tuple(part.lower() for part in folder), path.name.lower()
 
 
 def _key_fn(key: SortKey, root: Path):
     """Sort keys carry their own direction — no reverse= anywhere, so the
     status label and the actual order cannot drift apart. Names compare by
-    the path below the root, so the rounds of a tree stay together."""
+    the path below the root, so each folder of a tree stays together."""
     if key is SortKey.NAME:
         return lambda p: _rel_parts(p, root)
     if key is SortKey.SIZE:

@@ -9,7 +9,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 
 from photocull import grid_panel, session, settings
-from photocull.state import AppState, Mark
+from photocull.state import AppState, Mark, SortKey
 
 from conftest import save_photo, scene
 
@@ -145,6 +145,14 @@ def grid(win, monkeypatch):
 def test_the_grid_bands_a_tree_by_folder(grid):
     assert headers(grid) == ["photos/", "round-2/", "round-1/"]
     assert "ungrouped" not in grid._status.currentMessage()
+
+
+def test_name_sort_bands_the_root_once(grid, tree):
+    save_photo(scene(90), tree / "aaa.png")   # sorts before round-*, top.png after
+    grid.load_path(tree, recursive=True)
+    grid.state.sort(SortKey.NAME)
+    grid._enter_grid(0)
+    assert headers(grid) == ["photos/", "round-1/", "round-2/"]
 
 
 def test_zg_cycles_folder_date_and_off_in_a_tree(grid):
