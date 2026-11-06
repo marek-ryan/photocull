@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QAbstractScrollArea, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from .exif import _EXIF_EXTS
 from .state import SUPPORTED_EXTS, trash
 from . import paths, settings, theme
 
@@ -168,10 +169,14 @@ def _size_text(size: int) -> str:
 
 @lru_cache(maxsize=4096)
 def _pixel_size(path: Path, mtime_ns: int) -> str:
-    """Width x height from the file header; the mtime keys out stale entries."""
+    """Width x height as shown, from the file header; the mtime keys out stale entries."""
     try:
         with Image.open(path) as img:
-            return f"{img.width} × {img.height}"
+            w, h = img.size
+            # Orientations 5-8 turn the shot a quarter; PNG/BMP have none to read
+            if path.suffix.lower() in _EXIF_EXTS and img.getexif().get(0x0112) in (5, 6, 7, 8):
+                w, h = h, w
+            return f"{w} × {h}"
     except Exception:
         return ""
 
