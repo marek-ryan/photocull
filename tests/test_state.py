@@ -219,6 +219,7 @@ def test_name_sort_keeps_each_folder_together(tree):
 
 def test_equal_dates_and_sizes_break_ties_by_relative_path(tree, monkeypatch):
     monkeypatch.setattr(state.settings, "date_source", "mtime")
+    monkeypatch.setattr(state.settings, "group_mode", "off")   # no folder bands to keep whole
     st = AppState.from_directory(tree, recursive=True)
     same = [p for p in st.images if p.name == "A-1-morning.png"]
     for path in same:

@@ -19,7 +19,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ### 2. Find the bursts and the copies
 
-- Enter opens the grid, one band per shooting day, or per folder in a `-r` open. `zg` cycles folder, date and off there, and turns the date bands off and on in a plain folder. `n` / `N` jump between bands.
+- Enter opens the grid, one band per shooting day, or per folder in a `-r` open, where the sort keeps each folder's photos together. `zg` cycles folder, date and off there, and turns the date bands off and on in a plain folder. `n` / `N` jump between bands.
 - Runs of near-identical neighbors get a tint and an `xN` badge (`zb` toggles it). `w` / `W` jump from run to run.
 - `zf` finds duplicate copies, byte-identical or the same picture re-encoded, keeps one of each set and delete-marks the rest after a y/n prompt.
 - In the 36-photo demo folder above, the grid picks out both bursts (4 and 3 frames), and `zf` finds the one copy, `IMG_4716 (1).JPG`. That pair is the `x2` run.

@@ -147,6 +147,31 @@ def test_the_grid_bands_a_tree_by_folder(grid):
     assert "ungrouped" not in grid._status.currentMessage()
 
 
+def test_folder_bands_keep_each_folder_whole_under_a_date_sort(open_window, folder, monkeypatch):
+    monkeypatch.setattr(settings, "group_mode", "folder")
+    monkeypatch.setattr(settings, "set_group_mode",
+                        lambda value: setattr(settings, "group_mode", value))
+    for i in range(6):   # two phones of one trip, shots interleaved in time
+        sub = folder / ("phone-a" if i % 2 == 0 else "phone-b")
+        sub.mkdir(exist_ok=True)
+        os.utime(save_photo(scene(i), sub / f"IMG_{i}.png"), (1_750_000_000 + i * 60,) * 2)
+    w = open_window(folder, recursive=True)
+    w.resize(1400, 900)
+    w._enter_grid(0)
+    assert headers(w) == ["phone-b/", "phone-a/"]
+    assert [p.name for p in w.state.images] == [f"IMG_{i}.png" for i in (5, 3, 1, 4, 2, 0)]
+    gp = w._grid_panels[0]
+    gp.set_selection(0)
+    press(w, Qt.Key.Key_N, text="n")
+    assert gp.selection == 3
+    zg(w)   # date bands: the phones interleave again
+    assert [p.name for p in w.state.images] == [f"IMG_{i}.png" for i in range(5, -1, -1)]
+    assert w.state.images[gp.selection].name == "IMG_4.png"
+    zg(w)
+    zg(w)
+    assert settings.group_mode == "folder" and headers(w) == ["phone-b/", "phone-a/"]
+
+
 def test_name_sort_bands_the_root_once(grid, tree):
     save_photo(scene(90), tree / "aaa.png")   # sorts before round-*, top.png after
     grid.load_path(tree, recursive=True)

@@ -2222,9 +2222,12 @@ class MainWindow(QMainWindow):
         mode = settings.cycle_grouping(self.state.recursive)
         if mode == "date":
             self._ensure_exif()
-        for gp in self._grid_panels:
-            gp.invalidate_layout()
-        self._update_status()
+        if self.state.recursive:
+            self._resort(self.state.sort_key)   # folder bands keep each folder together
+        else:
+            for gp in self._grid_panels:
+                gp.invalidate_layout()
+            self._update_status()
         self._flash(f"Grid grouping: {_BANDS[mode]}", 2500)
 
     def _jump_section(self, slot: int, forward: bool) -> None:

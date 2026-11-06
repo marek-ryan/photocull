@@ -108,6 +108,17 @@ def _key_fn(key: SortKey, root: Path):
     return key_fn
 
 
+def _by_folder(key_fn, paths: list[Path]):
+    """`key_fn` with each folder's photos kept together, the folders in the
+    order their first photo would come."""
+    keys = {p: key_fn(p) for p in paths}
+    first = {}
+    for path, k in keys.items():
+        if path.parent not in first or k < first[path.parent]:
+            first[path.parent] = k
+    return lambda p: (first[p.parent], keys[p])
+
+
 def list_images(directory: Path, recursive: bool = False) -> list[Path]:
     """Photos in `directory`, and with `recursive` in every folder below it.
     Symlinked folders are not followed, so a link back up the tree can't loop.
@@ -175,6 +186,8 @@ class AppState:
         if key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST) and settings.date_source == "capture":
             exif.load_dir(self.directory, self.full_images or self.images)
         key_fn = _key_fn(key, self.directory)
+        if self.recursive and settings.grouping(True) == "folder":
+            key_fn = _by_folder(key_fn, self.full_images or self.images)
         self.images.sort(key=key_fn)
         if self.full_images is not None:
             self.full_images.sort(key=key_fn)
