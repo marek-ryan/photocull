@@ -33,14 +33,16 @@ def _resolve(args: list[str]) -> tuple[Path, Path | None]:
 
 def _target(argv: list[str]) -> tuple[Path | None, Path | None, bool]:
     """(directory, focus_file, recursive) from raw CLI args. -r / --recursive
-    applies to a folder only; a file opens its own folder flat."""
+    applies to a folder named on its own; a file opens its folder flat, and so
+    does the current folder a missing path falls back to."""
     flags = {"-r", "--recursive"}
     args = [a for a in argv if a not in flags]
     recursive = len(args) < len(argv)
     if not args:
         return None, None, recursive
     directory, focus_file = _resolve(args)
-    return directory, focus_file, recursive and focus_file is None
+    named = len(args) == 1 and Path(args[0]).expanduser().resolve() == directory
+    return directory, focus_file, recursive and named
 
 
 def _reopen_dir(stored: str) -> Path | None:

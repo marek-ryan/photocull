@@ -67,3 +67,11 @@ def test_a_fallback_parent_never_opens_with_subfolders(folder, monkeypatch):
     settings.set_last_dir(folder / "gone", recursive=True)
     st = _last_state()
     assert st.directory == folder and not st.recursive and st.images == []
+
+
+def test_r_with_a_missing_path_opens_the_current_folder_flat(folder, monkeypatch):
+    monkeypatch.chdir(folder)
+    (folder / "round-1").mkdir()
+    assert _target(["-r", str(folder / "Tirp")]) == (folder, None, False)
+    assert _target(["-r", str(folder / "round-1"), str(folder / "Tirp")]) == (folder, None, False)
+    assert _target(["-r", "."]) == (folder, None, True)
