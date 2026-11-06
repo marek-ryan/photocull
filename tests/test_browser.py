@@ -1,0 +1,424 @@
+import json
+
+import pytest
+from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QColor, QKeyEvent
+from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
+
+from photocull import browser as browser_module, settings, theme
+from photocull.browser import FileBrowserWidget, ThreePaneBrowser
+
+from conftest import save_photo, scene
+
+NONE = Qt.KeyboardModifier.NoModifier
+CTRL = Qt.KeyboardModifier.ControlModifier
+
+KINDS = {"sidebar": (FileBrowserWidget, 260), "overlay": (ThreePaneBrowser, 900)}
+
+
+class Host(QWidget):
+    """Stands in for the main window and records the keys a browser passes up."""
+
+    def __init__(self):
+        super().__init__()
+        self.keys = []
+
+    def keyPressEvent(self, event):
+        self.keys.append((event.key(), event.modifiers()))
+
+
+def send(widget, key, text="", mods=NONE):
+    """Delivers a key the way Qt does, so an ignored one reaches the host."""
+    QApplication.sendEvent(widget, QKeyEvent(QKeyEvent.Type.KeyPress, key, mods, text))
+
+
+def type_keys(widget, keys: str):
+    for ch in keys:
+        send(widget, Qt.Key(ord(ch.upper())), ch)
+
+
+def hovered(browser):
+    return browser._entries[browser._filtered[browser._cursor]][0]
+
+
+def listed(browser) -> list[str]:
+    """Folder names on screen, without the sidebar's ../ row."""
+    return [browser._entries[i][0].name for i in browser._filtered
+            if browser._entries[i][1] != -1]
+
+
+def count(browser, path):
+    return next(e[1] for e in browser._entries if e[0] == path)
+
+
+def hover(browser, path):
+    for _ in range(len(browser._filtered)):
+        send(browser, Qt.Key.Key_K, "k")
+    for _ in range(len(browser._filtered)):
+        if hovered(browser) == path:
+            return
+        send(browser, Qt.Key.Key_J, "j")
+    assert hovered(browser) == path
+
+
+def settle():
+    """Runs the deferred deletes and the layout passes a rebuild queues."""
+    for _ in range(3):
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+
+
+def cursor_on_screen(browser) -> bool:
+    settle()
+    color = theme.bg_cursor if isinstance(browser, FileBrowserWidget) else theme.bg_cursor_3p
+    want = QColor(color).rgb()
+    img = browser.grab().toImage()
+    return any(img.pixel(x, y) == want
+               for y in range(img.height()) for x in range(0, img.width(), 7))
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """root/{alpha: 2 images, beta: empty, gamma: 1 image + inner/, .secret/}"""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(browser_module, "_MARKS_FILE", tmp_path / "marks.json")
+    monkeypatch.setattr(browser_module, "_MARKS", {})
+    monkeypatch.setattr(browser_module, "_PREV_DIR", None)
+    monkeypatch.setattr(settings, "show_hidden", False)
+    root = tmp_path / "root"
+    for name, images in (("alpha", 2), ("beta", 0), ("gamma", 1), (".secret", 0)):
+        (root / name).mkdir(parents=True)
+        for i in range(images):
+            (root / name / f"IMG_{i}.jpg").touch()
+    (root / "alpha" / ".hidden.jpg").touch()
+    (root / "gamma" / "notes.txt").touch()
+    (root / "gamma" / "inner").mkdir()
+    return root
+
+
+@pytest.fixture(params=list(KINDS))
+def browser(request, qapp, tree):
+    cls, width = KINDS[request.param]
+    host = Host()
+    lay = QVBoxLayout(host)
+    lay.setContentsMargins(0, 0, 0, 0)
+    widget = cls()
+    if cls is FileBrowserWidget:
+        widget.setFixedWidth(width)
+    lay.addWidget(widget)
+    host.resize(width, 400)
+    host.show()
+    widget.set_directory(tree)
+    QApplication.processEvents()
+    yield widget
+    host.close()
+    host.deleteLater()
+
+
+sidebar_only = pytest.mark.parametrize("browser", ["sidebar"], indirect=True)
+overlay_only = pytest.mark.parametrize("browser", ["overlay"], indirect=True)
+
+
+def test_folders_sort_by_name_with_their_image_counts(browser, tree):
+    assert listed(browser) == ["alpha", "beta", "gamma"]
+    assert [count(browser, tree / n) for n in listed(browser)] == [2, 0, 1]
+    assert browser._path_lbl.text() == str(tree)
+
+
+def test_h_lands_on_the_folder_it_came_from_and_l_goes_back_in(browser, tree):
+    browser.set_directory(tree / "gamma")
+    send(browser, Qt.Key.Key_H, "h")
+    assert browser._current == tree and hovered(browser) == tree / "gamma"
+    assert browser._path_lbl.text() == str(tree)
+    send(browser, Qt.Key.Key_L, "l")
+    assert browser._current == tree / "gamma" and listed(browser) == ["inner"]
+
+
+def test_j_and_k_move_the_cursor_and_stop_at_the_ends(browser, tree):
+    rows = len(browser._filtered)
+    for _ in range(rows + 2):
+        send(browser, Qt.Key.Key_J, "j")
+    assert browser._cursor == rows - 1 and hovered(browser) == tree / "gamma"
+    send(browser, Qt.Key.Key_Up)
+    assert hovered(browser) == tree / "beta"
+    send(browser, Qt.Key.Key_Down)
+    assert hovered(browser) == tree / "gamma"
+    for _ in range(rows + 2):
+        send(browser, Qt.Key.Key_K, "k")
+    assert browser._cursor == 0
+
+
+def test_slash_filters_by_name_and_escape_clears_it(browser, tree):
+    (tree / "Amber").mkdir()
+    browser.set_directory(tree)
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "aM")
+    assert listed(browser) == ["Amber", "gamma"] and browser._current == tree
+    assert not browser._pending_key
+    send(browser, Qt.Key.Key_Backspace)
+    assert listed(browser) == ["alpha", "Amber", "beta", "gamma"]
+    type_keys(browser, "lph")
+    assert listed(browser) == ["alpha"] and browser._current == tree
+    send(browser, Qt.Key.Key_Escape)
+    assert listed(browser) == ["alpha", "Amber", "beta", "gamma"]
+    assert not browser._filtering and not browser._filter_text
+
+
+def test_enter_keeps_the_filter_until_the_folder_changes(browser, tree):
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "am")
+    send(browser, Qt.Key.Key_Return)
+    assert not browser._filtering and listed(browser) == ["gamma"]
+    send(browser, Qt.Key.Key_H, "h")
+    assert browser._current == tree.parent and "root" in listed(browser)
+    assert not browser._filter_text
+
+
+def test_m_sets_a_mark_and_quote_jumps_back_to_it(browser, tree):
+    browser.set_directory(tree / "alpha")
+    send(browser, Qt.Key.Key_M, "m")
+    assert browser._marks_panel.isVisible()
+    send(browser, Qt.Key.Key_A, "a")
+    assert not browser._marks_panel.isVisible()
+    assert browser_module._MARKS == {"a": tree / "alpha"}
+    assert json.loads(browser_module._MARKS_FILE.read_text()) == {"a": str(tree / "alpha")}
+    browser.set_directory(tree / "beta")
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    assert browser._marks_panel.isVisible()
+    send(browser, Qt.Key.Key_A, "a")
+    assert browser._current == tree / "alpha" and not browser._marks_panel.isVisible()
+
+
+def test_marks_take_letters_and_digits_and_overwrite(browser, tree):
+    send(browser, Qt.Key.Key_M, "m")
+    send(browser, Qt.Key.Key_7, "7")
+    browser.set_directory(tree / "gamma")
+    send(browser, Qt.Key.Key_M, "m")
+    send(browser, Qt.Key.Key_7, "7")
+    send(browser, Qt.Key.Key_M, "m")
+    send(browser, Qt.Key.Key_Period, ".")
+    assert browser_module._MARKS == {"7": tree / "gamma"}
+
+
+def test_unknown_marks_and_escape_leave_the_folder_alone(browser, tree):
+    browser_module._MARKS["d"] = tree / "gone"
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    send(browser, Qt.Key.Key_Z, "z")
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    send(browser, Qt.Key.Key_D, "d")
+    send(browser, Qt.Key.Key_M, "m")
+    send(browser, Qt.Key.Key_Escape)
+    assert browser._current == tree and browser._pending_key is None
+    assert browser_module._MARKS == {"d": tree / "gone"}
+    assert not browser._marks_panel.isVisible()
+
+
+def test_two_quotes_go_back_and_forth(browser, tree):
+    browser.set_directory(tree / "alpha")
+    browser.set_directory(tree / "gamma" / "inner")
+    type_keys(browser, "''")
+    assert browser._current == tree / "alpha"
+    type_keys(browser, "''")
+    assert browser._current == tree / "gamma" / "inner"
+
+
+def test_gh_goes_home(browser, tree, tmp_path):
+    send(browser, Qt.Key.Key_G, "g")
+    send(browser, Qt.Key.Key_J, "j")
+    assert browser._current == tree and browser._cursor == 0
+    send(browser, Qt.Key.Key_G, "g")
+    send(browser, Qt.Key.Key_H, "h")
+    assert browser._current == tmp_path / "home"
+
+
+def test_n_creates_a_folder_and_hovers_it(browser, tree):
+    send(browser, Qt.Key.Key_N, "n")
+    assert browser._naming
+    type_keys(browser, "hix")
+    send(browser, Qt.Key.Key_Backspace)
+    type_keys(browser, "gh")
+    assert browser._current == tree
+    send(browser, Qt.Key.Key_Return)
+    assert (tree / "high").is_dir() and hovered(browser) == tree / "high"
+    assert not browser._naming and browser._current == tree
+
+
+def test_n_makes_nested_folders_and_hovers_the_top_one(browser, tree):
+    send(browser, Qt.Key.Key_N, "n")
+    type_keys(browser, "trip/day 1")
+    send(browser, Qt.Key.Key_Return)
+    assert (tree / "trip" / "day 1").is_dir() and hovered(browser) == tree / "trip"
+
+
+@pytest.mark.parametrize("name, error", [("alpha", "already exists"), ("../x", "invalid name")])
+def test_n_refuses_bad_names_and_keeps_asking(browser, tree, name, error):
+    send(browser, Qt.Key.Key_N, "n")
+    type_keys(browser, name)
+    send(browser, Qt.Key.Key_Return)
+    assert browser._naming and browser._nerr.text() == error
+    assert not (tree.parent / "x").exists()
+    send(browser, Qt.Key.Key_Escape)
+    assert not browser._naming and browser._current == tree
+
+
+def test_n_with_no_name_cancels(browser, tree):
+    send(browser, Qt.Key.Key_N, "n")
+    send(browser, Qt.Key.Key_Return)
+    assert not browser._naming and sorted(p.name for p in tree.iterdir()) == [
+        ".secret", "alpha", "beta", "gamma"]
+
+
+def test_e_opens_a_folder_with_images_and_drills_into_an_empty_one(browser, tree):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    hover(browser, tree / "alpha")
+    send(browser, Qt.Key.Key_E, "e")
+    assert opened == [tree / "alpha"] and browser._current == tree
+    hover(browser, tree / "beta")
+    send(browser, Qt.Key.Key_E, "e")
+    assert opened == [tree / "alpha"] and browser._current == tree / "beta"
+
+
+def test_enter_opens_the_current_folder(browser, tree):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    send(browser, Qt.Key.Key_Return)
+    send(browser, Qt.Key.Key_Enter)
+    assert opened == [tree, tree]
+
+
+def test_pick_mode_picks_destinations(browser, tree):
+    opened, picked = [], []
+    browser.directory_selected.connect(opened.append)
+    browser.destination_picked.connect(picked.append)
+    browser.set_mode("pick")
+    assert browser._mode_lbl.text() == "PICK DESTINATION"
+    hover(browser, tree / "beta")
+    send(browser, Qt.Key.Key_E, "e")
+    send(browser, Qt.Key.Key_Return)
+    assert picked == [tree / "beta", tree] and not opened and browser._current == tree
+    browser.set_mode("open")
+    assert browser._mode_lbl.text() == "BROWSE"
+
+
+@pytest.mark.parametrize("show", [False, True])
+def test_hidden_folders_and_images_only_with_show_hidden(browser, tree, monkeypatch, show):
+    monkeypatch.setattr(settings, "show_hidden", show)
+    browser.set_directory(tree)
+    assert (".secret" in listed(browser)) == show
+    assert count(browser, tree / "alpha") == (3 if show else 2)
+
+
+def test_set_directory_ignores_files(browser, tree):
+    browser.set_directory(tree / "alpha" / "IMG_0.jpg")
+    assert browser._current == tree
+
+
+def test_escape_and_o_dismiss(browser):
+    dismissed = []
+    browser.dismissed.connect(lambda: dismissed.append(True))
+    send(browser, Qt.Key.Key_Escape)
+    send(browser, Qt.Key.Key_O, "o")
+    assert len(dismissed) == 2
+
+
+def test_keys_it_does_not_use_reach_the_window(browser, tree):
+    for key, ch in ((Qt.Key.Key_X, "x"), (Qt.Key.Key_S, "s"), (Qt.Key.Key_Q, "q")):
+        send(browser, key, ch)
+    send(browser, Qt.Key.Key_H, mods=CTRL)
+    assert browser.parent().keys == [
+        (Qt.Key.Key_X, NONE), (Qt.Key.Key_S, NONE), (Qt.Key.Key_Q, NONE),
+        (Qt.Key.Key_H, CTRL)]
+    assert browser._current == tree
+
+
+@sidebar_only
+def test_sidebar_passes_ctrl_jkl_to_the_window(browser, tree):
+    for key in (Qt.Key.Key_J, Qt.Key.Key_K, Qt.Key.Key_L):
+        send(browser, key, mods=CTRL)
+    assert [k for k, _ in browser.parent().keys] == [
+        Qt.Key.Key_J, Qt.Key.Key_K, Qt.Key.Key_L]
+    assert browser._cursor == 0 and browser._current == tree
+
+
+def test_the_cursor_stays_in_view(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many")
+    assert cursor_on_screen(browser)
+    for _ in range(45):
+        send(browser, Qt.Key.Key_J, "j")
+    assert hovered(browser) == tree / "many" / "d39" and cursor_on_screen(browser)
+    for _ in range(45):
+        send(browser, Qt.Key.Key_K, "k")
+    assert browser._cursor == 0 and cursor_on_screen(browser)
+
+
+def test_restyle_paints_the_cursor_in_the_new_accent(browser, monkeypatch):
+    monkeypatch.setattr(theme, "_active", theme.PRESETS["orange"])
+    browser.restyle()
+    assert cursor_on_screen(browser)
+
+
+@sidebar_only
+def test_sidebar_lists_a_parent_row_that_l_and_e_follow(browser, tree):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    browser.set_directory(tree / "gamma")
+    first = browser._entries[browser._filtered[0]]
+    assert first[0] == tree and first[1] == -1 and browser._cursor == 0
+    send(browser, Qt.Key.Key_L, "l")
+    assert browser._current == tree and hovered(browser) == tree / "gamma"
+    browser.set_directory(tree / "gamma")
+    send(browser, Qt.Key.Key_E, "e")
+    assert browser._current == tree and not opened
+
+
+@sidebar_only
+def test_sidebar_filter_keeps_the_parent_row(browser, tree):
+    send(browser, Qt.Key.Key_Slash, "/")
+    type_keys(browser, "zzz")
+    assert listed(browser) == [] and len(browser._filtered) == 1
+
+
+@overlay_only
+def test_overlay_e_in_an_empty_folder_opens_it(browser, tree):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    browser.set_directory(tree / "beta")
+    send(browser, Qt.Key.Key_E, "e")
+    assert opened == [tree / "beta"]
+
+
+# ── inside the main window ────────────────────────────────────────────────────
+
+@pytest.fixture
+def win(open_window, folder):
+    save_photo(scene(0), folder / "IMG_0.jpg")
+    w = open_window(folder)
+    w.show()
+    w.activateWindow()
+    QApplication.processEvents()
+    return w
+
+
+def test_a_z_chord_takes_the_next_key_from_the_sidebar(win, monkeypatch):
+    monkeypatch.setattr(settings, "persist_marks", True)
+    monkeypatch.setattr(browser_module, "_MARKS", {})
+    win._open_sidebar()
+    send(win._sidebar, Qt.Key.Key_Z, "z")
+    assert win._chord_prefix == "z"
+    send(win._sidebar, Qt.Key.Key_M, "m")
+    assert not settings.persist_marks and win._chord_prefix is None
+    assert win._sidebar._pending_key is None and not browser_module._MARKS
+
+
+def test_the_overlay_takes_keys_the_window_forwards(win, folder):
+    (folder / "a").mkdir()
+    (folder / "b").mkdir()
+    win._open_overlay("open")
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, NONE, "j"))
+    assert win._embedded_browser._current == folder
+    assert hovered(win._embedded_browser) == folder / "b"
