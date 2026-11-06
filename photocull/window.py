@@ -362,7 +362,7 @@ class HelpOverlay(_BaseOverlay):
             ("gh",           "go to home dir"),
             ("f (in browser)", "filter entries by name"),
             ("/ (in browser)", "find folders, images below"),
-            ("Ctrl+j/k · Ctrl+n/p · ↑ ↓", "move in the find results"),
+            ("Ctrl+j/k · Ctrl+n/p · ↑ ↓", "move in find results"),
             ("on om os oe",  "sort: name, modified, size, ext"),
             ("oN oM oS oE",  "same sort the other way round"),
             ("or",           "reverse the sort"),
