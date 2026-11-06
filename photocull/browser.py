@@ -327,6 +327,7 @@ class _BrowserBase(QWidget):
       l        enter directory
       Enter    select: load dir (open mode) or pick as destination (pick mode)
       e        open the hovered dir, or drill into it when it has no images
+      ⇧Enter/E the same, opened with every folder below it
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       n        new directory
       /        start name filter
@@ -334,6 +335,7 @@ class _BrowserBase(QWidget):
     """
 
     directory_selected = pyqtSignal(Path)
+    tree_selected = pyqtSignal(Path)        # open with every folder below it
     destination_picked = pyqtSignal(Path)
     dismissed = pyqtSignal()
 
@@ -377,6 +379,11 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Apostrophe: lambda: self._set_pending("'"),
             Qt.Key.Key_N: self._start_new_dir,
             Qt.Key.Key_Slash: self._start_filter,
+        }
+        self._shift_keys = {
+            Qt.Key.Key_Return: self._select_current_tree,
+            Qt.Key.Key_Enter: self._select_current_tree,
+            Qt.Key.Key_E: self._select_tree,
         }
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
@@ -601,6 +608,8 @@ class _BrowserBase(QWidget):
             event.ignore()   # the window's: hidden files on h, pane focus on the rest
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             pass   # kept, or the window would cycle the panels behind the browser
+        elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and key in self._shift_keys:
+            self._shift_keys[key]()
         elif key in self._keys:
             self._keys[key]()
         else:
@@ -805,14 +814,30 @@ class _BrowserBase(QWidget):
         else:
             self.destination_picked.emit(self._current)
 
+    def _select_tree(self) -> None:
+        entry = self._hovered()
+        if entry is None:
+            self._select_current_tree()
+        elif entry.count == -1 or self._mode != "open":
+            self._select()
+        else:
+            # Opened even with no images of its own: its subfolders may have them.
+            self.tree_selected.emit(entry.path)
+
+    def _select_current_tree(self) -> None:
+        if self._mode == "open":
+            self.tree_selected.emit(self._current)
+        else:
+            self.destination_picked.emit(self._current)
+
 
 # ── Single-pane file browser (sidebar) ───────────────────────────────────────
 
 class FileBrowserWidget(_BrowserBase):
     """Single-pane directory browser for the sidebar, with a ../ row on top."""
 
-    _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  j/k move  ↵ open here  e child  ⇧↵/E +subfolders  "
+              "m{c} mark  '{c} jump  '' back  gh home  / filter  Esc close")
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
@@ -851,8 +876,8 @@ class ThreePaneBrowser(_BrowserBase):
     _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
-    _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  m{c} mark  "
-              "'{c} jump  '' back  gh home  / filter  Esc close")
+    _HINTS = ("h/l parent/child  j/k cursor  ↵ open here  e child  ⇧↵/E +subfolders  "
+              "m{c} mark  '{c} jump  '' back  gh home  / filter  Esc close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)

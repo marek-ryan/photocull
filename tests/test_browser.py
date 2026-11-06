@@ -734,3 +734,36 @@ def test_tab_in_the_sidebar_leaves_the_panels_behind_it_alone(win):
     for key, mods in ((Qt.Key.Key_Tab, NONE), (Qt.Key.Key_Backtab, SHIFT)):
         send(win._sidebar, key, mods=mods)
         assert win.active_panel == 0 and win._sidebar_has_focus()
+
+
+def test_shift_enter_and_shift_e_open_with_every_subfolder(browser, tree):
+    opened, trees = [], []
+    browser.directory_selected.connect(opened.append)
+    browser.tree_selected.connect(trees.append)
+    send(browser, Qt.Key.Key_Return, mods=SHIFT)
+    send(browser, Qt.Key.Key_Enter, mods=SHIFT)
+    hover(browser, tree / "beta")   # no images of its own, so e would drill in
+    send(browser, Qt.Key.Key_E, "E", SHIFT)
+    assert trees == [tree, tree, tree / "beta"]
+    assert not opened and browser._current == tree
+
+
+def test_shift_enter_and_shift_e_pick_like_the_plain_keys(browser, tree):
+    trees, picked = [], []
+    browser.tree_selected.connect(trees.append)
+    browser.destination_picked.connect(picked.append)
+    browser.set_mode("pick")
+    hover(browser, tree / "beta")
+    send(browser, Qt.Key.Key_E, "E", SHIFT)
+    send(browser, Qt.Key.Key_Return, mods=SHIFT)
+    assert picked == [tree / "beta", tree] and not trees
+
+
+@sidebar_only
+def test_shift_e_on_the_up_row_goes_to_the_parent(browser, tree):
+    trees = []
+    browser.tree_selected.connect(trees.append)
+    browser.set_directory(tree / "gamma")
+    hover(browser, tree)
+    send(browser, Qt.Key.Key_E, "E", SHIFT)
+    assert browser._current == tree and not trees

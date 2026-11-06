@@ -352,6 +352,7 @@ class HelpOverlay(_BaseOverlay):
             ("j / k",        "move cursor"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (drills in if empty)"),
+            ("⇧ ↵ / E",      "the same, with all subfolders"),
             ("n (in browser)", "new directory"),
             ("m{c} / \'{c}",  "set / jump to mark"),
             ("\'\'",           "jump to prev location"),
@@ -1145,12 +1146,15 @@ class MainWindow(QMainWindow):
         self._sidebar.setFixedWidth(260)
         self._sidebar.hide()
         self._sidebar.directory_selected.connect(self._on_sidebar_dir)
+        self._sidebar.tree_selected.connect(lambda path: self._on_sidebar_dir(path, True))
         self._sidebar.destination_picked.connect(self._on_sidebar_dest)
         self._sidebar.dismissed.connect(self._on_sidebar_dismissed)
 
         self._embedded_browser = ThreePaneBrowser(mode="open")
         self._embedded_browser.hide()
         self._embedded_browser.directory_selected.connect(self._on_embedded_dir)
+        self._embedded_browser.tree_selected.connect(
+            lambda path: self._on_embedded_dir(path, True))
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
         self._embedded_browser.dismissed.connect(self._close_browser)
 
@@ -1435,10 +1439,10 @@ class MainWindow(QMainWindow):
             self._sidebar.hide()
             self.setFocus()
 
-    def _on_sidebar_dir(self, path: Path) -> None:
+    def _on_sidebar_dir(self, path: Path, recursive: bool = False) -> None:
         self._sidebar_pick_mode = False
         self._sidebar.set_mode("open")
-        self.load_path(path)
+        self.load_path(path, recursive)
         self.setFocus()
 
     def _on_sidebar_dest(self, path: Path) -> None:
@@ -1475,9 +1479,9 @@ class MainWindow(QMainWindow):
         self._apply_mode()  # cleans up comp_holder and restores panel stacks
         self.setFocus()
 
-    def _on_embedded_dir(self, path: Path) -> None:
+    def _on_embedded_dir(self, path: Path, recursive: bool = False) -> None:
         self._close_browser()
-        self.load_path(path)
+        self.load_path(path, recursive)
 
     def _on_embedded_dest(self, path: Path) -> None:
         op = self._pending_op

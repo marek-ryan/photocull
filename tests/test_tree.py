@@ -109,3 +109,12 @@ def test_marks_on_same_named_files_come_back_per_round(open_window, tree):
     again = open_window(tree, recursive=True)
     assert again.state.marks == {one: Mark.DELETE}
     assert again.state.selections == {two: Mark.SELECT_B}
+
+
+@pytest.mark.parametrize("which", ["_sidebar", "_embedded_browser"])
+def test_both_browsers_open_a_folder_with_its_subfolders(open_window, tree, which):
+    w = open_window(tree)
+    getattr(w, which).tree_selected.emit(tree)
+    assert w.state.recursive and len(w.state.images) == 7
+    getattr(w, which).directory_selected.emit(tree)
+    assert not w.state.recursive and rels(w) == ["top.png"]
