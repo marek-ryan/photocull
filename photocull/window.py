@@ -2116,6 +2116,7 @@ class MainWindow(QMainWindow):
         run_from = (full[back.run_start] if back and back.run_start is not None
                     and full and back.run_start < len(full) else None)
         self.state.add_images(paths)
+        restored = self._restore_arrived(paths)
         self._ensure_exif()
         if run_from is not None:
             back.run_start = self.state.full_images.index(run_from)
@@ -2134,8 +2135,22 @@ class MainWindow(QMainWindow):
             for slot in empty:
                 self._refresh_panel(slot)
             self._prefetch_visible()
+        if restored:
+            self._refresh_file_selection()
         self._sync_thumb_selection()
         self._update_status()
+
+    def _restore_arrived(self, paths: list) -> bool:
+        """Files back in the folder get the flags saved for them, as a reopen
+        would give them."""
+        if not settings.persist_marks:
+            return False
+        restored = False
+        for path in paths:
+            rec = self._session_carried.pop(path.name, None)
+            if rec is not None and session.apply_record(self.state, path, rec) is not None:
+                restored = True
+        return restored
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,

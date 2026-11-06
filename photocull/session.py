@@ -77,6 +77,22 @@ def record_for(path: Path, mark, selection) -> list | None:
     return [flags, stat[0], stat[1]] if flags else None
 
 
+def apply_record(state, path: Path, rec) -> str | None:
+    """Put one saved record back on `path`. Returns its flags, or None when
+    the file changed since and the record no longer holds."""
+    stat = _stat(path)
+    if not stat or len(rec) != 3 or [stat[0], stat[1]] != rec[1:]:
+        return None
+    flags = rec[0]
+    if "x" in flags:
+        state.marks[path] = Mark.DELETE
+    for ch in flags:
+        if ch in _UNFLAG:
+            state.selections[path] = _UNFLAG[ch]
+            break
+    return flags
+
+
 def restore(state) -> tuple[int, int, dict]:
     """Apply saved marks to `state`. Returns (n_marks, n_selections, carried),
     where carried holds records that did not match anything listed now."""
@@ -90,19 +106,12 @@ def restore(state) -> tuple[int, int, dict]:
     carried = {}
     for name, rec in files.items():
         path = by_name.get(name)
-        stat = _stat(path) if path else None
-        if not path or not stat or len(rec) != 3 or [stat[0], stat[1]] != rec[1:]:
+        flags = apply_record(state, path, rec) if path else None
+        if flags is None:
             carried[name] = rec
             continue
-        flags = rec[0]
-        if "x" in flags:
-            state.marks[path] = Mark.DELETE
-            n_marks += 1
-        for ch in flags:
-            if ch in _UNFLAG:
-                state.selections[path] = _UNFLAG[ch]
-                n_sels += 1
-                break
+        n_marks += "x" in flags
+        n_sels += any(ch in _UNFLAG for ch in flags)
     return n_marks, n_sels, carried
 
 

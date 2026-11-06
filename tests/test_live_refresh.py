@@ -183,6 +183,31 @@ def test_a_folder_made_again_at_the_same_path_is_watched(win, photos, tmp_path):
     assert win.state.images == reopened(photos)
 
 
+def test_photos_back_in_the_folder_get_their_saved_marks(live, open_window, photos, tmp_path):
+    st = AppState.from_directory(photos)
+    marked, picked = st.images[1:3]
+    st.toggle_delete(marked)
+    st.toggle_select(picked, Mark.SELECT_B)
+    session.save(st)
+    for path in (marked, picked):
+        path.rename(tmp_path / path.name)   # moved out while the app was closed
+    win = open_window(photos)
+    assert {marked.name, picked.name} <= set(win._session_carried)
+    for path in (marked, picked):
+        (tmp_path / path.name).rename(path)
+    assert wait_for(lambda: len(win.state.images) == 6)
+    assert win.state.marks == {marked: Mark.DELETE}
+    assert win.state.selections == {picked: Mark.SELECT_B}
+    cell = next(c for c in win.thumb_bar._cells if c.path == picked)
+    assert cell._sel_mark is Mark.SELECT_B
+    win.state.toggle_select(marked, Mark.SELECT_A)
+    win._save_session()
+    again = AppState.from_directory(photos)
+    session.restore(again)
+    assert again.marks == {marked: Mark.DELETE}
+    assert again.selections == {marked: Mark.SELECT_A, picked: Mark.SELECT_B}
+
+
 @pytest.fixture
 def no_trash_dir(monkeypatch):
     monkeypatch.setattr(state, "send2trash", lambda p: Path(p).unlink())
