@@ -208,6 +208,12 @@ _SORT_NAMES = {   # header text; the default, name A-Z, shows none
     ("ext", False): "ext A-Z", ("ext", True): "ext Z-A",
 }
 
+# A keyboard sends Shift on its own before a capital, so a pending chord skips these
+_MODIFIER_KEYS = {
+    Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr,
+    Qt.Key.Key_Meta, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+}
+
 
 def _sorted(group: list[Entry]) -> list[Entry]:
     by, rev = settings.browser_sort, settings.browser_sort_reverse
@@ -727,7 +733,8 @@ class _BrowserBase(QWidget):
         if getattr(win, "_chord_prefix", None) and not self._filtering and not self._naming:
             win.keyPressEvent(event)
         elif self._pending_key is not None:
-            self._resolve_pending(key, event.text())
+            if key not in _MODIFIER_KEYS:
+                self._resolve_pending(key, event.text())
         elif self._naming:
             self._naming_key(key, event.text())
         elif self._filtering:

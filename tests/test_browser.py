@@ -36,8 +36,11 @@ def send(widget, key, text="", mods=NONE):
 
 
 def type_keys(widget, keys: str):
+    """Types like a keyboard: Shift goes down on its own before a capital."""
     for ch in keys:
-        send(widget, Qt.Key(ord(ch.upper())), ch)
+        if ch.isupper():
+            send(widget, Qt.Key.Key_Shift, mods=SHIFT)
+        send(widget, Qt.Key(ord(ch.upper())), ch, SHIFT if ch.isupper() else NONE)
 
 
 def wheel(folders, notches):
@@ -235,6 +238,17 @@ def test_o_waits_for_a_sort_key_and_escape_or_a_stray_key_drops_it(browser, tree
     type_keys(browser, "ox")
     assert browser._pending_key is None and not browser._pbar.isVisible()
     assert settings.browser_sort == "name" and listed(browser) == ["alpha", "beta", "gamma"]
+    assert browser.parent().keys == []
+
+
+@pytest.mark.parametrize("prefix", ["o", "m", "'"])
+def test_a_modifier_pressed_on_its_own_keeps_the_chord_waiting(browser, tree, prefix):
+    type_keys(browser, prefix)
+    for key, mods in ((Qt.Key.Key_Shift, SHIFT), (Qt.Key.Key_Control, CTRL),
+                      (Qt.Key.Key_Alt, Qt.KeyboardModifier.AltModifier),
+                      (Qt.Key.Key_Meta, Qt.KeyboardModifier.MetaModifier)):
+        send(browser, key, mods=mods)
+    assert browser._pending_key == prefix and not browser._naming
     assert browser.parent().keys == []
 
 
