@@ -282,3 +282,9 @@ def test_new_photos_in_a_tree_join_their_folder_band(folder, monkeypatch):
     st.add_images([late, fresh, stale])
     assert st.images == [fresh, old[3], old[2], late, old[1], old[0], stale]
 
+
+def test_the_folders_a_walk_looks_in_include_empty_ones(tree):
+    (tree / "empty").mkdir()
+    walked = {p.relative_to(tree).as_posix() for p in state.list_folders(tree, True)}
+    assert walked == {".", "empty", "round-1", "round-2", "round-2/deeper"}
+    assert state.list_folders(tree) == [tree]

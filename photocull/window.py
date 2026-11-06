@@ -36,7 +36,7 @@ from .loader import ImageLoader
 from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
-from .state import DEFAULT_SORT, AppState, Mark, SortKey, in_tree
+from .state import DEFAULT_SORT, AppState, Mark, SortKey, in_tree, list_folders, list_images
 from .thumb_bar import ThumbBar
 
 
@@ -1013,6 +1013,7 @@ class MainWindow(QMainWindow):
         self._folder_check.setInterval(FOLDER_CHECK_MS)
         self._folder_check.timeout.connect(self._check_folders)
         self._folder_ids: dict[str, tuple] = {}   # watched folder -> the directory it was then
+        self._walked: list[str] = []   # the folders the last listing looked in
         self._listed_id: tuple | None = None   # the open folder's directory when last listed
         self._arriving: dict[Path, tuple] = {}   # new file -> (stat last seen, since when)
         self._session_carried: dict = {}
@@ -2088,17 +2089,20 @@ class MainWindow(QMainWindow):
     # ── live refresh ──────────────────────────────────────────────────────────
 
     def _watch_folder(self, listed: bool = True) -> bool:
-        """Watch the open folder and every photo's own folder, so files that
-        come and go in a subfolder open are seen too. True when a folder
-        got watched that was not before. `listed` says the open folder was
-        just listed, so the directory now at its path is the one shown."""
+        """Watch every folder the listing looks in, in a subfolder open the
+        ones with no photos yet too, and every photo's own folder. True when
+        a folder got watched that was not before. `listed` says the open
+        folder was just listed, so the directory now at its path is the one
+        shown, and its folders are walked again."""
         if not settings.live_refresh:
             return False
         if listed:
             self._listed_id = _dir_id(str(self.state.directory))
+            walked = list_folders(self.state.directory, self.state.recursive)
+            self._walked = [str(d) for d in walked]
         if not self._folder_check.isActive():
             self._folder_check.start()
-        want = {str(self.state.directory)}
+        want = {str(self.state.directory), *self._walked}
         want.update(str(p.parent) for p in self.state.full_images or self.state.images)
         ids = {d: _dir_id(d) for d in want}
         have = set(self._folder_watch.directories())
@@ -2146,7 +2150,7 @@ class MainWindow(QMainWindow):
         if not os.access(directory, os.R_OK | os.X_OK):
             return   # unmounted or gone: no sign that any photo left
         here = _dir_id(str(directory))
-        listed = AppState.from_directory(directory).images
+        listed = list_images(directory, self.state.recursive)
         swapped = here != self._listed_id
         if not listed and swapped:
             return   # the bare mount point an unmount leaves, or an empty folder made in its place
@@ -2165,10 +2169,10 @@ class MainWindow(QMainWindow):
         ready = self._settled([p for p in listed if p not in known])
         if ready:
             self._files_arrived(ready)
-        if gone or ready:
-            self._watch_folder()
-        if self._arriving:
-            self._relist_timer.start()   # look again at the ones still being written
+        # A folder new to the watch may have had files land in it after the
+        # walk; look again, as for the ones still being written.
+        if self._watch_folder() or self._arriving:
+            self._relist_timer.start()
 
     def _settled(self, paths: list) -> list:
         """The new files done being written: the same size and mtime as on the

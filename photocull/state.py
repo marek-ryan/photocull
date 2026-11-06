@@ -143,23 +143,34 @@ def _insert_banded(target: list[Path], paths, key_fn) -> None:
         target[i:i] = group
 
 
-def list_images(directory: Path, recursive: bool = False) -> list[Path]:
-    """Photos in `directory`, and with `recursive` in every folder below it.
-    Symlinked folders are not followed, so a link back up the tree can't loop.
-    An unreadable folder lists nothing rather than failing the walk."""
-    found = []
+def _walk(directory: Path, recursive: bool):
+    """(folder, file names) for `directory`, and with `recursive` for every
+    folder below it. Symlinked folders are not followed, so a link back up
+    the tree can't loop. An unreadable folder is skipped, not a failure."""
     for root, dirs, files in os.walk(directory):
         if not settings.show_hidden:
             dirs[:] = [d for d in dirs if not settings.is_hidden(Path(d))]
+        yield Path(root), files
+        if not recursive:
+            break
+
+
+def list_images(directory: Path, recursive: bool = False) -> list[Path]:
+    """Photos in `directory`, and with `recursive` in every folder below it."""
+    found = []
+    for root, files in _walk(directory, recursive):
         for name in files:
-            path = Path(root, name)
+            path = root / name
             if (path.suffix.lower() in SUPPORTED_EXTS
                     and (settings.show_hidden or not settings.is_hidden(path))
                     and path.is_file()):
                 found.append(path)
-        if not recursive:
-            break
     return found
+
+
+def list_folders(directory: Path, recursive: bool = False) -> list[Path]:
+    """The folders `list_images` looks in, the ones with no photos too."""
+    return [root for root, _ in _walk(directory, recursive)]
 
 
 def in_tree(path: Path, root: Path) -> bool:

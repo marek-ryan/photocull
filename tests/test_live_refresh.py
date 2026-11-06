@@ -56,8 +56,8 @@ def win(live, open_window, photos):
     return open_window(photos)
 
 
-def reopened(folder: Path) -> list[Path]:
-    return AppState.from_directory(folder).images
+def reopened(folder: Path, recursive: bool = False) -> list[Path]:
+    return AppState.from_directory(folder, recursive).images
 
 
 def strip(win) -> list[Path]:
@@ -452,3 +452,56 @@ def test_the_strip_does_not_slide_when_photos_land_before_its_view(live, open_wi
     QApplication.processEvents()
     assert bar.value() == 0 and cells[0].path.name == "IMG_top.jpg"
     win.hide()
+
+
+@pytest.fixture
+def rounds(folder, monkeypatch):
+    """Two rounds of shots for a subfolder open, round-2 the newer, a folder
+    with no photos yet and a hidden one."""
+    monkeypatch.setattr(settings, "group_mode", "folder")
+    monkeypatch.setattr(settings, "date_source", "capture")
+    monkeypatch.setattr(settings, "show_hidden", False)
+    for r, rnd in enumerate(("round-1", "round-2")):
+        (folder / rnd).mkdir()
+        for i in range(2):
+            shot(folder / rnd, f"A-{i}.jpg", r * 10 + i * 2)
+    (folder / "empty").mkdir()
+    (folder / ".drafts").mkdir()
+    session.forget(folder, recursive=True)
+    return folder
+
+
+def bands(images: list[Path]) -> list[Path]:
+    """Each folder once, in list order, when its photos sit together."""
+    return [p.parent for i, p in enumerate(images)
+            if i == 0 or images[i - 1].parent != p.parent]
+
+
+def test_a_new_photo_in_a_subfolder_of_a_tree_open_shows_up(live, open_window, rounds):
+    win = open_window(rounds, recursive=True)
+    new = shot(rounds / "round-1", "B.jpg", 5)
+    assert wait_for(lambda: new in win.state.images)
+    assert win.state.images == reopened(rounds, recursive=True)
+    assert strip(win) == win.state.images
+
+
+def test_a_tree_open_watches_its_empty_subfolders_too(live, open_window, rounds):
+    win = open_window(rounds, recursive=True)
+    watched = set(win._folder_watch.directories())
+    assert str(rounds / "empty") in watched and str(rounds / ".drafts") not in watched
+    new = shot(rounds / "empty", "A.jpg", 30)
+    assert wait_for(lambda: new in win.state.images)
+    assert win.state.images == reopened(rounds, recursive=True)
+
+
+@pytest.mark.parametrize("settle", [True, False])
+def test_a_photo_in_a_brand_new_subfolder_shows_up(live, open_window, rounds, settle):
+    win = open_window(rounds, recursive=True)
+    deeper = rounds / "round-3" / "deeper"
+    deeper.mkdir(parents=True)
+    if settle:   # made empty, filled once the watch is on it
+        assert wait_for(lambda: str(deeper) in win._folder_watch.directories())
+    new = shot(deeper, "A.jpg", 30)
+    assert wait_for(lambda: new in win.state.images)
+    assert win.state.images == reopened(rounds, recursive=True)
+    assert bands(win.state.images)[0] == deeper and strip(win) == win.state.images
