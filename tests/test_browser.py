@@ -13,6 +13,7 @@ from conftest import save_photo, scene
 
 NONE = Qt.KeyboardModifier.NoModifier
 CTRL = Qt.KeyboardModifier.ControlModifier
+SHIFT = Qt.KeyboardModifier.ShiftModifier
 
 KINDS = {"sidebar": (FileBrowserWidget, 260), "overlay": (ThreePaneBrowser, 900)}
 
@@ -673,3 +674,12 @@ def test_the_overlay_takes_keys_the_window_forwards(win, folder):
     win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_J, NONE, "j"))
     assert win._embedded_browser._current == folder
     assert hovered(win._embedded_browser) == folder / "b"
+
+
+def test_tab_in_the_sidebar_leaves_the_panels_behind_it_alone(win):
+    win._set_mode(2)
+    win._set_active(0)
+    win._open_sidebar()
+    for key, mods in ((Qt.Key.Key_Tab, NONE), (Qt.Key.Key_Backtab, SHIFT)):
+        send(win._sidebar, key, mods=mods)
+        assert win.active_panel == 0 and win._sidebar_has_focus()

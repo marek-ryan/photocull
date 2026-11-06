@@ -595,6 +595,8 @@ class _BrowserBase(QWidget):
         elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in (
                 Qt.Key.Key_H, Qt.Key.Key_J, Qt.Key.Key_K, Qt.Key.Key_L):
             event.ignore()   # the window's: hidden files on h, pane focus on the rest
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            pass   # kept, or the window would cycle the panels behind the browser
         elif key in self._keys:
             self._keys[key]()
         else:
