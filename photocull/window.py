@@ -360,7 +360,9 @@ class HelpOverlay(_BaseOverlay):
             ("um{c}",        "delete mark"),
             ("\'\'",           "jump to prev location"),
             ("gh",           "go to home dir"),
-            ("/",            "filter entries"),
+            ("f (in browser)", "filter entries by name"),
+            ("/ (in browser)", "find folders, images below"),
+            ("Ctrl+j/k · Ctrl+n/p · ↑ ↓", "move in find results"),
             ("on om os oe",  "sort: name, modified, size, ext"),
             ("oN oM oS oE",  "same sort the other way round"),
             ("or",           "reverse the sort"),
@@ -3348,6 +3350,7 @@ class MainWindow(QMainWindow):
             settings.set_last_dir(self.state.directory)
         count = self.state.delete_count()
         if not count:
+            self._stop_walks()
             event.accept()
             return
         box = QMessageBox(self)
@@ -3383,4 +3386,10 @@ class MainWindow(QMainWindow):
                 self._flash(f"{len(failed)} could not be trashed — still marked.", 6000)
                 event.ignore()
                 return
+        self._stop_walks()
         event.accept()
+
+    def _stop_walks(self) -> None:
+        # Only on an accepted close: a canceled quit keeps the find going.
+        for browser in (self._sidebar, self._embedded_browser):
+            browser.stop_walk()

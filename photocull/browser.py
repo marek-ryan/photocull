@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .exif import _EXIF_EXTS
+from .finder import Finder, Search
 from .state import SUPPORTED_EXTS, trash
 from . import paths, settings, theme
 
@@ -295,7 +296,8 @@ def _sort_entries(entries: list[Entry]) -> list[Entry]:
 class _Row(NamedTuple):
     text: str
     count: int = 0      # image count, drawn as a badge when > 0
-    kind: str = "dir"   # dir | file | up (the ../ row) | here (current dir) | summary
+    kind: str = "dir"   # dir | file | up (../) | here (current dir) | summary | found_dir | found_image
+    marks: tuple[int, ...] = ()   # characters a find matched
 
 
 _ALIGN = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -385,6 +387,13 @@ class _FolderList(QAbstractScrollArea):
     def _scrolled_by_hand(self, _action: int) -> None:
         self._shown = -1   # a resize now keeps the user's scroll, as QScrollArea did
 
+    def view(self) -> tuple[int, int]:
+        return self.verticalScrollBar().value(), self._shown
+
+    def restore_view(self, view: tuple[int, int]) -> None:
+        value, self._shown = view
+        self.verticalScrollBar().setValue(value)
+
     def _content_height(self) -> int:
         if self._rows:
             return 2 * self._TOP + len(self._rows) * self.ROW_H
@@ -436,6 +445,9 @@ class _FolderList(QAbstractScrollArea):
         if row.kind == "summary":
             self._text(p, QRect(0, y, width, self.ROW_H), 13, theme.accent_hex, row.text)
             return
+        if row.kind in ("found_dir", "found_image"):
+            self._paint_found(p, row, y, width)
+            return
 
         lit = row.count > 0
         if row.kind == "file":
@@ -474,6 +486,30 @@ class _FolderList(QAbstractScrollArea):
         self._text(p, QRect(x + 5 + indent // 2, y + 2, w - 10 - indent // 2, self.ROW_H - 4),
                    10, theme.accent_hex, text)
         return x
+
+    def _paint_found(self, p: QPainter, row: _Row, y: int, width: int) -> None:
+        """A path below the folder, cut from the left to fit, its matched letters lit."""
+        if row.kind == "found_dir":
+            glyph, glyph_c, text_c = "▶", theme.accent_hex, theme.fg_dir_hex
+        else:
+            glyph, glyph_c, text_c = "▪", theme.fg_thumb_hex, theme.fg_thumb_hex
+        x = 10
+        glyph_w = _width(10, glyph)
+        self._text(p, QRect(x, y, glyph_w, self.ROW_H), 10, glyph_c, glyph)
+        x += glyph_w + self._gap
+        fm = _metrics(14)
+        text = fm.elidedText(row.text, Qt.TextElideMode.ElideLeft, width - 8 - x)
+        cut = len(row.text) - len(text) + 1 if text != row.text else 0
+        lit = {i - cut + (1 if cut else 0) for i in row.marks if i >= cut}
+        start = 0
+        for i in range(1, len(text) + 1):
+            if i == len(text) or (i in lit) != (start in lit):
+                part = text[start:i]
+                w = fm.horizontalAdvance(part)
+                self._text(p, QRect(x, y, w + 1, self.ROW_H), 14,
+                           theme.accent_hex if start in lit else text_c, part)
+                x += w
+                start = i
 
     def _paint_note(self, p: QPainter, y: int, width: int) -> None:
         text, px, pad = self._note
@@ -679,6 +715,8 @@ class _MarksPopup(QWidget):
 
 # ── Browser base ──────────────────────────────────────────────────────────────
 
+_FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}   # with Ctrl
+
 class _BrowserBase(QWidget):
     """
     State, keys and the header/prompt bars shared by both browsers.
@@ -695,7 +733,8 @@ class _BrowserBase(QWidget):
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       um{c}    delete mark
       n        new directory
-      /        start name filter
+      f        filter this folder by name
+      /        find folders and images below this folder
       Esc / q  emit dismissed
     """
 
@@ -736,6 +775,18 @@ class _BrowserBase(QWidget):
         self._pending_key: str | None = None
         self._naming = False
         self._new_name = ""
+        self._finding = False
+        self._search: Search | None = None
+        self._hits = []
+        self._hit = 0
+        self._list_view = (0, -1)   # the folder list's scroll, put back when the find ends
+        self._finder = Finder(self)
+        self._finder.grew.connect(self._found_more)
+        self._finder.finished.connect(self._found_more)
+        self._find_timer = QTimer(self)
+        self._find_timer.setSingleShot(True)
+        self._find_timer.setInterval(80)   # a walk streams faster than it is worth redrawing
+        self._find_timer.timeout.connect(lambda: self._show_found(keep=True))
         self._keys = {
             Qt.Key.Key_J: lambda: self._move_cursor(1),
             Qt.Key.Key_Down: lambda: self._move_cursor(1),
@@ -754,7 +805,8 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Apostrophe: lambda: self._set_pending("'"),
             Qt.Key.Key_U: lambda: self._set_pending('u'),
             Qt.Key.Key_N: self._start_new_dir,
-            Qt.Key.Key_Slash: self._start_filter,
+            Qt.Key.Key_F: self._start_filter,
+            Qt.Key.Key_Slash: self._start_find,
         }
         self._shift_keys = {
             Qt.Key.Key_H: lambda: self._history_step(-1),
@@ -768,6 +820,8 @@ class _BrowserBase(QWidget):
     # ── public ────────────────────────────────────────────────────────────────
 
     def set_mode(self, mode: str) -> None:
+        if self._finding:
+            self._end_find()   # pick mode finds folders only
         changed = mode != self._mode
         self._mode = mode
         self._update_header()
@@ -779,26 +833,39 @@ class _BrowserBase(QWidget):
             self._render()
 
     def set_directory(self, path: Path) -> None:
-        if path.is_dir():
-            self._navigate(path)
+        if not path.is_dir():
+            return
+        # The same folder again is a relist, e.g. after a hidden toggle: find again
+        query = self._search.query if self._finding and path == self._current else None
+        self._navigate(path)
+        if query is not None:
+            self._start_find(query)
 
     def restyle(self) -> None:
         self._update_header()
         self._render()
+        if self._finding:
+            self._show_found(keep=True)
+
+    def stop_walk(self) -> None:
+        """A walk still running when the interpreter tears down aborts the process."""
+        self._finder.stop()
+        self._finder.wait(5000)
 
     def owns_next_key(self) -> bool:
-        """A pending key, the filter or the name prompt waits for the next key."""
-        return self._pending_key is not None or self._filtering or self._naming
+        """A pending key, the filter, the finder or the name prompt waits for the next key."""
+        return self._pending_key is not None or self._filtering or self._naming or self._finding
 
     def resort(self) -> None:
         """Re-order the list in the current sort, the cursor kept on its entry."""
-        entry = self._hovered()
+        entry = self._entries[self._filtered[self._cursor]] if self._filtered else None
         self._entries = _sort_entries(self._entries)
         self._apply_filter()
         if entry:
             self._hover(entry.path)
         self._update_header()
-        self._render()
+        if not self._finding:   # the listing shows the new order once the find ends
+            self._render()
 
     # ── subclass hooks ────────────────────────────────────────────────────────
 
@@ -818,6 +885,13 @@ class _BrowserBase(QWidget):
 
     def _cursor_moved(self) -> None:
         raise NotImplementedError
+
+    def _list_pane(self) -> _FolderList:
+        """The list the cursor moves in, which a find fills with its results."""
+        raise NotImplementedError
+
+    def _preview_hit(self) -> None:
+        """Follow the hovered entry, where a pane shows it."""
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -848,13 +922,27 @@ class _BrowserBase(QWidget):
         self._fbar, fl = self._bar(26, theme.bg_overlay)
         self._fbar.hide()
         fl.setSpacing(4)
-        sl = QLabel("/")
+        sl = QLabel("filter")
         sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
         self._ftxt = QLabel("")
         self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
         self._ftxt.setMinimumWidth(0)
         fl.addWidget(sl)
         fl.addWidget(self._ftxt, 1)
+
+        self._sbar, fl = self._bar(26, theme.bg_overlay)
+        self._sbar.hide()
+        fl.setSpacing(4)
+        sl = QLabel("/")
+        sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
+        self._stxt = QLabel("")
+        self._stxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
+        self._stxt.setMinimumWidth(0)
+        self._sinfo = QLabel("")
+        self._sinfo.setStyleSheet(f"color:{self._DIM};font:12px 'JetBrains Mono';")
+        fl.addWidget(sl)
+        fl.addWidget(self._stxt, 1)
+        fl.addWidget(self._sinfo)
 
         self._nbar, nl = self._bar(26, theme.bg_overlay)
         self._nbar.hide()
@@ -890,6 +978,7 @@ class _BrowserBase(QWidget):
         self._hdr = hdr
         root.addWidget(hdr)
         root.addWidget(self._fbar)
+        root.addWidget(self._sbar)
         root.addWidget(self._pbar)
         root.addWidget(self._nbar)
         root.addWidget(self._build_body(), 1)
@@ -899,6 +988,10 @@ class _BrowserBase(QWidget):
     def hideEvent(self, event) -> None:
         self._marks_panel.hide()   # it lives on the window, not inside the browser
         super().hideEvent(event)
+        if not event.spontaneous():
+            if self._finding:
+                self._end_find()
+            self._finder.stop()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -936,7 +1029,12 @@ class _BrowserBase(QWidget):
         self._filtering = False
         self._pending_key = None
         self._naming = False
+        self._finding = False
+        self._search = None
+        self._hits = []
+        self._find_timer.stop()
         self._fbar.hide()
+        self._sbar.hide()
         self._pbar.hide()
         self._nbar.hide()
         self._marks_panel.hide()
@@ -978,6 +1076,12 @@ class _BrowserBase(QWidget):
                 return
 
     def _hovered(self) -> Entry | None:
+        if self._finding:
+            if not self._hits:
+                return None
+            hit = self._hits[self._hit]
+            path = self._current / hit.path
+            return Entry(path, _image_count(path) if hit.is_dir else 0, hit.is_dir)
         return self._entries[self._filtered[self._cursor]] if self._filtered else None
 
     @staticmethod
@@ -996,13 +1100,16 @@ class _BrowserBase(QWidget):
         # A z chord armed in the main window owns the next key — otherwise zm
         # would be eaten here as "set mark" and leave the browser waiting.
         win = self.window()
-        if getattr(win, "_chord_prefix", None) and not self._filtering and not self._naming:
+        if (getattr(win, "_chord_prefix", None) and not self._filtering
+                and not self._naming and not self._finding):
             win.keyPressEvent(event)
         elif self._pending_key is not None:
             if key not in _MODIFIER_KEYS:
                 self._resolve_pending(key, event.text())
         elif self._naming:
             self._naming_key(key, event.text())
+        elif self._finding:
+            self._find_key(event)
         elif self._filtering:
             self._filter_key(key, event.text())
         elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in (
@@ -1058,6 +1165,104 @@ class _BrowserBase(QWidget):
     def _refilter(self) -> None:
         self._apply_filter()
         self._render_list()
+
+    # ── find ──────────────────────────────────────────────────────────────────
+
+    def _find_key(self, event: QKeyEvent) -> None:
+        key, text, mods = event.key(), event.text(), event.modifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            # Only Ctrl+H goes on, to show hidden files and find again. The
+            # window would take any other Ctrl key as a bare one on the photo.
+            if key in _FIND_STEPS:
+                self._move_hit(_FIND_STEPS[key])
+            elif key == Qt.Key.Key_H and not mods & Qt.KeyboardModifier.ShiftModifier:
+                event.ignore()
+        elif key == Qt.Key.Key_Escape:
+            self._end_find()
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._open_hit()
+        elif key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            self._move_hit(1 if key == Qt.Key.Key_Down else -1)
+        elif key == Qt.Key.Key_Backspace:
+            if self._search.query:
+                self._set_find(self._search.query[:-1])
+            else:
+                self._end_find()
+        elif text and text.isprintable():
+            self._set_find(self._search.query + text)
+
+    def _start_find(self, query: str = "") -> None:
+        self._finding = True
+        self._list_view = self._list_pane().view()
+        index = self._finder.open(self._current, settings.show_hidden)
+        self._search = Search(index, dirs_only=self._mode != "open")
+        self._sbar.show()
+        self._set_find(query)
+
+    def _set_find(self, query: str) -> None:
+        self._search.set_query(query)
+        self._stxt.setText(query)
+        self._show_found()
+
+    def _found_more(self) -> None:
+        if not self._finding:
+            return
+        if self._finder.searching:
+            if not self._find_timer.isActive():
+                self._find_timer.start()
+        else:
+            self._find_timer.stop()
+            self._show_found(keep=True)
+
+    def _show_found(self, keep: bool = False) -> None:
+        """Keep holds the cursor on its hit while the walk adds more."""
+        if not self._finding:
+            return
+        shown = self._hits[self._hit].path if self._hits else None
+        held = shown if keep else None
+        self._search.sync()
+        self._hits = self._search.top()
+        self._hit = next((i for i, h in enumerate(self._hits) if h.path == held), 0)
+        searching = self._finder.searching
+        rows = [_Row(h.path + "/" if h.is_dir else h.path,
+                     kind="found_dir" if h.is_dir else "found_image", marks=h.marks)
+                for h in self._hits]
+        note = ("  searching…" if searching else "  no match", 14, 8)
+        self._list_pane().set_rows(rows, self._hit, note)
+        self._list_pane().scroll_to(self._hit)
+        count = f"{self._search.count:,}"
+        self._sinfo.setText(f"{count}  searching…" if searching else count)
+        if not self._hits or self._hits[self._hit].path != shown:
+            self._preview_hit()   # a pane's preview can cost a scan of each subfolder
+
+    def _move_hit(self, step: int) -> None:
+        hit = max(0, min(self._hit + step, len(self._hits) - 1))
+        if self._hits and hit != self._hit:
+            self._hit = hit
+            self._list_pane().set_cursor(hit)
+            self._preview_hit()
+
+    def _open_hit(self) -> None:
+        if not self._hits:
+            return
+        hit = self._hits[self._hit]
+        path = self._current / hit.path
+        if not path.exists():
+            return   # gone since the walk
+        if hit.is_dir:
+            self._navigate(path)
+        else:
+            self._end_find()
+            self.directory_selected.emit(path)
+
+    def _end_find(self) -> None:
+        self._finding = False
+        self._search = None
+        self._hits = []
+        self._find_timer.stop()
+        self._sbar.hide()
+        self._render()
+        self._list_pane().restore_view(self._list_view)
 
     def _move_cursor(self, step: int) -> None:
         if not self._filtered:
@@ -1243,8 +1448,8 @@ class FileBrowserWidget(_BrowserBase):
     _MARKS_SPAN = True
 
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k move  ↵ open here  e child  ↵/l/e image  "
-              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  / filter  "
-              "zh hidden  Esc/q close")
+              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  f filter  "
+              "/ find  zh hidden  Esc/q close")
     _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
 
     def _build_body(self) -> QWidget:
@@ -1265,6 +1470,9 @@ class FileBrowserWidget(_BrowserBase):
     def _cursor_moved(self) -> None:
         self._list.set_cursor(self._cursor)
 
+    def _list_pane(self) -> _FolderList:
+        return self._list
+
 
 # ── 3-pane file browser (overlay) ────────────────────────────────────────────
 
@@ -1273,7 +1481,7 @@ class ThreePaneBrowser(_BrowserBase):
     Ranger-style 3-pane directory browser for the main overlay.
 
     Left pane:   parent directory, current dir highlighted.
-    Center pane: current directory, fully interactive (cursor, filter).
+    Center pane: current directory, fully interactive (cursor, filter, find results).
     Right pane:  the hovered folder's contents, or the hovered image.
     """
 
@@ -1281,8 +1489,8 @@ class ThreePaneBrowser(_BrowserBase):
     _PAD = 12
     _HDR_GAP = 10
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  ↵/l/e image  "
-              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  / filter  "
-              "zh hidden  Esc/q close")
+              "o sort  m{c} mark  um{c} unmark  '{c} jump  '' prev  gh home  f filter  "
+              "/ find  zh hidden  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
@@ -1355,6 +1563,12 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _cursor_moved(self) -> None:
         self._center.set_cursor(self._cursor)
+        self._rebuild_right()
+
+    def _list_pane(self) -> _FolderList:
+        return self._center
+
+    def _preview_hit(self) -> None:
         self._rebuild_right()
 
     def _refilter(self) -> None:

@@ -47,7 +47,7 @@ def type_keys(widget, keys: str):
 
 def filter_by(browser, text: str):
     """Narrows the list by name, through whichever key starts the filter."""
-    send(browser, Qt.Key.Key_Slash, "/")
+    send(browser, Qt.Key.Key_F, "f")
     type_keys(browser, text)
 
 
@@ -359,10 +359,10 @@ def test_j_and_k_move_the_cursor_and_stop_at_the_ends(browser, tree):
     assert browser._cursor == 0
 
 
-def test_slash_filters_by_name_and_escape_clears_it(browser, tree):
+def test_f_filters_by_name_and_escape_clears_it(browser, tree):
     (tree / "Amber").mkdir()
     browser.set_directory(tree)
-    send(browser, Qt.Key.Key_Slash, "/")
+    send(browser, Qt.Key.Key_F, "f")
     type_keys(browser, "aM")
     assert listed(browser) == ["Amber", "gamma"] and browser._current == tree
     assert not browser._pending_key
@@ -376,7 +376,7 @@ def test_slash_filters_by_name_and_escape_clears_it(browser, tree):
 
 
 def test_enter_keeps_the_filter_until_the_folder_changes(browser, tree):
-    send(browser, Qt.Key.Key_Slash, "/")
+    send(browser, Qt.Key.Key_F, "f")
     type_keys(browser, "am")
     send(browser, Qt.Key.Key_Return)
     assert not browser._filtering and listed(browser) == ["gamma"]
@@ -389,7 +389,7 @@ def test_a_filter_that_hides_the_hovered_folder_moves_the_cursor_onto_a_match(br
     opened = []
     browser.directory_selected.connect(opened.append)
     hover(browser, tree / "gamma")
-    send(browser, Qt.Key.Key_Slash, "/")
+    send(browser, Qt.Key.Key_F, "f")
     type_keys(browser, "al")
     send(browser, Qt.Key.Key_Return)
     assert hovered(browser) == tree / "alpha" and cursor_on_screen(browser)
@@ -398,7 +398,7 @@ def test_a_filter_that_hides_the_hovered_folder_moves_the_cursor_onto_a_match(br
 
 
 def test_a_relist_closes_the_filter_prompt(browser, tree):
-    send(browser, Qt.Key.Key_Slash, "/")
+    send(browser, Qt.Key.Key_F, "f")
     type_keys(browser, "in")
     browser.set_directory(tree / "gamma")
     assert not browser._filtering and not browser._fbar.isVisible()
@@ -983,7 +983,7 @@ def test_a_list_scrolled_by_hand_stays_put_when_a_bar_opens_or_the_window_resize
                     (Qt.Key.Key_Apostrophe, "'"), (Qt.Key.Key_Escape, ""),
                     (Qt.Key.Key_G, "g"), (Qt.Key.Key_Escape, ""),
                     (Qt.Key.Key_N, "n"), (Qt.Key.Key_Escape, ""),
-                    (Qt.Key.Key_Slash, "/")):
+                    (Qt.Key.Key_F, "f")):
         send(browser, key, ch)
         settle()
         assert bar.value() == scrolled
@@ -1101,7 +1101,7 @@ def test_sidebar_pick_mode_e_on_the_parent_row_goes_up(browser, tree):
 
 @sidebar_only
 def test_sidebar_filter_keeps_the_parent_row(browser, tree):
-    send(browser, Qt.Key.Key_Slash, "/")
+    send(browser, Qt.Key.Key_F, "f")
     type_keys(browser, "zzz")
     assert listed(browser) == [] and len(browser._filtered) == 1
 
