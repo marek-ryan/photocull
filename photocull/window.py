@@ -2033,6 +2033,7 @@ class MainWindow(QMainWindow):
         for path in moved:
             self.loader.invalidate(path)
             self.loader.invalidate(self._op_dest / path.name)
+        self._list_landed([self._op_dest / p.name for p in moved])
         self._refresh_file_selection()
         verb = "Moved" if op == "move" else "Copied"
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
@@ -2046,6 +2047,22 @@ class MainWindow(QMainWindow):
         if moved:
             msg += "  Ctrl+U undoes it."
         self._flash(msg, 5000)
+
+    def _lists(self, path: Path) -> bool:
+        """Whether a fresh listing of the open folder would hold `path`."""
+        root = self.state.directory
+        return in_tree(path, root) if self.state.recursive else path.parent == root
+
+    def _list_landed(self, landed: list) -> None:
+        """Photos a move or copy put inside the open folder join its list, the
+        full one while a focus is on."""
+        st = self.state
+        shown = st.full_images if st.full_images is not None else st.images
+        listed = set(shown)
+        new = [p for p in dict.fromkeys(landed) if p not in listed and self._lists(p)]
+        if new:
+            shown.extend(new)
+            self._resort(st.sort_key)
 
     # ── session persistence ───────────────────────────────────────────────────
 
@@ -2380,9 +2397,7 @@ class MainWindow(QMainWindow):
         gone = {(it.src if forward else it.dst) for it in ok}
         if rec.kind == "move" or (rec.kind == "copy" and not forward):
             self.state.remove_images(gone)
-        root = self.state.directory
-        here = [p for p in landed if p not in self.state.images
-                and (p.is_relative_to(root) if self.state.recursive else p.parent == root)]
+        here = [p for p in landed if p not in self.state.images and self._lists(p)]
         if here:
             self.state.images.extend(here)
             if self.state.full_images is not None:

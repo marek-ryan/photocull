@@ -325,7 +325,7 @@ def test_a_move_into_the_folder_a_file_already_sits_in_leaves_it_be(win, tree):
     win._execute_file_op(tree / "round-1", "move", Mark.SELECT_A)
     settle(win)
     assert stays.exists() and stays in win.state.images
-    assert (tree / "round-1" / "top.png").exists() and top not in win.state.images
+    assert (tree / "round-1" / "top.png") in win.state.images and top not in win.state.images
     assert "failed" not in win._status.currentMessage()
     assert [it.src for it in win._history.peek_undo().items] == [top]
 
@@ -412,3 +412,31 @@ def test_a_new_file_in_a_subfolder_reloads_the_tree_on_it(win, tree):
     win.load_path(new)
     assert win.state.recursive and len(win.state.images) == 8
     assert shown(win) == new
+
+
+def test_a_move_or_copy_inside_the_tree_lists_the_photo_where_it_lands(win, tree):
+    top = tree / "top.png"
+    win.state.toggle_select(top, Mark.SELECT_A)
+    win._execute_file_op(tree / "round-1", "move", Mark.SELECT_A)
+    settle(win)
+    assert tree / "round-1" / "top.png" in win.state.images and len(win.state.images) == 7
+    one = tree / "round-1" / "A-1-morning.png"
+    win.state.toggle_select(one, Mark.SELECT_B)
+    win._execute_file_op(tree, "copy", Mark.SELECT_B)
+    settle(win)
+    assert tree / "A-1-morning.png" in win.state.images and one in win.state.images
+    assert len(win.state.images) == 8
+    assert shown(win) == tree / "round-2" / "C-3-night.png"   # the panel keeps its photo
+
+
+def test_a_photo_landing_in_the_tree_while_focused_joins_the_full_list(win, tree):
+    top, two = tree / "top.png", tree / "round-2" / "B-2-noon.png"
+    win.state.toggle_select(top, Mark.SELECT_A)
+    win.state.toggle_select(two, Mark.SELECT_B)
+    win._enter_focus(Mark.SELECT_B)
+    win._execute_file_op(tree / "round-1", "move", Mark.SELECT_A)
+    settle(win)
+    landed = tree / "round-1" / "top.png"
+    assert win.state.images == [two] and landed in win.state.full_images
+    win._exit_focus()
+    assert landed in win.state.images and len(win.state.images) == 7
