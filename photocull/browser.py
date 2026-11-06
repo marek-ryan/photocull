@@ -10,12 +10,12 @@ from typing import NamedTuple
 
 from PIL import Image
 from PyQt6.QtCore import (
-    Qt, QEvent, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer, pyqtSignal,
+    Qt, QEvent, QFileSystemWatcher, QObject, QPoint, QRect, QRectF, QRunnable, QSize, QTimer,
+    pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
-    QAbstractScrollArea, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QVBoxLayout,
-    QWidget,
+    QAbstractScrollArea, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .exif import _EXIF_EXTS
@@ -190,6 +190,11 @@ def _image_count(path: Path) -> int:
             return sum(1 for e in it if settings.visible(e) and _is_image(e))
     except OSError:
         return 0
+
+
+def _counted(dirs: list[Path], count: bool) -> list[Entry]:
+    """Folder entries, with their image counts only when asked: each costs a scan."""
+    return [Entry(d, _image_count(d) if count else 0) for d in dirs]
 
 
 def _size_text(size: int) -> str:
@@ -388,8 +393,11 @@ class _FolderList(QAbstractScrollArea):
         return self.verticalScrollBar().value(), self._shown
 
     def restore_view(self, view: tuple[int, int]) -> None:
-        value, self._shown = view
+        value, shown = view
         self.verticalScrollBar().setValue(value)
+        self._shown = -1
+        if shown >= 0:
+            self.scroll_to(shown)   # a relist may have moved its row
 
     def _content_height(self) -> int:
         if self._rows:
@@ -522,8 +530,45 @@ class _FolderList(QAbstractScrollArea):
         p.drawText(rect, _ALIGN, text)
 
 
+class _Elided(QLabel):
+    """
+    One line cut to the room it has, so a long one never widens the window.
+    text() keeps the whole line; QLabel.text() is what is shown.
+    """
+
+    def __init__(self, text: str = "", mode=Qt.TextElideMode.ElideRight):
+        super().__init__()
+        self._mode = mode
+        self._full = ""
+        self.setText(text)
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text: str) -> None:
+        self._full = text
+        self._fit()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(1, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        self.ensurePolished()
+        fm = self.fontMetrics()
+        room = self.contentsRect().width() - fm.horizontalAdvance("x")   # QLabel's indent
+        shown = self._full
+        if fm.horizontalAdvance(shown) > room:
+            shown = fm.elidedText(shown, self._mode, max(0, room))
+        if shown != QLabel.text(self):
+            super().setText(shown)
+
+
 class _Preview(QWidget):
-    """The hovered image: its thumbnail fit to the pane, the name and sizes under it."""
+    """The hovered image fit to the pane, the name and sizes under it."""
 
     _PAD = 12
     _GAP = 10   # between the image and the name
@@ -533,15 +578,27 @@ class _Preview(QWidget):
         self._name = ""
         self._info = ""
         self._pixmap: QPixmap | None = None
+        self._scaled: QPixmap | None = None   # the pixmap at the size drawn
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def show_image(self, name: str, info: str, pixmap: QPixmap | None) -> None:
-        self._name, self._info, self._pixmap = name, info, pixmap
+        self._name, self._info = name, info
+        self.set_pixmap(pixmap)
+
+    def set_pixmap(self, pixmap: QPixmap | None) -> None:
+        if pixmap is not self._pixmap:
+            self._pixmap, self._scaled = pixmap, None
         self.update()
 
-    def set_pixmap(self, pixmap: QPixmap) -> None:
-        self._pixmap = pixmap
-        self.update()
+    def _fitted(self, size: QSize) -> QPixmap:
+        """Scaled once per size with Qt's smooth filter: drawing a full decode
+        scaled down on each paint is slow and aliases."""
+        dpr = self.devicePixelRatioF()
+        if self._scaled is None or self._scaled.size() != size * dpr:
+            self._scaled = self._pixmap.scaled(size * dpr, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                               Qt.TransformationMode.SmoothTransformation)
+            self._scaled.setDevicePixelRatio(dpr)
+        return self._scaled
 
     def _text_h(self) -> int:
         return _metrics(14).height() + 4 + _metrics(12).height()
@@ -562,8 +619,7 @@ class _Preview(QWidget):
         img = self._image_rect()
         y = self._PAD
         if not img.isEmpty():
-            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.drawPixmap(img, self._pixmap)
+            p.drawPixmap(img.topLeft(), self._fitted(img.size()))
             y = img.bottom() + 1 + self._GAP
         width = self.width() - 2 * self._PAD
         center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
@@ -712,31 +768,21 @@ class _MarksPopup(QWidget):
 
 # ── Browser base ──────────────────────────────────────────────────────────────
 
-class _PathLabel(QLabel):
-    """The folder in the header. It elides from the left, so the end of the
-    path stays in view, and never asks the bar for the width it would take."""
+class _PathLabel(_Elided):
+    """The folder in the header, home as ~, cut from the left so the folder
+    it ends in stays in view. The tooltip has the whole path."""
 
     def __init__(self):
-        super().__init__()
-        self._path = ""
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        super().__init__(mode=Qt.TextElideMode.ElideLeft)
 
     def set_path(self, path: Path) -> None:
-        self._path = paths.tilde(path)
-        self.setToolTip(self._path)
-        self._fit()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._fit()
-
-    def _fit(self) -> None:
-        self.ensurePolished()
-        self.setText(self.fontMetrics().elidedText(
-            self._path, Qt.TextElideMode.ElideLeft, max(self.width(), 0)))
+        self.setText(paths.tilde(path))
+        self.setToolTip(self.text())
 
 
 _FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}   # with Ctrl
+_RELIST_MS = 300     # a burst of changes on disk is listed once
+_WATCH_MAX = 256     # subfolders watched for their counts
 
 class _BrowserBase(QWidget):
     """
@@ -810,6 +856,11 @@ class _BrowserBase(QWidget):
         self._find_timer.setSingleShot(True)
         self._find_timer.setInterval(80)   # a walk streams faster than it is worth redrawing
         self._find_timer.timeout.connect(lambda: self._show_found(keep=True))
+        self._watch: QFileSystemWatcher | None = None   # made while shown: each holds an inotify fd
+        self._relist_timer = QTimer(self)
+        self._relist_timer.setSingleShot(True)
+        self._relist_timer.setInterval(_RELIST_MS)
+        self._relist_timer.timeout.connect(self._relist_changed)
         self._keys = {
             Qt.Key.Key_J: lambda: self._move_cursor(1),
             Qt.Key.Key_Down: lambda: self._move_cursor(1),
@@ -861,11 +912,41 @@ class _BrowserBase(QWidget):
     def set_directory(self, path: Path) -> None:
         if not path.is_dir():
             return
-        # The same folder again is a relist, e.g. after a hidden toggle: find again
-        query = self._search.query if self._finding and path == self._current else None
-        self._navigate(path)
-        if query is not None:
-            self._start_find(query)
+        # The same folder on screen is a relist, as after a hidden toggle. A
+        # browser pointed at it before it opens starts fresh at the top.
+        if path == self._current and self.isVisible():
+            self.relist()
+        else:
+            self._navigate(path)
+
+    def relist(self) -> None:
+        """
+        List the folder again, the cursor kept on its entry, or beside it when
+        that went. The filter, an open prompt and a find stay up.
+        """
+        here = self._current
+        while not here.is_dir() and here.parent != here:
+            here = here.parent
+        if here != self._current:
+            self._navigate(here)
+            return
+        old = self._cursor
+        entry = self._entries[self._filtered[old]].path if self._filtered else None
+        self._scan()
+        if entry is not None:
+            self._hover(entry)
+        if self._finding:
+            # Esc puts back the listing and its scroll as they were before the find
+            value, shown = self._list_view
+            self._list_view = value, self._cursor if shown == old else shown
+            if self._search.index.hidden != settings.show_hidden:
+                self._open_find(self._search.query)
+        else:
+            view = self._list_pane().view()
+            self._render()
+            if view[1] == -1:
+                self._list_pane().restore_view(view)   # scrolled by hand: it stays put
+        self._update_watch()
 
     def restyle(self) -> None:
         self._update_header()
@@ -949,9 +1030,8 @@ class _BrowserBase(QWidget):
         fl.setSpacing(4)
         sl = QLabel("filter")
         sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._ftxt = QLabel("")
+        self._ftxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
         self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._ftxt.setMinimumWidth(0)
         fl.addWidget(sl)
         fl.addWidget(self._ftxt, 1)
 
@@ -960,9 +1040,8 @@ class _BrowserBase(QWidget):
         fl.setSpacing(4)
         sl = QLabel("/")
         sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._stxt = QLabel("")
+        self._stxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
         self._stxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._stxt.setMinimumWidth(0)
         self._sinfo = QLabel("")
         self._sinfo.setStyleSheet(f"color:{self._DIM};font:12px 'JetBrains Mono';")
         fl.addWidget(sl)
@@ -974,9 +1053,8 @@ class _BrowserBase(QWidget):
         nl.setSpacing(4)
         nprompt = QLabel("mkdir")
         nprompt.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._ntxt = QLabel("")
+        self._ntxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
         self._ntxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._ntxt.setMinimumWidth(0)
         self._nerr = QLabel("")
         self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';")
         nl.addWidget(nprompt)
@@ -993,7 +1071,7 @@ class _BrowserBase(QWidget):
         # Floats over the window once shown, so it can be wider than the sidebar
         self._marks_panel = _MarksPopup(self)
 
-        self._hints = QLabel(self._HINTS)
+        self._hints = _Elided(self._HINTS)
         self._hints.setFixedHeight(20)
         self._hints.setStyleSheet(
             f"color:#303040;font:10px 'JetBrains Mono';padding:0 {self._PAD}px;"
@@ -1010,6 +1088,10 @@ class _BrowserBase(QWidget):
         root.addWidget(self._hints)
         self._update_header()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._update_watch()
+
     def hideEvent(self, event) -> None:
         self._marks_panel.hide()   # it lives on the window, not inside the browser
         super().hideEvent(event)
@@ -1017,6 +1099,11 @@ class _BrowserBase(QWidget):
             if self._finding:
                 self._end_find()
             self._finder.stop()
+            self._relist_timer.stop()
+            if self._watch is not None:
+                self._watch.blockSignals(True)
+                self._watch.deleteLater()
+                self._watch = None
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1035,6 +1122,38 @@ class _BrowserBase(QWidget):
         self._sort_lbl.setText(sort)
         self._sort_lbl.setStyleSheet(f"color:{theme.accent_hex};font:11px 'JetBrains Mono';")
         self._sort_lbl.setVisible(bool(sort))
+
+    # ── live relist ───────────────────────────────────────────────────────────
+
+    def _watched(self) -> set[Path]:
+        """The folder, and the ones listed in it for their counts."""
+        dirs = [e.path for e in self._entries if e.is_dir and e.count != -1]
+        return {self._current, *dirs[:_WATCH_MAX]}
+
+    def _update_watch(self) -> None:
+        if not settings.live_refresh or not self.isVisible():
+            return
+        if self._watch is None:
+            self._watch = QFileSystemWatcher(self)
+            self._watch.directoryChanged.connect(self._folder_changed)
+            self._watch.fileChanged.connect(self._file_changed)
+        want = {str(p) for p in self._watched()}
+        have = {*self._watch.directories(), *self._watch.files()}
+        if have - want:
+            self._watch.removePaths(sorted(have - want))
+        if want - have:
+            self._watch.addPaths(sorted(want - have))
+
+    def _folder_changed(self, _path: str) -> None:
+        if not self._relist_timer.isActive():
+            self._relist_timer.start()
+
+    def _file_changed(self, _path: str) -> None:
+        self._relist_timer.start()   # restarted per write, so a rewrite is read once it is done
+
+    def _relist_changed(self) -> None:
+        if self.isVisible():
+            self.relist()
 
     # ── directory scanning ────────────────────────────────────────────────────
 
@@ -1070,6 +1189,7 @@ class _BrowserBase(QWidget):
         if came_from != path and came_from.parent == path:
             self._hover(came_from)
         self._render()
+        self._update_watch()
 
     def _scan(self) -> None:
         entries = self._leading_entries()
@@ -1145,6 +1265,8 @@ class _BrowserBase(QWidget):
         elif key == Qt.Key.Key_U and event.modifiers() & (
                 Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier):
             event.ignore()   # the window's: undo, or clear every selection
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in self._keys:
+            pass   # no bare key: Ctrl+N after a find must not open mkdir
         elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and key in self._shift_keys:
             self._shift_keys[key]()
         elif key in self._keys:
@@ -1216,9 +1338,12 @@ class _BrowserBase(QWidget):
         elif text and text.isprintable():
             self._set_find(self._search.query + text)
 
-    def _start_find(self, query: str = "") -> None:
-        self._finding = True
+    def _start_find(self) -> None:
         self._list_view = self._list_pane().view()
+        self._open_find("")
+
+    def _open_find(self, query: str) -> None:
+        self._finding = True
         index = self._finder.open(self._current, settings.show_hidden)
         self._search = Search(index, dirs_only=self._mode != "open")
         self._sbar.show()
@@ -1232,6 +1357,12 @@ class _BrowserBase(QWidget):
     def _found_more(self) -> None:
         if not self._finding:
             return
+        index = self._finder.index
+        if index is not None and index is not self._search.index:
+            # A walk again replaced the index: the same query over what is there now
+            query = self._search.query
+            self._search = Search(index, dirs_only=self._search.dirs_only)
+            self._search.set_query(query)
         if self._finder.searching:
             if not self._find_timer.isActive():
                 self._find_timer.start()
@@ -1540,16 +1671,24 @@ class ThreePaneBrowser(_BrowserBase):
 
     _loader = None
     _preview_path: Path | None = None
+    _preview_full = False   # the preview shows the full decode, which a thumbnail must not replace
 
     def set_loader(self, loader) -> None:
-        """Thumbnails for the image preview come from the window's loader."""
+        """The image preview comes from the window's loader: its thumbnail
+        first, then the full decode, sharp at any pane size."""
         self._loader = loader
         loader.thumbnail_ready.connect(self._on_thumb)
+        loader.full_ready.connect(self._on_full)
         # Held j/k would queue a decode per image passed; ask once the cursor rests
-        self._thumb_timer = QTimer(self)
-        self._thumb_timer.setSingleShot(True)
-        self._thumb_timer.setInterval(80)
-        self._thumb_timer.timeout.connect(self._request_thumb)
+        self._thumb_timer = self._rest_timer(80, self._request_thumb)
+        self._full_timer = self._rest_timer(250, self._request_full)
+
+    def _rest_timer(self, msecs: int, slot) -> QTimer:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(msecs)
+        timer.timeout.connect(slot)
+        return timer
 
     def _build_body(self) -> QWidget:
         cols = QWidget()
@@ -1618,6 +1757,16 @@ class ThreePaneBrowser(_BrowserBase):
         if self._hovered() != shown:   # the filter left the cursor on another entry
             self._rebuild_right()
 
+    # The folder the right pane lists, or the image it shows: a rewrite in
+    # place keeps the inode and tells its folder nothing.
+    _peek: Path | None = None
+
+    def _watched(self) -> set[Path]:
+        watched = super()._watched() | {self._current.parent}
+        if self._peek is not None:
+            watched.add(self._peek)
+        return watched
+
     def _rebuild_left(self) -> None:
         parent = self._current.parent
         if parent == self._current:
@@ -1627,7 +1776,8 @@ class ThreePaneBrowser(_BrowserBase):
             dirs = _subdirs(parent)
         except OSError:
             dirs = []
-        # The parent listing skips image counts, so its rows stay dim.
+        # The parent listing skips image counts, so its rows stay dim; a size sort needs them
+        dirs = [e.path for e in _sort_entries(_counted(dirs, settings.browser_sort == "size"))]
         rows = [_Row(d.name + "/", kind="here" if d == self._current else "dir") for d in dirs]
         self._left.set_rows(rows)
         if self._current in dirs:
@@ -1635,6 +1785,8 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _rebuild_right(self) -> None:
         entry = self._hovered()
+        self._peek = entry.path if entry is not None else None
+        self._update_watch()
         if entry is not None and not entry.is_dir:
             self._preview_image(entry.path)
             return
@@ -1650,8 +1802,10 @@ class ThreePaneBrowser(_BrowserBase):
             dirs, images = [], []
         total = len(dirs) + len(images)
         keep = total if total <= min(self._PEEK, room) else min(self._PEEK, room - 1)
-        rows = [_Row(d.name + "/", _image_count(d)) for d in dirs[:keep]]
-        rows += [_Row(f.name, kind="file") for f in images[:keep - len(rows)]]
+        sized = settings.browser_sort == "size"
+        entries = _sort_entries(_counted(dirs, sized) + [Entry(f, 0, False) for f in images])
+        rows = [self._row(e if sized or not e.is_dir else Entry(e.path, _image_count(e.path)))
+                for e in entries[:keep]]
         if total > keep:
             rows.append(_Row(f"  +{total - keep} more", kind="summary"))
         self._right.set_rows(rows, note=self._EMPTY)
@@ -1661,6 +1815,7 @@ class ThreePaneBrowser(_BrowserBase):
         return max(1, view // _FolderList.ROW_H)
 
     def _preview_image(self, path: Path) -> None:
+        again = path == self._preview_path
         self._preview_path = path
         self._right.set_rows([])
         try:
@@ -1669,16 +1824,35 @@ class ThreePaneBrowser(_BrowserBase):
                 _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns))))
         except OSError:
             info = ""
-        pixmap = self._loader.get_thumbnail(path) if self._loader else None
+        full = thumb = None
+        if self._loader:
+            full = self._loader.get_full(path)
+            thumb = self._loader.get_thumbnail(path) if full is None else None
+        pixmap = full if full is not None else thumb
+        if pixmap is None and again:
+            pixmap = self._preview._pixmap   # rewritten: the old pixels hold until the new load
+        self._preview_full = full is not None
         self._preview.show_image(path.name, info, pixmap)
         self._side.setCurrentWidget(self._preview)
-        if pixmap is None and self._loader:
-            self._thumb_timer.start()
+        if self._loader and full is None:
+            if thumb is None:
+                self._thumb_timer.start()
+            self._full_timer.start()
 
     def _request_thumb(self) -> None:
         if self._preview_path is not None:
             self._loader.request_thumbnail(self._preview_path)
 
+    def _request_full(self) -> None:
+        if self._preview_path is not None:
+            self._loader.request_full(self._preview_path)
+
     def _on_thumb(self, path: Path, pixmap: QPixmap) -> None:
-        if path == self._preview_path:   # a failed load sends nothing: the name stays alone
+        # A failed load sends nothing: the name stays alone
+        if path == self._preview_path and not self._preview_full:
+            self._preview.set_pixmap(pixmap)
+
+    def _on_full(self, path: Path, pixmap: QPixmap) -> None:
+        if path == self._preview_path:
+            self._preview_full = True
             self._preview.set_pixmap(pixmap)

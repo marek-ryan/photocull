@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, theme
 from photocull.browser import Entry, FileBrowserWidget, ThreePaneBrowser
+from photocull.loader import THUMB_SIZE
 
 from conftest import save_photo, scene
 
@@ -251,6 +252,36 @@ def test_o_chords_sort_the_images_under_the_folders(browser, aged, chord, folder
     assert listed(browser) == folders.split() + images.split()
 
 
+@overlay_only
+@pytest.mark.parametrize("chord, folders, images", [
+    ("om", "beta gamma alpha x.b y.a", "a.jpg c.heic b.png"),
+    ("oN", "y.a x.b gamma beta alpha", "c.heic b.png a.jpg"),
+    ("os", "alpha gamma beta x.b y.a", "b.png a.jpg c.heic"),
+])
+def test_overlay_side_panes_follow_the_sort(browser, aged, chord, folders, images):
+    for name, stamp, size in (("a.jpg", 3000, 20), ("b.png", 1000, 30), ("c.heic", 2000, 10)):
+        (aged / name).write_bytes(b"x" * size)
+        os.utime(aged / name, (stamp, stamp))
+    browser.set_directory(aged / "alpha")
+    type_keys(browser, chord)
+    assert [r.text.removesuffix("/") for r in browser._left._rows] == folders.split()
+    assert here_on_screen(browser)
+    os.utime(aged, (4000, 4000))   # the newest beside it, so om lists it first
+    browser.set_directory(aged.parent)
+    hover(browser, aged)
+    assert [r.text.removesuffix("/") for r in browser._right._rows] == (
+        folders.split() + images.split())
+
+
+@overlay_only
+def test_overlay_side_panes_resort_with_the_other_browser(browser, aged):
+    browser.set_directory(aged / "alpha")
+    settings.set_browser_sort("mtime", False)
+    browser.resort()
+    assert [r.text for r in browser._left._rows][0] == "beta/"
+    assert here_on_screen(browser)
+
+
 def test_or_reverses_whatever_sort_is_on(browser, aged):
     browser.set_directory(aged)
     type_keys(browser, "or")
@@ -281,6 +312,51 @@ def test_a_modifier_pressed_on_its_own_keeps_the_chord_waiting(browser, tree, pr
         send(browser, key, mods=mods)
     assert browser._pending_key == prefix and not browser._naming
     assert browser.parent().keys == []
+
+
+def shown_text(label) -> str:
+    """What a label paints, where its text() keeps the whole string."""
+    return QLabel.text(label)
+
+
+def test_the_header_shortens_home_and_cuts_the_path_from_the_left(browser, tmp_path):
+    rounds = tmp_path / "home" / "Documents" / "Data (Sync)" / "Design rounds" / "Atlas"
+    deep = rounds / "2026-11-05-grid-bands-round-2"
+    deep.mkdir(parents=True)
+    browser.set_directory(deep)
+    settle()
+    label = browser._path_lbl
+    assert label.text() == "~/Documents/Data (Sync)/Design rounds/Atlas/2026-11-05-grid-bands-round-2"
+    assert shown_text(label).endswith("round-2")
+    assert label.fontMetrics().horizontalAdvance(shown_text(label)) <= label.width()
+    if isinstance(browser, FileBrowserWidget):
+        assert shown_text(label).startswith("…")
+    browser.set_directory(tmp_path / "home")
+    settle()
+    assert shown_text(label) == "~"
+
+
+def test_a_long_path_never_widens_the_header(browser, tmp_path):
+    deep = tmp_path / ("x" * 80) / ("y" * 80) / ("z" * 80)
+    deep.mkdir(parents=True)
+    browser.set_directory(deep)
+    settle()
+    assert browser._hdr.minimumSizeHint().width() < 300
+    assert shown_text(browser._path_lbl).endswith("z" * 10)
+
+
+@overlay_only
+def test_the_overlay_fits_a_half_tiled_window(browser, tmp_path):
+    deep = tmp_path / ("x" * 80) / ("y" * 80)
+    deep.mkdir(parents=True)
+    browser.set_directory(deep)
+    host = browser.parent()
+    host.resize(683, 400)
+    settle()
+    assert browser.minimumSizeHint().width() <= 683 and host.width() == 683
+    hints = browser._hints
+    assert hints.text() == browser._HINTS and shown_text(hints).endswith("…")
+    assert hints.fontMetrics().horizontalAdvance(shown_text(hints)) <= hints.width()
 
 
 def test_the_header_names_the_sort_unless_it_is_by_name(browser, tree):
@@ -590,6 +666,112 @@ def test_two_quotes_go_back_and_forth(browser, tree):
     assert browser._current == tree / "alpha"
     type_keys(browser, "''")
     assert browser._current == tree / "gamma" / "inner"
+
+
+def test_a_hidden_toggle_keeps_the_cursor_on_its_folder(browser, tree, monkeypatch):
+    (tree / ".h").mkdir()
+    hover(browser, tree / "gamma")
+    monkeypatch.setattr(settings, "show_hidden", True)
+    browser.set_directory(tree)   # what the window's hidden toggle does
+    assert ".h" in listed(browser)
+    assert hovered(browser) == tree / "gamma" and cursor_on_screen(browser)
+
+
+def test_a_relist_keeps_a_committed_filter(browser, tree):
+    filter_by(browser, "a")
+    send(browser, Qt.Key.Key_Return)
+    hover(browser, tree / "gamma")
+    browser.set_directory(tree)
+    assert browser._filter_text == "a" and listed(browser) == ["alpha", "beta", "gamma"]
+    assert hovered(browser) == tree / "gamma"
+
+
+def test_a_relist_keeps_an_open_prompt(browser, tree):
+    filter_by(browser, "al")
+    browser.set_directory(tree)
+    assert browser._filtering and browser._fbar.isVisible()
+    type_keys(browser, "p")
+    assert listed(browser) == ["alpha"]
+
+
+def test_a_relist_puts_the_cursor_beside_a_folder_that_went(browser, tree):
+    hover(browser, tree / "beta")
+    (tree / "beta").rmdir()
+    browser.set_directory(tree)
+    assert listed(browser) == ["alpha", "gamma"]
+    assert hovered(browser) == tree / "gamma"
+
+
+def test_a_relist_keeps_a_list_scrolled_by_hand(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    browser.set_directory(tree / "many")
+    settle()
+    bar = pane(browser).verticalScrollBar()
+    wheel(pane(browser), 3)
+    scrolled = bar.value()
+    (tree / "many" / "d99").mkdir()
+    browser.set_directory(tree / "many")
+    settle()
+    assert bar.value() == scrolled and "d99" in listed(browser)
+
+
+def test_a_browser_opened_again_on_its_folder_starts_at_the_top(browser, tree):
+    hover(browser, tree / "gamma")
+    browser.hide()
+    browser.set_directory(tree)   # the window points it at the open folder, then shows it
+    browser.show()
+    assert browser._cursor == 0
+
+
+@pytest.fixture
+def live(monkeypatch):
+    monkeypatch.setattr(settings, "live_refresh", True)
+
+
+def rows_of(folders) -> list[str]:
+    return [r.text for r in folders._rows]
+
+
+def test_an_open_browser_lists_a_folder_made_in_it(live, browser, tree):
+    hover(browser, tree / "gamma")
+    (tree / "2026-11-06-new-round").mkdir()
+    (tree / "2026-11-06-new-round" / "A-1-morning.png").touch()
+    wait_until(lambda: "2026-11-06-new-round" in listed(browser))
+    assert hovered(browser) == tree / "gamma" and cursor_on_screen(browser)
+    assert count(browser, tree / "2026-11-06-new-round") == 1
+    (tree / "beta").rmdir()
+    wait_until(lambda: "beta" not in listed(browser))
+    assert hovered(browser) == tree / "gamma"
+
+
+def test_an_open_browser_counts_photos_landing_in_a_subfolder(live, browser, tree):
+    (tree / "alpha" / "A-2-noon.png").touch()
+    wait_until(lambda: count(browser, tree / "alpha") == 3)
+
+
+@overlay_only
+def test_the_overlay_side_panes_follow_their_folders(live, browser, tree):
+    hover(browser, tree / "gamma")
+    (tree / "gamma" / "B-2-noon.png").touch()
+    wait_until(lambda: "B-2-noon.png" in rows_of(browser._right))
+    browser.set_directory(tree / "alpha")
+    (tree / "delta").mkdir()
+    wait_until(lambda: "delta/" in rows_of(browser._left))
+    assert here_on_screen(browser)
+
+
+def test_a_closed_browser_stops_watching(live, browser, tree):
+    assert browser._watch is not None and str(tree) in browser._watch.directories()
+    browser.hide()
+    assert browser._watch is None
+    (tree / "delta").mkdir()
+    browser.show()
+    assert browser._watch is not None
+
+
+def test_no_watch_with_live_refresh_off(browser, tree):
+    assert browser._watch is None
 
 
 def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
@@ -947,6 +1129,26 @@ def test_ctrl_jkl_go_to_the_window(browser, tree):
     assert browser._cursor == 0 and browser._current == tree
 
 
+@pytest.mark.parametrize("key", [
+    Qt.Key.Key_N, Qt.Key.Key_E, Qt.Key.Key_F, Qt.Key.Key_O, Qt.Key.Key_M, Qt.Key.Key_G,
+    Qt.Key.Key_Q, Qt.Key.Key_Slash, Qt.Key.Key_Apostrophe])
+@pytest.mark.parametrize("mods", [CTRL, CTRL | SHIFT])
+def test_ctrl_with_a_key_the_browser_binds_bare_does_nothing(browser, tree, key, mods):
+    signals = []
+    for signal in (browser.dismissed, browser.directory_selected, browser.tree_selected):
+        signal.connect(lambda *a: signals.append(a))
+    send(browser, key, mods=mods)
+    assert not browser.owns_next_key() and not browser._nbar.isVisible()
+    assert not signals and browser.parent().keys == []
+    assert browser._current == tree and browser._cursor == 0
+
+
+def test_ctrl_d_and_ctrl_r_still_reach_the_window(browser, tree):
+    send(browser, Qt.Key.Key_D, mods=CTRL)
+    send(browser, Qt.Key.Key_R, mods=CTRL)
+    assert [k for k, _ in browser.parent().keys] == [Qt.Key.Key_D, Qt.Key.Key_R]
+
+
 def test_the_cursor_stays_in_view(browser, tree):
     for i in range(40):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
@@ -1194,6 +1396,7 @@ def loader(qapp):
     made = ImageLoader()
     yield made
     made._thumb_pool.waitForDone(10000)   # a loader freed under a worker crashes
+    made._full_pool.waitForDone(10000)
 
 
 @pytest.fixture
@@ -1256,11 +1459,83 @@ def test_overlay_preview_loads_the_thumbnail_and_fits_it_to_the_pane(browser, ph
     wait_until(lambda: preview._pixmap is not None)
     settle()
     fit = preview._image_rect()
-    assert preview.rect().contains(fit) and fit.width() > preview._pixmap.width()
+    assert preview.rect().contains(fit) and fit.height() > THUMB_SIZE[1]
     assert abs(fit.width() / fit.height() - 0.5) < 0.02
     send(browser, Qt.Key.Key_K, "k")
     send(browser, Qt.Key.Key_J, "j")
     assert preview._pixmap is not None   # a cache hit lands at once
+
+
+@pytest.fixture
+def big(tree):
+    """gamma/big.png at 1600 x 1200, beside IMG_0.jpg and IMG_1.jpg"""
+    for i in range(2):
+        save_photo(scene(i), tree / "gamma" / f"IMG_{i}.jpg")
+    return save_photo(scene(2, (1600, 1200)), tree / "gamma" / "big.png")
+
+
+def preview_size(browser):
+    pixmap = browser._preview._pixmap
+    return None if pixmap is None else (pixmap.width(), pixmap.height())
+
+
+@overlay_only
+def test_overlay_preview_swaps_in_the_full_image_once_the_cursor_rests(browser, big, loader):
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    wait_until(lambda: preview_size(browser) == (1600, 1200))
+    loader.thumbnail_ready.emit(big, QPixmap(20, 20))   # a late thumbnail
+    assert preview_size(browser) == (1600, 1200)
+    send(browser, Qt.Key.Key_J, "j")
+    send(browser, Qt.Key.Key_K, "k")
+    assert preview_size(browser) == (1600, 1200)   # a cache hit lands at once
+
+
+@overlay_only
+def test_overlay_preview_asks_for_the_full_image_only_where_the_cursor_rests(
+        browser, big, loader, monkeypatch):
+    asked = []
+    real = loader.request_full
+    monkeypatch.setattr(loader, "request_full", lambda path: asked.append(path) or real(path))
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    send(browser, Qt.Key.Key_J, "j")
+    send(browser, Qt.Key.Key_J, "j")
+    rest = hovered(browser)
+    wait_until(lambda: loader.get_full(rest) is not None)
+    assert asked == [rest]
+    loader.full_ready.emit(big, QPixmap(30, 30))   # one for an image it left
+    assert preview_size(browser) == (640, 480)
+
+
+@overlay_only
+def test_overlay_preview_keeps_the_old_pixels_while_a_rewrite_loads(browser, big, loader):
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    wait_until(lambda: preview_size(browser) == (1600, 1200))
+    save_photo(scene(3, (800, 600)), big)
+    os.utime(big, (5000, 5000))
+    browser.set_directory(big.parent)   # what a relist after the rewrite does
+    assert preview_size(browser) == (1600, 1200)
+    wait_until(lambda: preview_size(browser) == (800, 600))
+
+
+@overlay_only
+def test_overlay_preview_reloads_an_image_written_over_in_place(live, browser, big, loader):
+    browser.set_loader(loader)
+    browser.set_directory(big.parent)
+    hover(browser, big)
+    wait_until(lambda: preview_size(browser) == (1600, 1200))
+    wait_until(lambda: not browser._relist_timer.isActive())   # the fixture's own writes
+    save_photo(scene(3, (800, 600)), big)   # the same inode: no event on the folder
+    wait_until(lambda: preview_size(browser) == (800, 600))
+    assert browser._preview._info == f"{size_text(big)}  ·  800 × 600"
+    assert hovered(browser) == big
+    hover(browser, big.parent / "inner")
+    assert not browser._watch.files()
 
 
 @overlay_only
@@ -1354,6 +1629,25 @@ def test_zh_in_the_overlay_toggles_hidden_files(win, folder, monkeypatch, depth)
     type_keys(browser, "zh")
     assert not settings.show_hidden and ".trips" not in listed(browser)
     assert depth["max"] == 1
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_a_hidden_toggle_in_the_window_keeps_the_browser_cursor(win, folder, monkeypatch, where):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    for name in (".h", "b", "d"):
+        (folder / name).mkdir()
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    hover(browser, folder / "d")
+    send(browser, Qt.Key.Key_H, mods=CTRL)
+    assert settings.show_hidden and ".h" in listed(browser)
+    assert hovered(browser) == folder / "d"
+    send(browser, Qt.Key.Key_H, mods=CTRL)   # back off, as it is saved
+    assert not settings.show_hidden and hovered(browser) == folder / "d"
 
 
 @pytest.mark.parametrize("key, text", [

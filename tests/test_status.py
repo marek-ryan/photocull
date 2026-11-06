@@ -1,7 +1,7 @@
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from photocull import session, settings
 from photocull.state import Mark
@@ -77,6 +77,6 @@ def test_the_browser_header_shows_the_end_of_the_path_and_never_widens(shown, de
         browser = shown._sidebar
     QApplication.processEvents()
     assert shown.grab().width() == 1366
-    text = browser._path_lbl.text()
+    text = QLabel.text(browser._path_lbl)   # what it paints; text() keeps the whole path
     assert text.endswith("/Atlas") and (text.startswith("~/") or text.startswith("…"))
     assert browser._path_lbl.fontMetrics().horizontalAdvance(text) <= browser._path_lbl.width()

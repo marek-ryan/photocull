@@ -371,17 +371,19 @@ class _Walk(QRunnable):
 
 class Finder(QObject):
     """
-    Keeps one index current: a cached one when this root was walked before,
-    else a fresh walk that streams into it. Batches from a walk that was
+    Keeps one index current. A root walked before is served from its cached
+    index at once and walked again behind it, so folders made since show up:
+    the fresh index takes over once complete. Batches from a walk that was
     stopped or replaced carry an old generation and are dropped.
     """
 
     grew = pyqtSignal()
-    finished = pyqtSignal()
+    finished = pyqtSignal()   # the index is complete, or a fresh one replaced it
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.index: Index | None = None
+        self._fresh: Index | None = None   # the walk again behind a complete index
         self._gen = 0
         self._cancel = threading.Event()
         self._signals = _Signals()
@@ -395,38 +397,53 @@ class Finder(QObject):
         return self.index is not None and not self.index.complete
 
     def open(self, root: Path, hidden: bool) -> Index:
-        """The index for root, walking it unless it was walked or is being walked."""
+        """The index for root, as complete as it is; a walk of it is started
+        unless one is running."""
         key = (root, hidden)
-        if self.index is not None and (self.index.root, self.index.hidden) == key:
-            return self.index
-        self.stop()
-        if key in _INDEXES:
-            _INDEXES.move_to_end(key)
-            self.index = _INDEXES[key]
-            return self.index
-        self.index = Index(root, hidden)
-        self._cancel = threading.Event()
-        self._pool.start(_Walk(self._gen, root, hidden, self._cancel, self._signals))
+        if self.index is None or (self.index.root, self.index.hidden) != key:
+            self.stop()
+            if key in _INDEXES:
+                _INDEXES.move_to_end(key)
+                self.index = _INDEXES[key]
+            else:
+                self.index = Index(root, hidden)
+                self._walk(self.index)
+                return self.index
+        if self.index.complete and self._fresh is None:
+            self._fresh = Index(root, hidden)
+            self._walk(self._fresh)
         return self.index
+
+    def _walk(self, index: Index) -> None:
+        self._cancel = threading.Event()
+        self._pool.start(_Walk(self._gen, index.root, index.hidden, self._cancel, self._signals))
 
     def stop(self) -> None:
         self._cancel.set()
         self._gen += 1
         self.index = None
+        self._fresh = None
 
     def wait(self, msecs: int = -1) -> bool:
         return self._pool.waitForDone(msecs)
 
     def _on_batch(self, gen: int, batch: list) -> None:
-        if gen == self._gen and self.index is not None:
+        if gen != self._gen or self.index is None:
+            return
+        if self._fresh is not None:
+            self._fresh.extend(batch)   # out of sight until complete
+        else:
             self.index.extend(batch)
             self.grew.emit()
 
     def _on_done(self, gen: int) -> None:
         if gen != self._gen or self.index is None:
             return
+        if self._fresh is not None:
+            self.index, self._fresh = self._fresh, None
         self.index.complete = True
         _INDEXES[(self.index.root, self.index.hidden)] = self.index
+        _INDEXES.move_to_end((self.index.root, self.index.hidden))
         while len(_INDEXES) > _CACHED:
             _INDEXES.popitem(last=False)
         self.finished.emit()
