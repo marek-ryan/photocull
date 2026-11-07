@@ -26,12 +26,6 @@ def contrast(a: QColor, b: QColor) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def over(bg: QColor, fill: QColor) -> QColor:
-    a = fill.alphaF()
-    return QColor(*(round(f * a + b * (1 - a)) for f, b in
-                    zip(fill.getRgb()[:3], bg.getRgb()[:3])))
-
-
 @pytest.fixture
 def fm(qapp) -> QFontMetrics:
     font = QFont()
@@ -65,15 +59,15 @@ def painted(panel, monkeypatch) -> list[tuple[str, QColor]]:
     return seen
 
 
-def test_label_colors_read_over_a_white_shot_and_vanish_over_a_dark_one():
-    pill_on_white = over(QColor(255, 255, 255), image_panel._NAME_BG)
-    assert contrast(image_panel._NAME_FG, pill_on_white) >= 4.5
-    assert contrast(image_panel._FOLDER_FG, pill_on_white) >= 3
+def test_label_colors_read_on_the_pill_and_it_stays_quiet_over_a_dark_shot():
+    pill = image_panel._NAME_BG
+    assert pill.alpha() == 255
+    assert contrast(image_panel._NAME_FG, pill) >= 4.5
+    assert contrast(image_panel._FOLDER_FG, pill) >= 3
     assert luminance(image_panel._FOLDER_FG) < luminance(image_panel._NAME_FG)
     assert image_panel._NAME_FG != QColor(255, 255, 255)
-    pill_on_bg = over(theme.bg, image_panel._NAME_BG)
-    assert contrast(pill_on_bg, theme.bg) < 1.1
-    assert over(QColor(0, 0, 0), image_panel._NAME_BG) == QColor(0, 0, 0)
+    assert contrast(pill, QColor(0, 0, 0)) < 1.5
+    assert contrast(pill, theme.bg) < 1.5
 
 
 def test_the_name_sits_on_a_dark_pill_over_a_white_shot(tmp_path, fm):
@@ -88,6 +82,19 @@ def test_the_name_sits_on_a_dark_pill_over_a_white_shot(tmp_path, fm):
     row = [img.pixelColor(x, y).lightness() for x in range(margin + pad, margin + pad + 120)]
     assert max(row) > pill.lightness() + 60   # the name itself, light on the pill
     assert img.pixelColor(panel.width() - margin - 4, y).lightness() == 255   # the pill ends with the name
+
+
+def test_the_pill_keeps_one_tone_across_a_letterbox_edge(tmp_path, fm):
+    panel = panel_on(tmp_path, NAME)
+    shot = QPixmap(600, 600)   # square in a 900 wide panel: bars to either side
+    shot.fill(Qt.GlobalColor.white)
+    panel.set_image(panel._path, shot)
+    img = panel.grab().toImage()
+    edge = (panel.width() - shot.width()) // 2
+    assert image_panel._NAME_MARGIN + fm.horizontalAdvance(NAME) > edge + 20
+    top = img.height() - image_panel.name_band() + 1   # the pill's top pad, above the glyphs
+    assert img.pixelColor(edge - 10, 40) != img.pixelColor(edge + 10, 40)
+    assert img.pixelColor(edge - 10, top) == img.pixelColor(edge + 10, top)
 
 
 def test_a_tree_label_draws_the_folder_dimmer_than_the_name(tmp_path, monkeypatch):

@@ -14,7 +14,7 @@ _ZOOM_FG        = QColor(220, 220, 220, 200)
 _ZOOM_BG        = QColor(0, 0, 0, 120)
 _NAME_FG        = QColor(226, 226, 232)
 _FOLDER_FG      = QColor(165, 165, 178)
-_NAME_BG        = QColor(0, 0, 0, 176)   # dark enough to read over a white shot, lost on a dark one
+_NAME_BG        = QColor(40, 40, 44)   # opaque, so it keeps one tone across a letterbox edge
 
 # Fixed selection badge colors — mark_b and mark_c are invariant across themes.
 # mark_a tracks the accent; read from theme at paint time.
@@ -31,6 +31,17 @@ _HOLD_MS   = 400   # press and hold this long when zoomed to drag the file inste
 _NAME_MARGIN = 8
 _NAME_PAD_X  = 7
 _NAME_PAD_Y  = 3
+
+
+def _name_font() -> QFont:
+    font = QFont()
+    font.setPointSize(10)
+    return font
+
+
+def name_band() -> int:
+    """Height of the strip along a panel's bottom edge that the name pill takes."""
+    return _NAME_MARGIN + QFontMetrics(_name_font()).height() + 2 * _NAME_PAD_Y
 
 
 def _fit_name(fm: QFontMetrics, rel: str, room: int) -> tuple[str, str]:
@@ -235,9 +246,7 @@ class ImagePanel(QWidget):
         p.end()
 
     def _paint_name(self, p: QPainter, w: int, h: int) -> None:
-        font = QFont()
-        font.setPointSize(10)
-        p.setFont(font)
+        p.setFont(_name_font())
         fm = p.fontMetrics()
         room = w - 2 * (_NAME_MARGIN + _NAME_PAD_X)
         if room <= 0:

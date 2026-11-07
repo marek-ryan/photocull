@@ -1,5 +1,6 @@
 import dataclasses
 import os
+import re
 import stat
 import time
 from pathlib import Path
@@ -9,7 +10,7 @@ from PIL.ExifTags import TAGS
 from PyQt6.QtCore import (
     Qt, QEvent, QFileSystemWatcher, QPoint, QThreadPool, QTime, QTimer, pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QDrag, QKeyEvent, QPainter, QPen
+from PyQt6.QtGui import QColor, QDrag, QFontMetrics, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QGridLayout,
@@ -32,7 +33,7 @@ from .paths import tilde
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
 from .grid_panel import GridPanel, next_section, section_of, section_title
-from .image_panel import ImagePanel
+from .image_panel import ImagePanel, name_band
 from .loader import ImageLoader
 from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
@@ -210,28 +211,32 @@ class _BaseOverlay(QWidget):
 class InfoOverlay(QWidget):
     """Passive info panel pinned to the top-left of its parent stack widget.
     No focus — keyboard events fall through; press i again to dismiss.
-    The folder and the file name lead; past the width cap the text wraps."""
+    The folder and the file name lead and wrap past the width cap; rows keep
+    one line. Short of room it steps down a size, then drops its last rows."""
     _KEY    = "#74748a"
     _VAL    = "#d0d0e0"
     _FOLDER = "#a0a0b8"
     _HINT   = "#5c5c70"
     _MAX_W  = 520
     _MAX_SHARE = 0.45   # of the parent panel's width
+    _SIZES  = ((15, 13, 5, 10), (14, 12, 3, 8), (13, 11, 0, 6))   # name px, row px, row gap, pad
+    _SIDES  = 11 + 17   # left and right text margins
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.hide()
         parent.installEventFilter(self)   # refit as the panel resizes
-        self._values: list[QLabel] = []
+        self._folder = self._name = ""
+        self._rows: list[tuple[QLabel, QLabel, str]] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(1, 1, 1, 1)   # inside the painted border
         root.setSpacing(0)
 
-        hdr = QWidget()
-        hdr.setFixedHeight(30)
-        hdr.setStyleSheet("background:#090909;border-bottom:1px solid #2c2c2c;")
-        hl = QHBoxLayout(hdr)
+        self._hdr = QWidget()
+        self._hdr.setFixedHeight(30)
+        self._hdr.setStyleSheet("background:#090909;border-bottom:1px solid #2c2c2c;")
+        hl = QHBoxLayout(self._hdr)
         hl.setContentsMargins(12, 0, 12, 0)
         self._title_lbl = QLabel("IMAGE INFO")
         self.restyle()
@@ -240,26 +245,23 @@ class InfoOverlay(QWidget):
         hl.addWidget(self._title_lbl)
         hl.addStretch()
         hl.addWidget(hint)
-        root.addWidget(hdr)
+        root.addWidget(self._hdr)
 
         # plain layouts over the painted background, so _fit can invalidate every level
         self._head = QVBoxLayout()
-        self._head.setContentsMargins(11, 10, 17, 0)
         self._head.setSpacing(3)
         self._folder_lbl = QLabel()
-        self._folder_lbl.setStyleSheet(f"color:{self._FOLDER};font:13px monospace;background:transparent;")
+        self._folder_lbl.setObjectName("folder")
         self._name_lbl = QLabel()
-        self._name_lbl.setStyleSheet(f"color:{self._VAL};font:15px monospace;background:transparent;")
+        self._name_lbl.setObjectName("name")
         for lbl in (self._folder_lbl, self._name_lbl):
             lbl.setTextFormat(Qt.TextFormat.PlainText)
+            lbl.setWordWrap(True)
             self._head.addWidget(lbl)
         root.addLayout(self._head)
 
         self._grid = QGridLayout()
-        self._grid.setContentsMargins(11, 10, 17, 11)
         self._grid.setHorizontalSpacing(16)
-        self._grid.setVerticalSpacing(5)
-        self._grid.setColumnMinimumWidth(0, 96)
         self._grid.setColumnStretch(1, 1)
         root.addLayout(self._grid)
 
@@ -270,8 +272,7 @@ class InfoOverlay(QWidget):
         )
 
     def show_for(self, path: Path, folder: str) -> None:
-        self._folder_lbl.setText(_breakable(folder))
-        self._name_lbl.setText(_breakable(path.name))
+        self._folder, self._name = folder, path.name
         self._populate(_read_metadata(path))
         self._fit()
         if not self.isVisible():
@@ -286,41 +287,78 @@ class InfoOverlay(QWidget):
             w = item.widget()
             if w:
                 w.deleteLater()
-        self._values = []
+        self._rows = []
         for i, (key, val) in enumerate(rows):
             kl = QLabel(key)
-            kl.setStyleSheet(f"color:{self._KEY};font:13px monospace;background:transparent;")
-            vl = QLabel(val)
+            kl.setObjectName("key")
+            vl = QLabel()
+            vl.setObjectName("value")
             vl.setTextFormat(Qt.TextFormat.PlainText)
-            vl.setStyleSheet(f"color:{self._VAL};font:13px monospace;background:transparent;")
-            gl.addWidget(kl, i, 0, Qt.AlignmentFlag.AlignTop)
+            gl.addWidget(kl, i, 0)
             gl.addWidget(vl, i, 1)
-            # shown now, not on the queued show, so the fit below counts them
-            kl.show()
-            vl.show()
-            self._values.append(vl)
+            self._rows.append((kl, vl, val))
 
     def _fit(self) -> None:
-        """Natural width up to the cap, then the text wraps. A wrapping
-        QLabel hints a narrow width, so the natural one is measured unwrapped."""
-        cap = min(self._MAX_W, int(self.parentWidget().width() * self._MAX_SHARE))
-        labels = [self._folder_lbl, self._name_lbl, *self._values]
+        parent = self.parentWidget()
+        room_w = parent.width() - 16
+        room_h = parent.height() - 12 - name_band()   # clear of the panel's name pill
+        cap = min(self._MAX_W, int(parent.width() * self._MAX_SHARE))
+        for size in self._SIZES:
+            width, elided = self._set_size(*size, cap, room_w)
+            height = self._height(width)
+            if height <= room_h and not elided:
+                break
+        rows = list(self._rows)
+        while height > room_h and rows:
+            for lbl in rows.pop()[:2]:
+                lbl.hide()
+            height = self._height(width)
+        self.resize(width, height)
+        self.layout().activate()   # place the labels now, not on the next layout pass
+
+    def _set_size(self, name_px: int, row_px: int, gap: int, pad: int,
+                  cap: int, room_w: int) -> tuple[int, bool]:
+        """Apply one size step; return the panel width and whether a value had to be cut."""
+        self.setStyleSheet(
+            "QLabel{background:transparent;}"
+            f"QLabel#folder{{color:{self._FOLDER};font:{row_px}px monospace;}}"
+            f"QLabel#name{{color:{self._VAL};font:{name_px}px monospace;}}"
+            f"QLabel#key{{color:{self._KEY};font:{row_px}px monospace;}}"
+            f"QLabel#value{{color:{self._VAL};font:{row_px}px monospace;}}"
+        )
+        self._head.setContentsMargins(11, pad, 17, 0)
+        self._grid.setContentsMargins(11, pad, 17, pad + 1)
+        self._grid.setVerticalSpacing(gap)
+        for key, value, text in self._rows:
+            value.setText(text)
+            key.show()   # now, not on the queued show, so the sizes below count them
+            value.show()
+        self.ensurePolished()
+        self._height(0)
+
+        head = max(self._folder_lbl.fontMetrics().horizontalAdvance(self._folder),
+                   self._name_lbl.fontMetrics().horizontalAdvance(self._name)) + self._SIDES + 2
+        rows = max(self._hdr.sizeHint().width(), self._grid.sizeHint().width()) + 2
+        width = min(max(min(head, cap), rows), room_w)
+
+        keys = max((key.sizeHint().width() for key, _, _ in self._rows), default=0)
+        room = width - 2 - self._SIDES - keys - self._grid.horizontalSpacing()
+        elided = False
+        for _, value, text in self._rows:
+            fm = value.fontMetrics()
+            if fm.horizontalAdvance(text) > room:
+                value.setText(fm.elidedText(text, Qt.TextElideMode.ElideRight, room))
+                elided = True
+        text_room = width - 2 - self._SIDES
+        for lbl, text in ((self._folder_lbl, self._folder), (self._name_lbl, self._name)):
+            lbl.setText(_breakable(text, lbl.fontMetrics(), text_room))
+        return width, elided
+
+    def _height(self, width: int) -> int:
         lay = self.layout()
-
-        def wrap(on: bool) -> None:
-            for lbl in labels:
-                lbl.setWordWrap(on)
-            for part in (self._head, self._grid, lay):
-                part.invalidate()
-
-        wrap(False)
-        natural = lay.totalSizeHint().width()
-        if natural > cap:
-            wrap(True)
-            self.resize(cap, lay.totalHeightForWidth(cap))
-        else:
-            self.resize(natural, lay.totalSizeHint().height())
-        lay.activate()   # place the labels now, not on the next layout pass
+        for part in (self._head, self._grid, lay):
+            part.invalidate()
+        return lay.totalHeightForWidth(width)
 
     def eventFilter(self, obj, event) -> bool:
         if event.type() == QEvent.Type.Resize and not self.isHidden():
@@ -335,9 +373,22 @@ class InfoOverlay(QWidget):
         p.end()
 
 
-def _breakable(text: str) -> str:
-    """A file or folder name that may wrap after - _ or /."""
-    return "".join(c + "\u200b" if c in "-_/" else c for c in text)
+def _breakable(text: str, fm: QFontMetrics, room: int) -> str:
+    """`text` with zero-width spaces where it may wrap: after - _ or /, and in a
+    run still wider than `room`, at camelCase steps or else wherever the line fills."""
+    pieces = []
+    for run in re.split(r"(?<=[-_/])", text):
+        if fm.horizontalAdvance(run) <= room:
+            pieces.append(run)
+            continue
+        for part in re.split(r"(?<=[a-z\d])(?=[A-Z])", run):
+            while len(part) > 1 and fm.horizontalAdvance(part) > room:
+                cut = next((n for n in range(len(part) - 1, 1, -1)
+                            if fm.horizontalAdvance(part[:n]) <= room), 1)
+                pieces.append(part[:cut])
+                part = part[cut:]
+            pieces.append(part)
+    return "\u200b".join(p for p in pieces if p)
 
 
 # ── help overlay ──────────────────────────────────────────────────────────────
