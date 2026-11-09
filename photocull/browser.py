@@ -309,8 +309,7 @@ def _sort_entries(entries: list[Entry]) -> list[Entry]:
 class _Row(NamedTuple):
     text: str
     count: int = 0      # image count, drawn as a badge when > 0
-    kind: str = "dir"   # dir | file | up (../) | here (current dir) | summary | found_dir | found_image
-    marks: tuple[int, ...] = ()   # characters a find matched
+    kind: str = "dir"   # dir | file | up (../) | here (current dir) | summary
 
 
 _ALIGN = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -461,9 +460,6 @@ class _FolderList(QAbstractScrollArea):
         if row.kind == "summary":
             self._text(p, QRect(0, y, width, self.ROW_H), 13, theme.accent_hex, row.text)
             return
-        if row.kind in ("found_dir", "found_image"):
-            self._paint_found(p, row, y, width)
-            return
 
         lit = row.count > 0
         if row.kind == "file":
@@ -502,30 +498,6 @@ class _FolderList(QAbstractScrollArea):
         self._text(p, QRect(x + 5 + indent // 2, y + 2, w - 10 - indent // 2, self.ROW_H - 4),
                    10, theme.accent_hex, text)
         return x
-
-    def _paint_found(self, p: QPainter, row: _Row, y: int, width: int) -> None:
-        """A path below the folder, cut from the left to fit, its matched letters lit."""
-        if row.kind == "found_dir":
-            glyph, glyph_c, text_c = "▶", theme.accent_hex, theme.fg_dir_hex
-        else:
-            glyph, glyph_c, text_c = "▪", theme.fg_thumb_hex, theme.fg_thumb_hex
-        x = 10
-        glyph_w = _width(10, glyph)
-        self._text(p, QRect(x, y, glyph_w, self.ROW_H), 10, glyph_c, glyph)
-        x += glyph_w + self._gap
-        fm = _metrics(14)
-        text = fm.elidedText(row.text, Qt.TextElideMode.ElideLeft, width - 8 - x)
-        cut = len(row.text) - len(text) + 1 if text != row.text else 0
-        lit = {i - cut + (1 if cut else 0) for i in row.marks if i >= cut}
-        start = 0
-        for i in range(1, len(text) + 1):
-            if i == len(text) or (i in lit) != (start in lit):
-                part = text[start:i]
-                w = fm.horizontalAdvance(part)
-                self._text(p, QRect(x, y, w + 1, self.ROW_H), 14,
-                           theme.accent_hex if start in lit else text_c, part)
-                x += w
-                start = i
 
     def _paint_note(self, p: QPainter, y: int, width: int) -> None:
         text, px, pad = self._note
@@ -816,6 +788,431 @@ class KeyPopup(QWidget):
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
 
+# ── Find panel ────────────────────────────────────────────────────────────────
+
+class _FolderPeek(QWidget):
+    """A found folder as tree lists it: its subfolders with their photo
+    counts, its photos with their sizes, and the first few photos under them."""
+
+    _PAD = 16
+    _ROW_H = 24
+    _PX = 13
+    _LISTED = 30     # rows read up front, as the overlay's right pane lists at most
+    _THUMBS = 3
+    _THUMB_GAP = 8
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._loader = None
+        self._title = self._count = ""
+        self._rows: list[tuple[str, bool, str]] = []   # name, is a folder, count or size
+        self._more = 0
+        self._thumbs: dict[Path, QPixmap | None] = {}
+
+    def set_loader(self, loader) -> None:
+        self._loader = loader
+        loader.thumbnail_ready.connect(self._on_thumb)
+
+    def show_folder(self, path: Path, title: str) -> None:
+        try:
+            dirs, images = _listing(path)
+        except OSError:
+            dirs, images = [], []
+        entries = [(d, True) for d in dirs] + [(f, False) for f in images]
+        self._rows = [(p.name + "/" if is_dir else p.name, is_dir,
+                       str(_image_count(p)) if is_dir else _file_size(p))
+                      for p, is_dir in entries[:self._LISTED]]
+        self._more = len(entries) - len(self._rows)
+        self._title = title
+        self._count = f"{len(images)} photo{'' if len(images) == 1 else 's'}"
+        get = self._loader.get_thumbnail if self._loader else lambda _: None
+        self._thumbs = {img: get(img) for img in images[:self._THUMBS]}
+        self.update()
+
+    def request_thumbs(self) -> None:
+        for path, pixmap in self._thumbs.items():
+            if pixmap is None and self._loader:
+                self._loader.request_thumbnail(path)
+
+    def _on_thumb(self, path: Path, pixmap: QPixmap) -> None:
+        if path in self._thumbs:
+            self._thumbs[path] = pixmap
+            self.update()
+
+    def _thumb_size(self) -> QSize:
+        """A tile for each photo, 4:3, smaller in a short box: the title and a
+        row stay above them. None when even that leaves too little."""
+        if not self._thumbs:
+            return QSize()
+        width = (self.width() - 2 * self._PAD - (self._THUMBS - 1) * self._THUMB_GAP) // self._THUMBS
+        height = min(width * 3 // 4, self.height() - 2 * self._PAD - 2 * self._ROW_H - 12)
+        return QSize(height * 4 // 3, height) if height >= 40 else QSize()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.bg_browser))
+        tile = self._thumb_size()
+        y = self._PAD
+        self._line(p, y, "", self._title, theme.accent_hex, self._count)
+        y += self._ROW_H
+        # The photos go under the list, which gives up rows to keep them on screen
+        room = max(1, (self.height() - self._PAD - (0 if tile.isEmpty() else tile.height() + 12) - y)
+                   // self._ROW_H)
+        more = self._more
+        rows = self._rows
+        if len(rows) + bool(more) > room:
+            more += len(rows) - (room - 1)
+            rows = rows[:room - 1]
+        for k, (name, is_dir, right) in enumerate(rows):
+            branch = "└── " if k == len(rows) - 1 and not more else "├── "
+            self._line(p, y, branch, name, theme.fg_dir_hex if is_dir else FindPanel.IMAGE, right)
+            y += self._ROW_H
+        if more:
+            self._line(p, y, "└── ", f"… {more} more", theme.fg_dim_hex, "")
+            y += self._ROW_H
+        for i, pixmap in enumerate(self._thumbs.values() if not tile.isEmpty() else ()):
+            rect = QRect(QPoint(self._PAD + i * (tile.width() + self._THUMB_GAP), y + 12), tile)
+            p.fillRect(rect, theme.bg_thumb)
+            if pixmap is not None and not pixmap.isNull():
+                fit = pixmap.size().scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
+                at = QRect(QPoint(0, 0), fit)
+                at.moveCenter(rect.center())
+                p.drawPixmap(at, pixmap)
+
+    def _line(self, p: QPainter, y: int, branch: str, text: str, color: str, right: str) -> None:
+        fm = _metrics(self._PX)
+        p.setFont(_font(self._PX))
+        x = self._PAD
+        if branch:
+            p.setPen(QColor(theme.fg_dim_hex))
+            p.drawText(QRect(x, y, self.width(), self._ROW_H), _ALIGN, branch)
+            x += fm.horizontalAdvance(branch)
+        right_w = fm.horizontalAdvance(right) + 12 if right else 0
+        p.setPen(QColor(color))
+        room = self.width() - self._PAD - x - right_w
+        p.drawText(QRect(x, y, room, self._ROW_H), _ALIGN,
+                   fm.elidedText(text, Qt.TextElideMode.ElideMiddle, room))
+        if right:
+            p.setPen(QColor(theme.fg_dim_hex))
+            p.drawText(QRect(x, y, self.width() - self._PAD - x, self._ROW_H),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right)
+
+
+def _file_size(path: Path) -> str:
+    try:
+        return _size_text(path.stat().st_size)
+    except OSError:
+        return ""
+
+
+class FindPanel(QWidget):
+    """
+    fzf over the window above its thumbnail strip: the matches with the best
+    one at the bottom, the count and the prompt under them, and a preview box
+    on the right. Display and mouse only: the browser keeps the keys.
+    """
+
+    picked = pyqtSignal(int)   # a click on a match, or a wheel step
+    opened = pyqtSignal(int)   # a double click
+
+    IMAGE = "#b4b4c4"        # an image's name; a folder's is the browsers' folder color
+    _DIR_PART = "#6c6c88"    # the folders a match sits in
+    _RULE = "#33334a"
+    _HDR_H = 36
+    _ROW_H = 26
+    _INFO_H = 24
+    _LINE_H = 22             # the prompt, as tall as the browsers' bottom line
+    _PX = 14
+    _SHARE = 0.56            # of the width, for the matches
+
+    def __init__(self, loader=None):
+        super().__init__()
+        self.hide()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._root = Path("/")
+        self._hits: list = []
+        self._hit = 0
+        self._first = 0          # the match on the bottom row
+        self._wheel = 0          # a notch's worth not stepped yet
+        self._query = ""
+        self._count = self._total = 0
+        self._searching = False
+        self._dirs_only = False
+        self._image = _Preview()
+        self._folder = _FolderPeek()
+        self._side = QStackedWidget(self)
+        self._side.addWidget(self._image)
+        self._side.addWidget(self._folder)
+        self._shown: Path | None = None   # what the preview box shows
+        self._full = False                # it shows the full decode, which a thumbnail must not replace
+        self._loader = loader
+        self._thumb_timer = self._rest_timer(80, self._request_thumb)
+        self._full_timer = self._rest_timer(250, self._request_full)
+        if loader is not None:
+            self._folder.set_loader(loader)
+            loader.thumbnail_ready.connect(self._on_thumb)
+            loader.full_ready.connect(self._on_full)
+
+    def _rest_timer(self, msecs: int, slot) -> QTimer:
+        # Held keys would queue a decode per match passed; ask once the cursor rests
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(msecs)
+        timer.timeout.connect(slot)
+        return timer
+
+    # ── public ────────────────────────────────────────────────────────────────
+
+    def show_over(self, win: QWidget) -> None:
+        if self.parentWidget() is not win:
+            if self.parentWidget() is not None:
+                self.parentWidget().removeEventFilter(self)
+            self.setParent(win)
+            win.installEventFilter(self)
+        self._fit()
+        self.show()
+        self.raise_()
+
+    def set_results(self, root: Path, hits: list, hit: int, query: str, count: int,
+                    total: int, searching: bool, dirs_only: bool) -> None:
+        self._root, self._hits, self._query = root, hits, query
+        self._count, self._total = count, total
+        self._searching, self._dirs_only = searching, dirs_only
+        self.set_hit(hit)
+
+    def set_hit(self, hit: int) -> None:
+        self._hit = hit
+        rows = self.rows()
+        if hit < self._first:
+            self._first = hit
+        elif hit >= self._first + rows:
+            self._first = hit - rows + 1
+        self._first = max(0, min(self._first, len(self._hits) - rows))
+        self._preview()
+        self.update()
+
+    def rows(self) -> int:
+        """Matches with room on screen: a page for PgUp and PgDn."""
+        return max(1, (self._list_bottom() - self._HDR_H - 4) // self._ROW_H)
+
+    # ── geometry ──────────────────────────────────────────────────────────────
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.parentWidget() and event.type() == QEvent.Type.Resize and self.isVisible():
+            self._fit()
+        return False
+
+    def _fit(self) -> None:
+        win = self.parentWidget()
+        bottom = win.height()
+        strip = getattr(win, "thumb_bar", None)
+        if strip is not None and strip.isVisible():
+            bottom = strip.mapTo(win, QPoint(0, 0)).y()
+        self.setGeometry(0, 0, win.width(), bottom)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._side.setGeometry(self._box().adjusted(3, 3, -3, -3))
+        self.set_hit(self._hit)   # the page is another size
+
+    def _list_width(self) -> int:
+        return int(self.width() * self._SHARE)
+
+    def _list_bottom(self) -> int:
+        """Where the bottom row of matches ends: the count line comes next."""
+        return self.height() - self._LINE_H - self._INFO_H
+
+    def _box(self) -> QRect:
+        left = self._list_width() + 6
+        top = self._HDR_H + 10
+        return QRect(left, top, self.width() - left - 12, self.height() - self._LINE_H - 10 - top)
+
+    # ── preview ───────────────────────────────────────────────────────────────
+
+    def _preview(self) -> None:
+        hit = self._hits[self._hit] if self._hits else None
+        path = self._root / hit.path if hit is not None else None
+        if path == self._shown:
+            return
+        self._shown, self._full = path, False
+        self._thumb_timer.stop()
+        self._full_timer.stop()
+        if hit is None:
+            self._side.hide()
+            return
+        self._side.show()
+        if hit.is_dir:
+            self._folder.show_folder(path, hit.path + "/")
+            self._side.setCurrentWidget(self._folder)
+            self._thumb_timer.start()
+            return
+        try:
+            st = path.stat()
+            info = "  ·  ".join(filter(None, (
+                _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns))))
+        except OSError:
+            info = ""
+        full = thumb = None
+        if self._loader is not None:
+            full = self._loader.get_full(path)
+            thumb = self._loader.get_thumbnail(path) if full is None else None
+        self._full = full is not None
+        self._image.show_image(path.name, info, full if full is not None else thumb)
+        self._side.setCurrentWidget(self._image)
+        if self._loader is not None and full is None:
+            if thumb is None:
+                self._thumb_timer.start()
+            self._full_timer.start()
+
+    def _request_thumb(self) -> None:
+        if self._side.currentWidget() is self._folder:
+            self._folder.request_thumbs()
+        elif self._shown is not None:
+            self._loader.request_thumbnail(self._shown)
+
+    def _request_full(self) -> None:
+        if self._shown is not None:
+            self._loader.request_full(self._shown)
+
+    def _on_thumb(self, path: Path, pixmap: QPixmap) -> None:
+        if (path == self._shown and not self._full
+                and self._side.currentWidget() is self._image):
+            self._image.set_pixmap(pixmap)
+
+    def _on_full(self, path: Path, pixmap: QPixmap) -> None:
+        if path == self._shown and self._side.currentWidget() is self._image:
+            self._full = True
+            self._image.set_pixmap(pixmap)
+
+    # ── mouse ─────────────────────────────────────────────────────────────────
+
+    def _index_at(self, pos: QPoint) -> int | None:
+        bottom = self._list_bottom()
+        top = bottom - self.rows() * self._ROW_H
+        if not (0 <= pos.x() < self._list_width() and top <= pos.y() < bottom):
+            return None
+        i = self._first + (bottom - 1 - pos.y()) // self._ROW_H
+        return i if i < len(self._hits) else None
+
+    def mousePressEvent(self, event) -> None:
+        i = self._index_at(event.position().toPoint())
+        if i is not None:
+            self.picked.emit(i)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        i = self._index_at(event.position().toPoint())
+        if i is not None:
+            self.opened.emit(i)
+
+    def wheelEvent(self, event) -> None:
+        # A touchpad or a free-spinning wheel sends a notch in parts. Up the
+        # screen is down the ranking.
+        self._wheel += event.angleDelta().y()
+        steps = int(self._wheel / 120)   # toward zero, so both ways step alike
+        self._wheel -= steps * 120
+        if steps and self._hits:
+            self.picked.emit(max(0, min(self._hit + steps, len(self._hits) - 1)))
+
+    # ── painting ──────────────────────────────────────────────────────────────
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(theme.bg_browser))
+        self._paint_header(p)
+        width, bottom = self._list_width(), self._list_bottom()
+        for k in range(self.rows()):
+            i = self._first + k
+            if i >= len(self._hits):
+                break
+            self._paint_hit(p, self._hits[i], bottom - (k + 1) * self._ROW_H, width, i == self._hit)
+        self._paint_count(p, bottom, width)
+        self._paint_prompt(p)
+        if self._hits:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QColor(self._RULE))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(self._box()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
+
+    def _paint_header(self, p: QPainter) -> None:
+        p.fillRect(0, 0, self.width(), self._HDR_H, QColor(theme.bg_header))
+        p.fillRect(0, self._HDR_H - 1, self.width(), 1, QColor(theme.border_hex))
+        title = QFont(_font(11))
+        title.setWeight(QFont.Weight.Black)
+        title.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+        p.setFont(title)
+        p.setPen(QColor(theme.accent_hex))
+        rect = QRect(12, 0, self.width() - 24, self._HDR_H)
+        p.drawText(rect, _ALIGN, "FIND")
+        x = 12 + QFontMetrics(title).horizontalAdvance("FIND") + 12
+        what = "folders below" if self._dirs_only else "folders and photos below"
+        for text, color in ((paths.tilde(self._root), theme.fg_dim_hex), (what, "#3c3c4c")):
+            p.setFont(_font(13))
+            p.setPen(QColor(color))
+            text = _metrics(13).elidedText(text, Qt.TextElideMode.ElideLeft, self.width() - 12 - x)
+            p.drawText(QRect(x, 0, self.width() - 12 - x, self._HDR_H), _ALIGN, text)
+            x += _metrics(13).horizontalAdvance(text) + 20
+
+    def _paint_hit(self, p: QPainter, hit, y: int, width: int, selected: bool) -> None:
+        if selected:
+            p.fillRect(0, y, width, self._ROW_H, QColor(theme.bg_cursor_3p))
+            p.fillRect(0, y, 3, self._ROW_H, theme.accent)
+        fm = _metrics(self._PX)
+        p.setFont(_font(self._PX))
+        x = 16
+        for part, color in self._segments(hit, width - 8 - x):
+            p.setPen(QColor(color))
+            p.drawText(QRect(x, y, fm.horizontalAdvance(part) + 1, self._ROW_H), _ALIGN, part)
+            x += fm.horizontalAdvance(part)
+
+    def _segments(self, hit, room: int) -> list[tuple[str, str]]:
+        """The path in runs of one color: its folders dim, its name bright, the
+        matched letters lit. Cut from the left to fit, so the name stays."""
+        full = hit.path + "/" if hit.is_dir else hit.path
+        text = _metrics(self._PX).elidedText(full, Qt.TextElideMode.ElideLeft, room)
+        shift = len(full) - len(text)   # a cut path starts with "…" in place of shift + 1 letters
+        lit = {i - shift for i in hit.marks if i - shift >= (1 if shift else 0)}
+        name_at = hit.path.rfind("/") + 1 - shift
+        name_c = theme.fg_dir_hex if hit.is_dir else self.IMAGE
+
+        def color(i: int) -> str:
+            return theme.accent_hex if i in lit else (self._DIR_PART if i < name_at else name_c)
+
+        runs, start = [], 0
+        for i in range(1, len(text) + 1):
+            if i == len(text) or color(i) != color(start):
+                runs.append((text[start:i], color(start)))
+                start = i
+        return runs
+
+    def _paint_count(self, p: QPainter, y: int, width: int) -> None:
+        text = f"{self._count:,}/{self._total:,}" + ("  searching…" if self._searching else "")
+        p.setFont(_font(12))
+        p.setPen(QColor(theme.fg_dim_hex))
+        p.drawText(QRect(16, y, width, self._INFO_H), _ALIGN, text)
+        x = 16 + _metrics(12).horizontalAdvance(text) + 12
+        if x < width - 12:
+            p.fillRect(x, y + self._INFO_H // 2, width - 12 - x, 1, QColor(self._RULE))
+
+    def _paint_prompt(self, p: QPainter) -> None:
+        y = self.height() - self._LINE_H
+        p.fillRect(0, y, self.width(), self._LINE_H, QColor(theme.bg_header))
+        p.fillRect(0, y, self.width(), 1, QColor(theme.border_hex))
+        bold = QFont(_font(13))
+        bold.setBold(True)
+        p.setFont(bold)
+        p.setPen(QColor(theme.accent_hex))
+        p.drawText(QRect(12, y + 1, 20, self._LINE_H - 1), _ALIGN, ">")
+        fm = _metrics(13)
+        room = self.width() - 30 - 24
+        query = fm.elidedText(self._query, Qt.TextElideMode.ElideLeft, room)
+        p.setFont(_font(13))
+        p.setPen(QColor("#e0e0e0"))
+        p.drawText(QRect(30, y + 1, room, self._LINE_H - 1), _ALIGN, query)
+        x = 30 + fm.horizontalAdvance(query) + 1
+        p.fillRect(x, y + 5, fm.horizontalAdvance("x"), self._LINE_H - 9, theme.accent)
+
+
 # ── Browser base ──────────────────────────────────────────────────────────────
 
 class _PathLabel(_Elided):
@@ -830,7 +1227,10 @@ class _PathLabel(_Elided):
         self.setToolTip(self.text())
 
 
-_FIND_STEPS = {Qt.Key.Key_J: 1, Qt.Key.Key_N: 1, Qt.Key.Key_K: -1, Qt.Key.Key_P: -1}   # with Ctrl
+# fzf's keys. The best match sits at the bottom, so down the screen is up the ranking.
+_FIND_STEPS = {Qt.Key.Key_J: -1, Qt.Key.Key_N: -1, Qt.Key.Key_K: 1, Qt.Key.Key_P: 1}   # with Ctrl
+_FIND_ARROWS = {Qt.Key.Key_Down: -1, Qt.Key.Key_Up: 1}
+_FIND_PAGES = {Qt.Key.Key_PageDown: -1, Qt.Key.Key_PageUp: 1}
 _RELIST_MS = 300     # a burst of changes on disk is listed once
 _WATCH_MAX = 256     # subfolders watched for their counts
 
@@ -906,7 +1306,8 @@ class _BrowserBase(QWidget):
         self._search: Search | None = None
         self._hits = []
         self._hit = 0
-        self._list_view = (0, -1)   # the folder list's scroll, put back when the find ends
+        self._loader = None
+        self._find_panel: FindPanel | None = None
         self._finder = Finder(self)
         self._finder.grew.connect(self._found_more)
         self._finder.finished.connect(self._found_more)
@@ -1011,17 +1412,12 @@ class _BrowserBase(QWidget):
         self._scan()
         if entry is not None:
             self._hover(entry)
-        if self._finding:
-            # Esc puts back the listing and its scroll as they were before the find
-            value, shown = self._list_view
-            self._list_view = value, self._cursor if shown == old else shown
-            if self._search.index.hidden != settings.show_hidden:
-                self._open_find(self._search.query)
-        else:
-            view = self._list_pane().view()
-            self._render()
-            if view[1] == -1:
-                self._list_pane().restore_view(view)   # scrolled by hand: it stays put
+        view = self._list_pane().view()
+        self._render()
+        if view[1] == -1:
+            self._list_pane().restore_view(view)   # scrolled by hand: it stays put
+        if self._finding and self._search.index.hidden != settings.show_hidden:
+            self._open_find(self._search.query)
         self._update_watch()
 
     def restyle(self) -> None:
@@ -1047,8 +1443,7 @@ class _BrowserBase(QWidget):
         if entry:
             self._hover(entry.path)
         self._update_header()
-        if not self._finding:   # the listing shows the new order once the find ends
-            self._render()
+        self._render()
 
     # ── subclass hooks ────────────────────────────────────────────────────────
 
@@ -1070,11 +1465,12 @@ class _BrowserBase(QWidget):
         raise NotImplementedError
 
     def _list_pane(self) -> _FolderList:
-        """The list the cursor moves in, which a find fills with its results."""
+        """The list the cursor moves in."""
         raise NotImplementedError
 
-    def _preview_hit(self) -> None:
-        """Follow the hovered entry, where a pane shows it."""
+    def set_loader(self, loader) -> None:
+        """The window's loader, for the find panel's preview."""
+        self._loader = loader
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -1112,14 +1508,11 @@ class _BrowserBase(QWidget):
             f"background:{self._HDR};border-top:1px solid {self._BORD};"
         )
         self._fbar, self._ftxt, _ = self._console(":filter")
-        self._sbar, self._stxt, self._sinfo = self._console("/")
-        self._sinfo.setStyleSheet(
-            f"color:{self._DIM};font:12px 'JetBrains Mono';background:transparent;")
         self._nbar, self._ntxt, self._nerr = self._console(":mkdir")
         self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';background:transparent;")
         self._foot = QStackedWidget()
         self._foot.setFixedHeight(self._FOOT_H)
-        for line in (self._hints, self._fbar, self._sbar, self._nbar):
+        for line in (self._hints, self._fbar, self._nbar):
             self._foot.addWidget(line)
 
         self._hdr = hdr
@@ -1255,6 +1648,8 @@ class _BrowserBase(QWidget):
         self._find_timer.stop()
         self._show_line()
         self._popup.hide()
+        if self._find_panel is not None:
+            self._find_panel.hide()
         self._ftxt.setText("")
         self._cursor = 0
         self._path_lbl.set_path(path)
@@ -1294,16 +1689,10 @@ class _BrowserBase(QWidget):
                 return
 
     def _hovered(self) -> Entry | None:
-        if self._finding:
-            if not self._hits:
-                return None
-            hit = self._hits[self._hit]
-            path = self._current / hit.path
-            return Entry(path, _image_count(path) if hit.is_dir else 0, hit.is_dir)
         return self._entries[self._filtered[self._cursor]] if self._filtered else None
 
     def _hovered_image(self) -> Path | None:
-        """The image row under the cursor. A find reports its hits in _preview_hit."""
+        """The image row under the cursor; none while the find panel is up."""
         if self._finding or not self._filtered:
             return None
         entry = self._entries[self._filtered[self._cursor]]
@@ -1412,14 +1801,19 @@ class _BrowserBase(QWidget):
             # window would take any other Ctrl key as a bare one on the photo.
             if key in _FIND_STEPS:
                 self._move_hit(_FIND_STEPS[key])
+            elif key == Qt.Key.Key_W:   # the last word, as a shell's Ctrl+W
+                query = self._search.query.rstrip()
+                self._set_find(query[:query.rfind(" ") + 1])
             elif key == Qt.Key.Key_H and not mods & Qt.KeyboardModifier.ShiftModifier:
                 event.ignore()
         elif key == Qt.Key.Key_Escape:
             self._end_find()
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._open_hit()
-        elif key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
-            self._move_hit(1 if key == Qt.Key.Key_Down else -1)
+        elif key in _FIND_ARROWS:
+            self._move_hit(_FIND_ARROWS[key])
+        elif key in _FIND_PAGES:
+            self._move_hit(_FIND_PAGES[key] * self._find_panel.rows())
         elif key == Qt.Key.Key_Backspace:
             if self._search.query:
                 self._set_find(self._search.query[:-1])
@@ -1429,19 +1823,21 @@ class _BrowserBase(QWidget):
             self._set_find(self._search.query + text)
 
     def _start_find(self) -> None:
-        self._list_view = self._list_pane().view()
         self._open_find("")
 
     def _open_find(self, query: str) -> None:
         self._finding = True
         index = self._finder.open(self._current, settings.show_hidden)
         self._search = Search(index, dirs_only=self._mode != "open")
-        self._show_line(self._sbar)
+        if self._find_panel is None:
+            self._find_panel = FindPanel(self._loader)
+            self._find_panel.picked.connect(lambda i: self._move_hit(i - self._hit))
+            self._find_panel.opened.connect(self._open_found)
+        self._find_panel.show_over(self.window())
         self._set_find(query)
 
     def _set_find(self, query: str) -> None:
         self._search.set_query(query)
-        self._stxt.setText(query)
         self._show_found()
 
     def _found_more(self) -> None:
@@ -1464,29 +1860,24 @@ class _BrowserBase(QWidget):
         """Keep holds the cursor on its hit while the walk adds more."""
         if not self._finding:
             return
-        shown = self._hits[self._hit].path if self._hits else None
-        held = shown if keep else None
+        held = self._hits[self._hit].path if keep and self._hits else None
         self._search.sync()
         self._hits = self._search.top()
         self._hit = next((i for i, h in enumerate(self._hits) if h.path == held), 0)
-        searching = self._finder.searching
-        rows = [_Row(h.path + "/" if h.is_dir else h.path,
-                     kind="found_dir" if h.is_dir else "found_image", marks=h.marks)
-                for h in self._hits]
-        note = ("  searching…" if searching else "  no match", 14, 8)
-        self._list_pane().set_rows(rows, self._hit, note)
-        self._list_pane().scroll_to(self._hit)
-        count = f"{self._search.count:,}"
-        self._sinfo.setText(f"{count}  searching…" if searching else count)
-        if not self._hits or self._hits[self._hit].path != shown:
-            self._preview_hit()   # a pane's preview can cost a scan of each subfolder
+        index, dirs_only = self._search.index, self._search.dirs_only
+        self._find_panel.set_results(
+            self._current, self._hits, self._hit, self._search.query, self._search.count,
+            sum(index.dirs) if dirs_only else len(index), self._finder.searching, dirs_only)
 
     def _move_hit(self, step: int) -> None:
         hit = max(0, min(self._hit + step, len(self._hits) - 1))
         if self._hits and hit != self._hit:
             self._hit = hit
-            self._list_pane().set_cursor(hit)
-            self._preview_hit()
+            self._find_panel.set_hit(hit)
+
+    def _open_found(self, hit: int) -> None:
+        self._move_hit(hit - self._hit)
+        self._open_hit()
 
     def _open_hit(self) -> None:
         if not self._hits:
@@ -1506,9 +1897,8 @@ class _BrowserBase(QWidget):
         self._search = None
         self._hits = []
         self._find_timer.stop()
-        self._show_line()
-        self._render()
-        self._list_pane().restore_view(self._list_view)
+        if self._find_panel is not None:
+            self._find_panel.hide()
 
     def _move_cursor(self, step: int) -> None:
         self._cursor_to(self._cursor + step)
@@ -1752,10 +2142,6 @@ class FileBrowserWidget(_BrowserBase):
     def _list_pane(self) -> _FolderList:
         return self._list
 
-    def _preview_hit(self) -> None:
-        hit = self._hits[self._hit] if self._hits else None
-        if hit is not None and not hit.is_dir:
-            self.image_hovered.emit(self._current / hit.path)
 
 
 # ── 3-pane file browser (overlay) ────────────────────────────────────────────
@@ -1781,14 +2167,13 @@ class ThreePaneBrowser(_BrowserBase):
     _PEEK = 30   # most rows listed for the hovered folder; fewer when the pane is short
     _peeked = 0  # rows the last listing had room for
 
-    _loader = None
     _preview_path: Path | None = None
     _preview_full = False   # the preview shows the full decode, which a thumbnail must not replace
 
     def set_loader(self, loader) -> None:
         """The image preview comes from the window's loader: its thumbnail
         first, then the full decode, sharp at any pane size."""
-        self._loader = loader
+        super().set_loader(loader)
         loader.thumbnail_ready.connect(self._on_thumb)
         loader.full_ready.connect(self._on_full)
         # Held j/k would queue a decode per image passed; ask once the cursor rests
@@ -1859,9 +2244,6 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _list_pane(self) -> _FolderList:
         return self._center
-
-    def _preview_hit(self) -> None:
-        self._rebuild_right()
 
     def _refilter(self) -> None:
         shown = self._hovered()

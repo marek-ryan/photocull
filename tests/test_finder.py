@@ -5,20 +5,20 @@ from collections import OrderedDict
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
+from PyQt6.QtGui import QKeyEvent, QWheelEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from photocull import finder, settings, theme
-from photocull.browser import _FIND_STEPS
+from photocull.browser import _FIND_STEPS, FindPanel, _FolderPeek
 from photocull.finder import Finder, Index, Search
 from photocull.window import HelpOverlay, _key_tokens
 
 import test_browser
 from conftest import save_photo, scene
 from test_browser import (
-    CTRL, NONE, drawn, hex_color, hover, hovered, listed, overlay_only, pane, send,
-    settle as settle_ui, sidebar_only, type_keys,
+    CTRL, NONE, hover, hovered, listed, pane, send, settle as settle_ui, type_keys,
 )
 
 browser, tree = test_browser.browser, test_browser.tree   # the browser tests' fixtures
@@ -164,6 +164,186 @@ def test_items_found_later_join_the_current_query_and_its_earlier_ones():
     assert sorted(h.path for h in search.top()) == ["alpha", "also"]
     search.set_query("a")
     assert search.count == 3
+
+
+# ── extended search ───────────────────────────────────────────────────────────
+
+TRIPS = ("trips/", "trips/tatry/", "trips/tatry/IMG_1.jpg", "old/trips/", "t/a/t/r/y/",
+         "tatry.heic")
+
+
+def test_a_quoted_term_matches_an_unbroken_run():
+    assert sorted(ranked(index_of(*TRIPS), "'tatry")) == [
+        "tatry.heic", "trips/tatry", "trips/tatry/IMG_1.jpg"]
+
+
+def test_a_caret_term_matches_the_start_of_the_path():
+    assert sorted(ranked(index_of(*TRIPS), "^trips")) == [
+        "trips", "trips/tatry", "trips/tatry/IMG_1.jpg"]
+
+
+def test_a_dollar_term_matches_the_end_of_the_path():
+    assert ranked(index_of(*TRIPS), "trips$") == ["trips", "old/trips"]
+
+
+def test_caret_and_dollar_match_the_whole_path():
+    assert ranked(index_of(*TRIPS), "^trips/tatry$") == ["trips/tatry"]
+
+
+def test_inverse_terms_drop_what_they_match():
+    index = index_of(*TRIPS)
+    assert sorted(ranked(index, "!tatry")) == ["old/trips", "t/a/t/r/y", "trips"]
+    assert sorted(ranked(index, "!^trips")) == ["old/trips", "t/a/t/r/y", "tatry.heic"]
+    assert sorted(ranked(index, "!trips$")) == [
+        "t/a/t/r/y", "tatry.heic", "trips/tatry", "trips/tatry/IMG_1.jpg"]
+    assert ranked(index, "tatry !^trips") == ["tatry.heic", "t/a/t/r/y"]
+
+
+def test_only_inverse_terms_list_the_shortest_paths_first():
+    index = index_of("b/c/d/", "zz/", "b/", "b/c/", "x/")
+    assert ranked(index, "!x") == ["b", "zz", "b/c", "b/c/d"]
+
+
+def test_a_term_with_only_its_markers_matches_everything():
+    index = index_of("b/", "zz/")
+    for query in ("'", "^", "!", "' ^ !"):
+        assert ranked(index, query) == ["b", "zz"]
+    assert ranked(index, "zz ^") == ["zz"]
+
+
+def test_a_lone_dollar_and_a_second_bar_are_letters_as_in_fzf():
+    index = index_of("a/", "a$/", "b|c/", "b/")
+    assert ranked(index, "$") == ["a$"] and ranked(index, "!$") == ["a", "b", "b|c"]
+    assert ranked(index, "a | | b") == ["b|c"]   # (a or |) and b
+
+
+def test_quotes_at_both_ends_match_a_whole_word():
+    index = index_of("Split 2019/", "a-split-b/", "splits/", "xsplit/")
+    assert sorted(ranked(index, "'split'")) == ["Split 2019", "a-split-b"]
+
+
+def test_an_inverse_quoted_term_leaves_out_fuzzy_matches():
+    index = index_of("f_o_o/", "foo/", "bar/")
+    assert ranked(index, "!'foo") == ["bar"] and ranked(index, "!foo") == ["bar", "f_o_o"]
+
+
+def test_letters_match_without_their_accents_as_in_fzf():
+    index = index_of("Výlet Tatry/", "Košice/IMG_1.jpg", "kosice-2/")
+    assert ranked(index, "vylet") == ["Výlet Tatry"]
+    assert ranked(index, "Vý") == ["Výlet Tatry"] and ranked(index, "vY") == []
+    search = Search(index)
+    search.set_query("kosice")
+    hits = search.top()
+    assert [h.path for h in hits] == ["kosice-2", "Košice/IMG_1.jpg"]
+    assert hits[1].marks == (0, 1, 2, 3, 4, 5)   # where the letters sit in the path as written
+
+
+def test_a_big_or_query_ranks_every_alternative(monkeypatch):
+    monkeypatch.setattr(finder, "_RERANK", 50)
+    index = index_of(*[f"beach-{i:03d}.jpg" for i in range(120)],
+                     *[f"italy-{i:03d}.jpg" for i in range(30)])
+    for query in ("beach | italy", "italy | beach"):
+        found = ranked(index, query)
+        assert any(p.startswith("italy") for p in found) and any(p.startswith("beach") for p in found)
+
+
+def filtered(index: Index, *queries: str) -> int:
+    """How many candidates the last query was filtered from."""
+    search, pools = Search(index), []
+    real = search._filter
+    search._filter = lambda query, pool: pools.append(len(pool)) or real(query, pool)
+    for query in queries:
+        search.set_query(query)
+    return pools[-1]
+
+
+SPREAD = index_of("2019/beach/", "2020/crete/", "raw/c/", "a/c/", "a b/", "ab/", "zz/")
+
+
+@pytest.mark.parametrize("earlier, query, matched", [
+    ("2019 | 2020 b", "2019 | 2020 be", 1), ("!raw c", "!raw cr", 3), ("a !b", "a !b c", 2)])
+def test_typing_on_after_a_bar_or_an_inverse_term_narrows_the_earlier_matches(
+        earlier, query, matched):
+    assert filtered(SPREAD, earlier, query) == matched
+
+
+@pytest.mark.parametrize("earlier, query", [
+    ("!b", "!bc"), ("a", "a | b"), ("ab$", "ab$c"), ("foo\\", "foo\\ b"), ("ab", "a b")])
+def test_a_query_that_could_match_more_filters_everything_again(earlier, query):
+    assert filtered(SPREAD, earlier, query) == len(SPREAD)
+
+
+def test_a_bar_makes_its_neighbors_alternatives():
+    index = index_of("2026/a.jpg", "2026/b.heic", "2026/c.png", "2025/d.jpg")
+    assert sorted(ranked(index, "^2026 jpg$ | heic$")) == ["2026/a.jpg", "2026/b.heic"]
+
+
+def test_typing_another_alternative_brings_its_matches_back():
+    index = index_of("a.jpg", "b.heic", "c.png")
+    search = Search(index)
+    for query in ("j", "jp", "jpg", "jpg$", "jpg$ ", "jpg$ |", "jpg$ | ", "jpg$ | h"):
+        search.set_query(query)
+    assert sorted(h.path for h in search.top()) == ["a.jpg", "b.heic"]
+
+
+def test_smart_case_goes_term_by_term():
+    index = index_of("a/IMG_1.JPG", "a/img_2.jpg", "a/IMG_3.jpg", "a/IMG_4.png")
+    assert sorted(ranked(index, "IMG jpg")) == ["a/IMG_1.JPG", "a/IMG_3.jpg"]
+
+
+def test_an_escaped_space_stays_inside_its_term():
+    index = index_of("summer trip/", "summer/trip/", "trip summer/")
+    assert ranked(index, "summer\\ trip") == ["summer trip"]
+    assert sorted(ranked(index, "summer trip")) == ["summer trip", "summer/trip", "trip summer"]
+
+
+def test_typing_an_escaped_space_keeps_its_matches():
+    index = index_of("summer trip/", "summer/trip/")
+    search = Search(index)
+    for query in ("summer", "summer\\", "summer\\ ", "summer\\ t"):
+        search.set_query(query)
+    assert [h.path for h in search.top()] == ["summer trip"]
+
+
+def test_scores_of_every_term_add_up_and_their_marks_join():
+    search = Search(index_of("xab/cd/", "ab/qq/cd/", "ab/cqd/"))
+    search.set_query("ab cd")
+    hits = search.top()
+    assert [h.path for h in hits] == ["ab/qq/cd", "ab/cqd", "xab/cd"]
+    assert hits[0].marks == (0, 1, 6, 7)
+
+
+def test_typing_on_an_inverse_term_brings_matches_back():
+    index = index_of("foo/", "fox/", "bar/")
+    search = Search(index)
+    for query in ("!", "!f", "!fo"):
+        search.set_query(query)
+    assert [h.path for h in search.top()] == ["bar"]
+    search.set_query("!fox")
+    assert [h.path for h in search.top()] == ["bar", "foo"]
+
+
+def test_backspace_returns_to_an_earlier_extended_query(monkeypatch):
+    index = index_of("foo/", "fox/", "bar/", "baz.jpg")
+    search = Search(index)
+    for query in ("b", "b ", "b !", "b !a", "b !ar"):
+        search.set_query(query)
+    assert [h.path for h in search.top()] == ["baz.jpg"]
+    monkeypatch.setattr(Search, "_filter", lambda *a: pytest.fail("filtered again"))
+    search.set_query("b !a")
+    assert search.count == 0
+    search.set_query("b")
+    assert sorted(h.path for h in search.top()) == ["bar", "baz.jpg"]
+
+
+def test_items_found_later_join_a_query_of_several_terms():
+    index = Index(Path("/r"), False)
+    index.extend([("trips/a.jpg", False)])
+    search = Search(index)
+    search.set_query("^trips !b jpg$ | heic$")
+    index.extend([("trips/b.jpg", False), ("trips/c.heic", False), ("old/d.jpg", False)])
+    search.sync()
+    assert sorted(h.path for h in search.top()) == ["trips/a.jpg", "trips/c.heic"]
 
 
 # ── walks ─────────────────────────────────────────────────────────────────────
@@ -394,12 +574,13 @@ def find(browser, query: str = "") -> None:
     finish(browser)
 
 
+def panel(browser) -> FindPanel:
+    return browser._find_panel
+
+
 def found(browser) -> list[str]:
-    return [r.text for r in pane(browser)._rows]
-
-
-def right(browser) -> list[str]:
-    return [r.text for r in browser._right._rows]
+    """The matches the panel lists, best first."""
+    return [h.path + "/" if h.is_dir else h.path for h in panel(browser)._hits]
 
 
 def wait_for(cond, secs: float = 5) -> None:
@@ -413,8 +594,8 @@ def wait_for(cond, secs: float = 5) -> None:
 def test_slash_finds_folders_and_images_below_the_folder(browser, tree):
     find(browser, "img")
     assert found(browser) == ["alpha/IMG_0.jpg", "alpha/IMG_1.jpg", "gamma/IMG_0.jpg"]
-    assert browser._current == tree and browser._sbar.isVisible()
-    assert browser._sinfo.text() == "3"
+    assert browser._current == tree and panel(browser).isVisible()
+    assert (panel(browser)._count, panel(browser)._total) == (3, 7)
     send(browser, Qt.Key.Key_Backspace)
     send(browser, Qt.Key.Key_Backspace)
     send(browser, Qt.Key.Key_Backspace)
@@ -422,27 +603,134 @@ def test_slash_finds_folders_and_images_below_the_folder(browser, tree):
                               "alpha/IMG_1.jpg", "gamma/IMG_0.jpg"]
 
 
-def test_found_folders_and_images_are_drawn_apart_with_the_match_lit(browser, tree):
-    accent, lit, img = map(hex_color, (theme.accent_hex, theme.fg_dir_hex, theme.fg_thumb_hex))
+def test_the_panel_covers_the_window_with_the_best_match_on_the_bottom_row(browser, tree):
+    find(browser, "a")
+    shown, host = panel(browser), browser.window()
+    assert shown.geometry() == host.rect()
+    bottom = shown._list_bottom()
+    assert shown._index_at(QPoint(20, bottom - 2)) == 0
+    assert shown._index_at(QPoint(20, bottom - shown._ROW_H - 2)) == 1
+    host.resize(host.width() + 40, host.height() + 30)
+    QApplication.processEvents()
+    assert shown.geometry() == host.rect()
+
+
+def test_found_paths_dim_their_folders_and_light_the_match(browser, tree):
+    accent, dirs, name = theme.accent_hex, FindPanel._DIR_PART, theme.fg_dir_hex
     find(browser, "gin")
-    assert drawn(pane(browser)) == {
-        0: [("g", accent), ("amma/", lit), ("in", accent), ("ner/", lit)]}
+    shown = panel(browser)
+    assert shown._segments(shown._hits[0], 900) == [
+        ("g", accent), ("amma/", dirs), ("in", accent), ("ner/", name)]
     send(browser, Qt.Key.Key_Escape)
     find(browser, "ig")
-    assert drawn(pane(browser))[0][-5:] == [
-        ("alpha/", img), ("I", accent), ("M", img), ("G", accent), ("_0.jpg", img)]
+    image = FindPanel.IMAGE
+    assert shown._segments(shown._hits[0], 900) == [
+        ("alpha/", dirs), ("I", accent), ("M", image), ("G", accent), ("_0.jpg", image)]
 
 
-def test_ctrl_jk_ctrl_np_and_arrows_move_through_the_results(browser, tree):
+def test_a_long_path_is_cut_from_the_left_so_its_name_stays(browser, tree):
+    deep = tree / "gamma" / "inner" / "a-folder-name-far-too-long-for-the-room"
+    deep.mkdir()
+    find(browser, "room")
+    shown = panel(browser)
+    texts = [text for text, _ in shown._segments(shown._hits[0], 200)]
+    assert texts[0].startswith("…") and "".join(texts).endswith("-room/")
+
+
+def test_ctrl_jk_ctrl_np_and_arrows_move_up_and_down_the_screen(browser, tree):
     find(browser, "a")
     host = browser.parent()
-    moves = [(Qt.Key.Key_J, CTRL, 1), (Qt.Key.Key_N, CTRL, 2), (Qt.Key.Key_Down, None, 3),
-             (Qt.Key.Key_K, CTRL, 2), (Qt.Key.Key_P, CTRL, 1), (Qt.Key.Key_Up, None, 0),
-             (Qt.Key.Key_Up, None, 0)]
+    moves = [(Qt.Key.Key_K, CTRL, 1), (Qt.Key.Key_P, CTRL, 2), (Qt.Key.Key_Up, None, 3),
+             (Qt.Key.Key_J, CTRL, 2), (Qt.Key.Key_N, CTRL, 1), (Qt.Key.Key_Down, None, 0),
+             (Qt.Key.Key_Down, None, 0)]
     for key, mods, hit in moves:
         send(browser, key, mods=mods or Qt.KeyboardModifier.NoModifier)
-        assert browser._hit == hit and pane(browser)._cursor == hit
+        assert browser._hit == hit and panel(browser)._hit == hit
     assert host.keys == [] and browser._finding
+
+
+def test_page_up_and_down_move_a_screen_of_matches(browser, tree):
+    for i in range(60):
+        (tree / f"a{i:02d}").mkdir()
+    find(browser, "a")
+    page = panel(browser).rows()
+    send(browser, Qt.Key.Key_PageUp)
+    assert browser._hit == page
+    send(browser, Qt.Key.Key_PageUp)
+    send(browser, Qt.Key.Key_PageUp)
+    assert browser._hit == min(3 * page, len(browser._hits) - 1)
+    for _ in range(4):
+        send(browser, Qt.Key.Key_PageDown)
+    assert browser._hit == 0
+
+
+def test_ctrl_w_drops_the_last_word(browser, tree):
+    find(browser, "gam inn")
+    send(browser, Qt.Key.Key_W, mods=CTRL)
+    assert panel(browser)._query == "gam "
+    send(browser, Qt.Key.Key_W, mods=CTRL)
+    assert panel(browser)._query == "" and browser._finding
+
+
+def test_space_separated_terms_all_have_to_match(browser, tree):
+    find(browser, "alp img")
+    assert found(browser) == ["alpha/IMG_0.jpg", "alpha/IMG_1.jpg"]
+    send(browser, Qt.Key.Key_Escape)
+    find(browser, "img !alpha")
+    assert found(browser) == ["gamma/IMG_0.jpg"]
+
+
+def test_a_click_picks_a_match_and_a_double_click_opens_it(browser, tree):
+    find(browser, "a")
+    shown = panel(browser)
+    second = QPoint(20, shown._list_bottom() - shown._ROW_H - 2)
+    QTest.mouseClick(shown, Qt.MouseButton.LeftButton, pos=second)
+    assert browser._hit == 1 and browser._finding
+    target = browser._hits[1]
+    QTest.mouseDClick(shown, Qt.MouseButton.LeftButton, pos=second)
+    assert not browser._finding and not shown.isVisible()
+    if target.is_dir:
+        assert browser._current == tree / target.path
+
+
+def test_the_wheel_steps_a_match_a_notch_either_way_in_small_parts(browser, tree):
+    find(browser, "a")
+    shown = panel(browser)
+
+    def roll(delta, times):
+        for _ in range(times):
+            QApplication.sendEvent(shown, QWheelEvent(
+                QPointF(20, 100), QPointF(20, 100), QPoint(), QPoint(0, delta),
+                Qt.MouseButton.NoButton, NONE, Qt.ScrollPhase.NoScrollPhase, False))
+
+    roll(15, 8)   # a touchpad's notch up the screen
+    assert browser._hit == 1
+    roll(-15, 3)
+    assert browser._hit == 1
+    roll(-15, 5)
+    assert browser._hit == 0
+
+
+def test_a_click_above_the_top_row_picks_nothing(browser, tree):
+    for i in range(60):
+        (tree / f"a{i:02d}").mkdir()
+    find(browser, "a")
+    shown = panel(browser)
+    top = shown._list_bottom() - shown.rows() * shown._ROW_H
+    assert shown._index_at(QPoint(20, top)) == shown.rows() - 1
+    assert shown._index_at(QPoint(20, top - 1)) is None
+
+
+@pytest.mark.parametrize("height", [129, 200, 420])
+def test_folder_thumbnails_fit_under_the_title_and_a_row(qapp, tree, height):
+    for i in range(3):
+        save_photo(scene(i), tree / "alpha" / f"IMG_{i}.jpg")
+    peek = _FolderPeek()
+    peek.resize(560, height)
+    peek.show_folder(tree / "alpha", "alpha/")
+    tile = peek._thumb_size()
+    room = height - 2 * peek._PAD - 2 * peek._ROW_H - 12
+    assert tile.isEmpty() or (tile.height() <= room and abs(tile.width() * 3 - tile.height() * 4) < 4)
 
 
 def test_letters_go_into_the_query_not_the_browser_keys(browser, tree):
@@ -455,7 +743,7 @@ def test_enter_on_a_found_folder_goes_there(browser, tree):
     find(browser, "inner")
     send(browser, Qt.Key.Key_Return)
     assert browser._current == tree / "gamma" / "inner"
-    assert not browser._finding and not browser._sbar.isVisible()
+    assert not browser._finding and not panel(browser).isVisible()
 
 
 def test_enter_on_a_found_image_opens_it(browser, tree):
@@ -467,14 +755,14 @@ def test_enter_on_a_found_image_opens_it(browser, tree):
     assert not browser._finding and browser._current == tree
 
 
-def test_escape_puts_the_folder_listing_and_cursor_back(browser, tree):
+def test_escape_leaves_the_folder_listing_and_cursor_as_they_were(browser, tree):
     hover(browser, tree / "gamma")
     rows = list(pane(browser)._rows)
     find(browser, "inner")
-    assert found(browser) == ["gamma/inner/"]
+    assert found(browser) == ["gamma/inner/"] and pane(browser)._rows == rows
     send(browser, Qt.Key.Key_Escape)
     assert pane(browser)._rows == rows and hovered(browser) == tree / "gamma"
-    assert not browser._finding and not browser._sbar.isVisible()
+    assert not browser._finding and not panel(browser).isVisible()
 
 
 def test_escape_puts_a_hand_scrolled_list_back_where_it_was(browser, tree):
@@ -507,7 +795,7 @@ def test_hidden_folders_are_found_only_with_hidden_files_shown(browser, tree, mo
     assert found(browser) == []
     monkeypatch.setattr(settings, "show_hidden", True)
     browser.set_directory(browser._current)   # what the window's hidden toggle does
-    assert browser._finding and browser._stxt.text() == "secret"
+    assert browser._finding and panel(browser)._query == "secret"
     finish(browser)
     assert found(browser) == [".secret/"]
     send(browser, Qt.Key.Key_Escape)
@@ -525,7 +813,7 @@ def test_escape_after_a_hidden_toggle_mid_find_puts_the_cursor_back(browser, tre
     assert hovered(browser) == tree / "gamma" and test_browser.cursor_on_screen(browser)
 
 
-def test_the_bar_says_searching_while_the_walk_runs(browser, tree, monkeypatch):
+def test_the_count_says_searching_while_the_walk_runs(browser, tree, monkeypatch):
     gate = threading.Event()
 
     def walk(root, hidden, cancel):
@@ -537,10 +825,11 @@ def test_the_bar_says_searching_while_the_walk_runs(browser, tree, monkeypatch):
     send(browser, Qt.Key.Key_Slash, "/")
     type_keys(browser, "al")
     wait_for(lambda: found(browser) == ["alpha/"])
-    assert "searching" in browser._sinfo.text()
+    assert panel(browser)._searching
     gate.set()
     finish(browser)
-    assert found(browser) == ["alps/", "alpha/"] and browser._sinfo.text() == "2"
+    assert found(browser) == ["alps/", "alpha/"]
+    assert (panel(browser)._count, panel(browser)._total, panel(browser)._searching) == (2, 3, False)
 
 
 def test_a_second_find_shows_the_cached_results_then_folds_in_the_changes(
@@ -563,7 +852,7 @@ def test_a_second_find_shows_the_cached_results_then_folds_in_the_changes(
     assert found(browser) == ["beta/"]   # the cached index, at once
     gate.set()
     finish(browser)
-    assert found(browser) == [] and browser._stxt.text() == "bet"
+    assert found(browser) == [] and panel(browser)._query == "bet"
     for _ in range(3):
         send(browser, Qt.Key.Key_Backspace)
     type_keys(browser, "round")
@@ -575,7 +864,7 @@ def test_a_walk_again_keeps_the_cursor_on_its_hit(browser, tree):
     send(browser, Qt.Key.Key_Escape)
     send(browser, Qt.Key.Key_Slash, "/")
     type_keys(browser, "a")
-    send(browser, Qt.Key.Key_J, mods=CTRL)
+    send(browser, Qt.Key.Key_K, mods=CTRL)
     held = browser._hits[browser._hit].path
     (tree / "alpha" / "zz-new").mkdir()
     finish(browser)
@@ -586,6 +875,7 @@ def test_pick_mode_finds_folders_only_in_the_browser(browser, tree):
     browser.set_mode("pick")
     find(browser, "a")
     assert found(browser) == ["alpha/", "beta/", "gamma/", "gamma/inner/"]
+    assert panel(browser)._dirs_only and panel(browser)._total == 4
 
 
 def test_restyle_keeps_the_results(browser, tree):
@@ -609,49 +899,46 @@ def test_hiding_the_browser_closes_the_finder(browser, tree):
     find(browser, "inner")
     browser.hide()
     assert not browser._finding and not browser._finder.searching
+    assert not panel(browser).isVisible()
     browser.show()
     assert "alpha" in listed(browser)
 
 
-@overlay_only
-def test_overlay_preview_follows_the_found_folder(browser, tree):
+def test_the_preview_lists_a_found_folder_and_shows_a_found_image(browser, tree):
     find(browser, "alpha")
+    shown = panel(browser)
     assert found(browser)[:2] == ["alpha/", "alpha/IMG_0.jpg"]
-    assert right(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
-    send(browser, Qt.Key.Key_J, mods=CTRL)
-    assert browser._side.currentWidget() is browser._preview
-    assert browser._preview._name == "IMG_0.jpg"
+    assert shown._side.currentWidget() is shown._folder
+    assert [name for name, _, _ in shown._folder._rows] == ["IMG_0.jpg", "IMG_1.jpg"]
+    assert shown._folder._count == "2 photos"
+    send(browser, Qt.Key.Key_K, mods=CTRL)
+    assert shown._side.currentWidget() is shown._image
+    assert shown._image._name == "IMG_0.jpg"
 
 
 def test_the_preview_waits_for_the_top_hit_to_change(browser, tree, monkeypatch):
     find(browser, "al")
-    previews = []
-    monkeypatch.setattr(browser, "_preview_hit", lambda: previews.append(len(browser._hits)))
+    shown = panel(browser)
+    listed_again = []
+    real = shown._folder.show_folder
+    monkeypatch.setattr(shown._folder, "show_folder",
+                        lambda *a: listed_again.append(a[0]) or real(*a))
     type_keys(browser, "ph")
-    assert previews == [] and found(browser)[0] == "alpha/"
+    assert listed_again == [] and found(browser)[0] == "alpha/"
     type_keys(browser, "x")
-    assert previews == [0]
+    assert listed_again == [] and not shown._side.isVisible()
 
 
-@overlay_only
 def test_the_preview_follows_the_cursor_back_to_an_unchanged_top_hit(browser, tree):
     find(browser, "al")
-    send(browser, Qt.Key.Key_J, mods=CTRL)
-    assert browser._right._rows == []
+    shown = panel(browser)
+    send(browser, Qt.Key.Key_K, mods=CTRL)
+    assert shown._side.currentWidget() is shown._image
     type_keys(browser, "p")
-    assert browser._hit == 0 and right(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
-    send(browser, Qt.Key.Key_J, mods=CTRL)
+    assert browser._hit == 0 and shown._shown == tree / "alpha"
+    send(browser, Qt.Key.Key_K, mods=CTRL)
     send(browser, Qt.Key.Key_Backspace)
-    assert browser._hit == 0 and right(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
-
-
-@sidebar_only
-def test_sidebar_elides_long_paths_from_the_left(browser, tree):
-    deep = tree / "gamma" / "inner" / "a-folder-name-far-too-long-for-the-sidebar"
-    deep.mkdir()
-    find(browser, "sidebar")
-    texts = [t for t, _ in drawn(pane(browser))[0]]
-    assert texts[0].startswith("…") and "".join(texts).endswith("-sidebar/")
+    assert browser._hit == 0 and shown._side.currentWidget() is shown._folder
 
 
 def test_f_still_filters(browser, tree):
@@ -693,6 +980,39 @@ def test_a_found_image_opens_its_folder_at_that_image(win, where):
     assert not win._browser_active
 
 
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_the_panel_covers_the_window_above_the_strip(win, where):
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    find(browser, "img")
+    shown = panel(browser)
+    strip = win.thumb_bar.mapTo(win, QPoint(0, 0)).y()
+    assert shown.isVisible() and shown.geometry() == QRect(0, 0, win.width(), strip)
+    win.resize(win.width() - 100, win.height() - 60)
+    QApplication.processEvents()
+    strip = win.thumb_bar.mapTo(win, QPoint(0, 0)).y()
+    assert shown.geometry() == QRect(0, 0, win.width(), strip)
+
+
+def test_the_preview_loads_a_found_folders_first_photos_and_a_found_photo(win):
+    win._open_sidebar()
+    browser = win._sidebar
+    day1 = win.state.directory / "day1"
+    find(browser, "day1")
+    shown = panel(browser)
+    assert shown._side.currentWidget() is shown._folder
+    assert list(shown._folder._thumbs) == [day1 / "IMG_0.jpg", day1 / "IMG_1.jpg"]
+    wait_for(lambda: None not in shown._folder._thumbs.values())
+    send(browser, Qt.Key.Key_K, mods=CTRL)
+    assert shown._side.currentWidget() is shown._image
+    wait_for(lambda: shown._full)
+    assert shown._image._pixmap is win.loader.get_full(shown._shown)
+
+
 def test_z_in_the_sidebar_finder_is_typed_not_a_chord(win):
     win._open_sidebar()
     find(win._sidebar, "z")
@@ -710,7 +1030,7 @@ def test_z_in_the_overlay_finder_is_typed_not_a_chord(win):
 def test_ctrl_jk_in_the_sidebar_finder_keep_the_focus(win):
     win._open_sidebar()
     find(win._sidebar, "")
-    send(win._sidebar, Qt.Key.Key_J, mods=CTRL)
+    send(win._sidebar, Qt.Key.Key_K, mods=CTRL)
     assert win._sidebar_has_focus() and win._sidebar._hit == 1
 
 

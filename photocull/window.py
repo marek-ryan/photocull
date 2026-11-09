@@ -504,8 +504,10 @@ class HelpOverlay(_BaseOverlay):
             ("m{c} / \'{c}",  "set / jump to mark"),
             ("um{c}",        "delete mark"),
             ("f (in browser)", "filter entries by name"),
-            ("/ (in browser)", "find folders, images below"),
+            ("/ (in browser)", "fzf: folders, photos below"),
             ("Ctrl+j/k · Ctrl+n/p", "find results, or ↑ ↓"),
+            ("PgUp/PgDn · Ctrl+w", "page · drop a word"),
+            ("'x ^x x$ !x", "find: exact, start, end, not"),
             ("on om os oe",  "sort: name, mtime, size, ext"),
             ("oN oM oS oE",  "same sort the other way round"),
             ("or",           "reverse the sort"),
@@ -1275,6 +1277,7 @@ class MainWindow(QMainWindow):
         self._sidebar.destination_picked.connect(self._on_sidebar_dest)
         self._sidebar.dismissed.connect(self._on_sidebar_dismissed)
         self._sidebar.image_hovered.connect(self._show_hovered)
+        self._sidebar.set_loader(self.loader)
 
         self._embedded_browser = ThreePaneBrowser(mode="open")
         self._embedded_browser.set_loader(self.loader)

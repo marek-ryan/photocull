@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 from collections import OrderedDict, deque
 from functools import cache
 from pathlib import Path
@@ -139,6 +140,7 @@ class Index:
         self.complete = False
         self.paths: list[str] = []
         self.lows: list[str] = []
+        self.folds: list[str] = []   # accents dropped, case kept, for a case-sensitive term
         self.bases: list[int] = []   # where the last segment starts
         self.names: list[str] = []   # last segment, lowercase
         self.lens: list[int] = []
@@ -149,16 +151,30 @@ class Index:
 
     def extend(self, items) -> None:
         for path, is_dir in items:
-            low = path.lower()
+            folded = path if path.isascii() else _fold(path)
+            low = folded.lower()
             if len(low) != len(path):   # a few letters lowercase to two
-                low = "".join(c.lower() if len(c.lower()) == 1 else c for c in path)
+                low = "".join(c.lower() if len(c.lower()) == 1 else c for c in folded)
             self.paths.append(path)
+            self.folds.append(folded)
             self.lows.append(low)
             base = path.rfind("/") + 1
             self.bases.append(base)
             self.names.append(low[base:])
             self.lens.append(len(path))
             self.dirs.append(is_dir)
+
+
+@cache
+def _plain(c: str) -> str:
+    """A letter without its accents, as fzf matches Latin letters: é as e, š as s."""
+    parts = unicodedata.normalize("NFD", c)
+    return parts[0] if len(parts) > 1 and all(map(unicodedata.combining, parts[1:])) else c
+
+
+def _fold(text: str) -> str:
+    """Letter for letter, so the matched positions hold in the path as written."""
+    return "".join(map(_plain, text))
 
 
 class Hit(NamedTuple):
@@ -240,10 +256,136 @@ def _pattern(query: str):
     return re.compile("".join(f"[^{e}]*+{e}" for e in map(re.escape, query))).match
 
 
+class _Term(NamedTuple):
+    text: str
+    kind: str = "fuzzy"   # or exact, boundary, prefix, suffix, whole
+    inv: bool = False
+
+    @property
+    def case(self) -> bool:
+        """Smart case: an upper-case letter makes the term case-sensitive."""
+        return self.text != self.text.lower()
+
+
+def _term(token: str) -> _Term:
+    """fzf's markers: !inverse, 'exact ('word' at word edges; !'x is fuzzy
+    again), ^prefix and suffix$. A lone $ is a letter."""
+    if not token.isascii():
+        token = _fold(token)
+    inv = token.startswith("!")
+    if inv:
+        token = token[1:]
+    kind = "exact" if inv else "fuzzy"
+    if len(token) > 2 and token[0] == token[-1] == "'" and not inv:
+        kind, token = "boundary", token[1:-1]
+    elif token.startswith("'"):
+        kind, token = ("fuzzy" if inv else "exact"), token[1:]
+    elif token.startswith("^"):
+        kind, token = "prefix", token[1:]
+    if len(token) > 1 and token.endswith("$") and kind != "boundary":
+        kind, token = ("whole" if kind == "prefix" else "suffix"), token[:-1]
+    return _Term(token, kind, inv)
+
+
+def _parse(query: str) -> list[list[_Term]]:
+    """
+    fzf's extended search: terms split on spaces must all match, and a lone
+    | joins its neighbors into alternatives. 'exact, ^prefix, suffix$,
+    ^whole$ and !inverse; a backslash keeps a space inside a term. A term
+    left empty by its markers matches everything.
+    """
+    groups: list[list[_Term]] = []
+    join = False
+    for token in query.replace("\\ ", "\0").split(" "):
+        if token == "|" and groups and not join:   # a second bar is a letter, as in fzf
+            join = True
+            continue
+        term = _term(token.replace("\0", " "))
+        if term.text:
+            if join:
+                groups[-1].append(term)
+            else:
+                groups.append([term])
+            join = False
+    return groups
+
+
+def _check(term: _Term):
+    """A quick check of one text against the term, for the filter."""
+    t, kind = term.text, term.kind
+    if kind == "fuzzy" and len(t) > 1:
+        test = _pattern(t)
+    elif kind in ("fuzzy", "exact"):
+        test = lambda s: t in s
+    elif kind == "boundary":
+        test = _edges(t).search
+    elif kind == "prefix":
+        test = lambda s: s.startswith(t)
+    elif kind == "suffix":
+        test = lambda s: s.endswith(t)
+    else:
+        test = t.__eq__
+    return (lambda s: not test(s)) if term.inv else test
+
+
+@cache
+def _edges(t: str):
+    """t with no letter or digit right before or after it."""
+    return re.compile(rf"(?<![^\W_]){re.escape(t)}(?![^\W_])")
+
+
+def _run(text: str, start: int, size: int, base: int) -> tuple[int, tuple[int, ...]]:
+    marks = tuple(range(start, start + size))
+    return _score(text, marks) + (_BASENAME if start >= base else 0), marks
+
+
+def _starts(term: _Term, find: str) -> list[int]:
+    """Where the unbroken run of a term other than a fuzzy one sits in find."""
+    t = term.text
+    if term.kind == "exact":
+        found, j = [], find.find(t)
+        while j >= 0:
+            found.append(j)
+            j = find.find(t, j + 1)
+        return found
+    if term.kind == "boundary":
+        return [m.start() for m in _edges(t).finditer(find)]
+    if term.kind == "suffix":
+        return [len(find) - len(t)] if find.endswith(t) else []
+    hit = find == t if term.kind == "whole" else find.startswith(t)
+    return [0] if hit else []
+
+
+def _place(term: _Term, find: str, text: str, base: int):
+    """Score and marks of the term's best match in find, None without one."""
+    if term.kind == "fuzzy":
+        return _align(term.text, find, text, base) if _greedy(term.text, find, 0) else None
+    return max((_run(text, j, len(term.text), base) for j in _starts(term, find)), default=None)
+
+
+def _narrows(old: list[list[_Term]], new: list[list[_Term]]) -> bool:
+    """
+    Whether every match of new matches old: the same groups, the last one
+    perhaps typed on as one plain term, and more after it. A longer inverse
+    term or one more alternative widens a query, so neither counts.
+    """
+    if not old:
+        return True
+    if len(old) > len(new) or old[:-1] != new[:len(old) - 1]:
+        return False
+    was, now = old[-1], new[len(old) - 1]
+    if was == now:
+        return True
+    return (len(was) == len(now) == 1 and not was[0].inv and not now[0].inv
+            and was[0].kind == now[0].kind in ("fuzzy", "exact", "prefix")
+            and now[0].text.startswith(was[0].text))
+
+
 class Search:
     """
-    A query over an Index that may still be growing. A query that extends
-    the last one narrows its matches, and earlier queries are kept so a
+    A query in fzf's extended syntax over an Index that may still be growing.
+    A query that extends the last one narrows its matches, unless it has an
+    inverse term or a | alternative, and earlier queries are kept so a
     backspace is free.
     """
 
@@ -266,15 +408,24 @@ class Search:
             return [i for i in range(start, stop) if dirs[i]]
         return list(range(start, stop))
 
-    def _texts(self, query: str) -> list[str]:
-        return self.index.paths if query != query.lower() else self.index.lows   # smart case
+    def _texts(self, term: _Term) -> list[str]:
+        return self.index.folds if term.case else self.index.lows
 
     def _filter(self, query: str, pool) -> list[int]:
-        texts = self._texts(query)
-        if len(query) == 1:
-            return [i for i in pool if query in texts[i]]
-        match = _pattern(query)
-        return [i for i in pool if match(texts[i])]
+        for group in _parse(query):
+            tests = [(self._texts(t), _check(t)) for t in group]
+            if len(tests) == 1:
+                (texts, test), = tests
+                pool = [i for i in pool if test(texts[i])]
+            else:
+                pool = [i for i in pool if any(test(texts[i]) for texts, test in tests)]
+        return pool
+
+    def _base(self, query: str) -> str | None:
+        """The longest earlier query whose matches hold all of this one's."""
+        groups = _parse(query)
+        return max((q for q in self._earlier if _narrows(_parse(q), groups)),
+                   key=len, default=None)
 
     def set_query(self, query: str) -> None:
         if query == self.query:
@@ -283,7 +434,7 @@ class Search:
         if query in self._earlier:
             self._matched, self._seen = self._earlier[query]
         else:
-            base = max((q for q in self._earlier if query.startswith(q)), key=len, default=None)
+            base = self._base(query)
             pool, self._seen = (self._earlier[base] if base is not None
                                 else (self._candidates(0), len(self.index)))
             self._matched = self._filter(query, pool)
@@ -303,26 +454,54 @@ class Search:
 
     def top(self, n: int = TOP) -> list[Hit]:
         idx = self.index
-        q = self.query
-        if not q:
+        groups = [g for g in _parse(self.query) if not all(t.inv for t in g)]
+        if not groups:
             best = heapq.nsmallest(n, self._matched, key=idx.lens.__getitem__)
             best.sort(key=lambda i: (idx.lens[i], idx.paths[i]))
             return [Hit(idx.paths[i], idx.dirs[i], ()) for i in best]
-        texts = self._texts(q)
         pool = self._matched
         if len(pool) > _RERANK:
-            pool = self._shortlist(q, texts)
+            pool = self._shortlist(groups)
         ranked = []
         for i in pool:
-            score, marks = _align(q, texts[i], idx.paths[i], idx.bases[i])
+            score, marks = self._rank(groups, i)
             ranked.append((-score, idx.lens[i], idx.paths[i], i, marks))
         return [Hit(path, idx.dirs[i], marks)
                 for _, _, path, i, marks in heapq.nsmallest(n, ranked)]
 
-    def _shortlist(self, q: str, texts: list[str]) -> list[int]:
-        """The few worth a full score: unbroken in the basename, then unbroken
-        anywhere, then the rest, shortest first in each. Later tiers are only
-        looked at when the earlier ones fall short."""
+    def _rank(self, groups: list[list[_Term]], i: int) -> tuple[int, tuple[int, ...]]:
+        """The summed score and the joined marks of each group's best alternative."""
+        total, marks = 0, set()
+        for group in groups:
+            score, got = max(self._places(group, i))
+            total += score
+            marks.update(got)
+        return total, tuple(sorted(marks))
+
+    def _places(self, group: list[_Term], i: int):
+        """Score and marks of each alternative that holds at i; an inverse one scores nothing."""
+        idx = self.index
+        for term in group:
+            got = _place(term, self._texts(term)[i], idx.paths[i], idx.bases[i])
+            if term.inv:
+                got = (0, ()) if got is None else None
+            if got is not None:
+                yield got
+
+    def _shortlist(self, groups: list[list[_Term]]) -> list[int]:
+        """The few worth a full score, going by the first group with a fuzzy
+        or exact term. Alternatives share the room, so the one typed first
+        does not crowd out the rest."""
+        lead = next(([t for t in g if not t.inv and t.kind in ("fuzzy", "exact")] for g in groups
+                     if any(not t.inv and t.kind in ("fuzzy", "exact") for t in g)), [_Term("")])
+        room = _RERANK // len(lead)
+        return list(dict.fromkeys(i for term in lead for i in self._tiered(term, room)))
+
+    def _tiered(self, term: _Term, room: int) -> list[int]:
+        """Unbroken in the basename, then unbroken anywhere, then the rest,
+        shortest first in each. Later tiers are only looked at when the
+        earlier ones fall short."""
+        q, texts = term.text, self._texts(term)
         names, lens, low = self.index.names, self.index.lens, q.lower()
         tiers = (
             lambda: [i for i in self._matched if low in names[i]],
@@ -332,9 +511,9 @@ class Search:
         picked: list[int] = []
         for tier in tiers:
             got = tier()
-            room = _RERANK - len(picked)
-            picked += got if len(got) <= room else heapq.nsmallest(room, got, key=lens.__getitem__)
-            if len(picked) >= _RERANK:
+            left = room - len(picked)
+            picked += got if len(got) <= left else heapq.nsmallest(left, got, key=lens.__getitem__)
+            if len(picked) >= room:
                 break
         return picked
 
