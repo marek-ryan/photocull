@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, QRect, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .state import AppState, Mark
@@ -9,10 +9,12 @@ from . import theme
 
 _DELETE_TINT    = theme.delete_tint
 _BG             = theme.bg
-_LABEL_FG       = theme.fg
 _PLACEHOLDER_FG = theme.fg_dim
 _ZOOM_FG        = QColor(220, 220, 220, 200)
 _ZOOM_BG        = QColor(0, 0, 0, 120)
+_NAME_FG        = QColor(226, 226, 232)
+_FOLDER_FG      = QColor(165, 165, 178)
+_NAME_BG        = QColor(40, 40, 44)   # opaque, so it keeps one tone across a letterbox edge
 
 # Fixed selection badge colors — mark_b and mark_c are invariant across themes.
 # mark_a tracks the accent; read from theme at paint time.
@@ -25,6 +27,38 @@ _ZOOM_MIN  = 1.0
 _ZOOM_MAX  = 12.0
 _ZOOM_STEP = 1.3
 _HOLD_MS   = 400   # press and hold this long when zoomed to drag the file instead
+
+_NAME_MARGIN = 8
+_NAME_PAD_X  = 7
+_NAME_PAD_Y  = 3
+
+
+def _name_font() -> QFont:
+    font = QFont()
+    font.setPointSize(10)
+    return font
+
+
+def name_band() -> int:
+    """Height of the strip along a panel's bottom edge that the name pill takes."""
+    return _NAME_MARGIN + QFontMetrics(_name_font()).height() + 2 * _NAME_PAD_Y
+
+
+def _fit_name(fm: QFontMetrics, rel: str, room: int) -> tuple[str, str]:
+    """(folder, name) of `rel` cut to `room` px. The folder gives way first,
+    keeping its deepest end, down to '…/'; only then is the name cut in the middle."""
+    cut = rel.rfind("/") + 1
+    folder, name = rel[:cut], rel[cut:]
+    name_w = fm.horizontalAdvance(name)
+    if fm.horizontalAdvance(folder) + name_w <= room:
+        return folder, name
+    if folder:
+        left = room - name_w
+        if left >= fm.horizontalAdvance("…/") + fm.averageCharWidth() * 6:
+            return fm.elidedText(folder, Qt.TextElideMode.ElideLeft, left), name
+        folder = "…/"
+    left = max(0, room - fm.horizontalAdvance(folder))
+    return folder, fm.elidedText(name, Qt.TextElideMode.ElideMiddle, left)
 
 
 class ImagePanel(QWidget):
@@ -207,17 +241,35 @@ class ImagePanel(QWidget):
                 p.drawText(w - badge_sz, 0, badge_sz, badge_sz, Qt.AlignmentFlag.AlignCenter, letter)
 
         if self._path:
-            font = QFont()
-            font.setPointSize(8)
-            p.setFont(font)
-            p.setPen(_LABEL_FG)
-            p.drawText(
-                rect.adjusted(8, 0, -8, -6),
-                Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
-                self.state.rel(self._path),
-            )
+            self._paint_name(p, w, h)
 
         p.end()
+
+    def _paint_name(self, p: QPainter, w: int, h: int) -> None:
+        p.setFont(_name_font())
+        fm = p.fontMetrics()
+        room = w - 2 * (_NAME_MARGIN + _NAME_PAD_X)
+        if room <= 0:
+            return
+        folder, name = _fit_name(fm, self.state.rel(self._path), room)
+        folder_w = fm.horizontalAdvance(folder)
+        pill_h = fm.height() + 2 * _NAME_PAD_Y
+        pill = QRectF(_NAME_MARGIN, h - _NAME_MARGIN - pill_h,
+                      folder_w + fm.horizontalAdvance(name) + 2 * _NAME_PAD_X, pill_h)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_NAME_BG)
+        p.drawRoundedRect(pill, 5, 5)
+        p.restore()
+        text = pill.adjusted(_NAME_PAD_X, 0, -_NAME_PAD_X, 0)
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        if folder:
+            p.setPen(_FOLDER_FG)
+            p.drawText(text, align, folder)
+            text.setLeft(text.left() + folder_w)
+        p.setPen(_NAME_FG)
+        p.drawText(text, align, name)
 
     # ── interaction ───────────────────────────────────────────────────────────
 

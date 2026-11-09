@@ -306,8 +306,9 @@ def test_panels_grid_and_strip_label_photos_below_the_root(win, monkeypatch):
     press(win, Qt.Key.Key_2, text="2")
     win.panel_imgs[:2] = [1, 4]
     win._refresh_all()
-    assert "round-2/C-3-night.png" in drawn(win._img_panels[0], monkeypatch)
-    assert "round-1/C-3-night.png" in drawn(win._img_panels[1], monkeypatch)
+    # the folder and the name are painted as two runs, side by side
+    assert "round-2/C-3-night.png" in "".join(drawn(win._img_panels[0], monkeypatch))
+    assert "round-1/C-3-night.png" in "".join(drawn(win._img_panels[1], monkeypatch))
 
     cells = win.thumb_bar._cells
     assert [c.toolTip() for c in cells[:2]] == ["top.png", "round-2/C-3-night.png"]
