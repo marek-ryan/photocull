@@ -273,6 +273,7 @@ _SORT_KEYS = {
     "ext": lambda e: e.path.suffix.lower(),
 }
 _SORT_CHORDS = {"n": "name", "m": "mtime", "s": "size", "e": "ext"}
+_SORT_LABELS = {"name": "name", "mtime": "modified", "size": "size", "ext": "extension"}
 _SORT_NAMES = {   # header text; the default, name A-Z, shows none
     ("name", True): "name Z-A",
     ("mtime", False): "newest first", ("mtime", True): "oldest first",
@@ -641,13 +642,15 @@ class _Preview(QWidget):
             y += _metrics(px).height() + 4
 
 
-# ── Marks popup ───────────────────────────────────────────────────────────────
+# ── Key popup ─────────────────────────────────────────────────────────────────
 
 class _Cell(NamedTuple):
     rect: QRect
     key: str
-    text: str        # the path as painted, elided when the columns run short
+    text: str        # a mark's path as painted, elided when the columns run short, or what a key does
     current: bool
+    value: str = ""  # a key's setting now, dim after its text
+    value_x: int = 0
 
 
 @lru_cache(maxsize=None)
@@ -658,12 +661,14 @@ def _title_font() -> QFont:
     return font
 
 
-class _MarksPopup(QWidget):
+class KeyPopup(QWidget):
     """
-    Every mark, laid out to fit the room it is given: one column while the
-    marks fit the height, more columns after that, paths elided only once the
-    columns run out of width. Whatever still has no room is counted in a
-    "+N more" line, never cut off. Display only: the browser keeps the keys.
+    Ranger's hint panel: what the next key does, over the bottom-left of a
+    browser or the panels. Marks are laid out to fit the room given: one
+    column while they fit the height, more columns after that, paths elided
+    only once the columns run out of width. Whatever still has no room is
+    counted in a "+N more" line, never cut off. Display only: the owner keeps
+    the keys.
     """
 
     _HDR_H = 27
@@ -674,6 +679,7 @@ class _MarksPopup(QWidget):
     _GAP = 12       # key to path
     _COL_GAP = 28
     _MIN_PATH = 100  # narrowest path column before marks go to "+N more"
+    _VALUE_GAP = 24
     _PX = 13
 
     def __init__(self, parent: QWidget):
@@ -731,6 +737,33 @@ class _MarksPopup(QWidget):
                                     col_w, self._ROW_H)
         self._place(area, width, rows)
 
+    def show_keys(self, title: str, keys: list[tuple[str, str, str, bool]],
+                  area: QRect, min_w: int = 0) -> None:
+        """Keys are (key, what it does, its setting now, is the one in use),
+        the settings lined up after the longest text. One column while the
+        keys fit the height, more after that."""
+        fm = _metrics(self._PX)
+        self._title, self._note, self._more = title, "", ""
+        key_w = self._KEY_W + self._GAP
+        text_w = max(fm.horizontalAdvance(text) for _, text, _, _ in keys)
+        value_w = max(fm.horizontalAdvance(value) for _, _, value, _ in keys)
+        value_x = key_w + text_w + self._VALUE_GAP
+        col_w = value_x + value_w if value_w else key_w + text_w
+        rows_fit = max(1, (area.height() - self._HDR_H - 2 * self._VPAD) // self._ROW_H)
+        cols = -(-len(keys) // rows_fit)
+        rows = -(-len(keys) // cols)   # balanced, as the marks are
+        width = max(2 * self._PAD + cols * col_w + (cols - 1) * self._COL_GAP,
+                    self._title_width() + 2 * self._PAD, min_w)
+        if cols == 1:   # a highlight spans the popup
+            col_w = min(width, area.width()) - 2 * self._PAD
+        self._cells = []
+        for i, (key, text, value, current) in enumerate(keys):
+            col, row = divmod(i, rows)
+            rect = QRect(self._PAD + col * (col_w + self._COL_GAP),
+                         self._HDR_H + self._VPAD + row * self._ROW_H, col_w, self._ROW_H)
+            self._cells.append(_Cell(rect, key, text, current, value, value_x))
+        self._place(area, width, rows)
+
     def _title_width(self) -> int:
         return QFontMetrics(_title_font()).horizontalAdvance(self._title)
 
@@ -770,6 +803,11 @@ class _MarksPopup(QWidget):
             x = cell.rect.x() + self._KEY_W + self._GAP
             p.drawText(QRect(x, cell.rect.y(), cell.rect.right() + 1 - x, self._ROW_H),
                        _ALIGN, cell.text)
+            if cell.value:
+                p.setPen(QColor(theme.fg_dim_hex))
+                x = cell.rect.x() + cell.value_x
+                p.drawText(QRect(x, cell.rect.y(), cell.rect.right() + 1 - x, self._ROW_H),
+                           _ALIGN, cell.value)
         if self._more:
             p.setFont(_font(self._PX))
             p.setPen(QColor(theme.fg_dim_hex))
@@ -798,11 +836,13 @@ _WATCH_MAX = 256     # subfolders watched for their counts
 
 class _BrowserBase(QWidget):
     """
-    State, keys and the header/prompt bars shared by both browsers.
-    Subclasses build the body between the bars and the hints, and render it.
+    State, keys, the header, the bottom line and the key popup shared by
+    both browsers. Subclasses build the body between header and bottom line,
+    and render it.
 
     Key bindings:
       j / k    move cursor down / up
+      gg / G   first / last entry
       h        go to parent directory
       l        enter directory, or open the hovered image
       H / L    back / forward through visited directories
@@ -833,18 +873,22 @@ class _BrowserBase(QWidget):
     _DIR  = theme.fg_dir_hex
     _DIM  = theme.fg_dim_hex
 
-    _PAD = 10       # side margin of the header, bars, marks and hints
+    _PAD = 10       # side margin of the header, the bottom line and the popup
     _HDR_GAP = 8
+    _FOOT_H = 22    # the bottom line: the key hints, or a prompt being typed
     _HINTS = ""
-    _MARKS_SPAN = False   # the marks popup is at least as wide as the browser
+    _POPUP_SPAN = False   # the key popup is at least as wide as the browser
 
     _MARK_TITLES = {
         'm': "SET MARK  —  press any letter or digit",
         "'": "JUMP TO MARK  —  press its key, ' = prev",
         'um': "DELETE MARK  —  press its key",
     }
-    _PROMPTS = {'g': "g →  h = home  j / k = sibling", 'u': "u →  m = delete a mark"}
-    _SORT_HINT = "o →  n name  m modified  s size  e extension  r reverse    ⇧ the other way"
+    _KEY_MENUS = {
+        'g': ("GO TO", (("g", "first entry"), ("h", "home folder"),
+                        ("j", "next folder beside"), ("k", "previous folder beside"))),
+        'u': ("UNSET", (("m", "delete a mark"),)),
+    }
 
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
@@ -897,6 +941,7 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Slash: self._start_find,
         }
         self._shift_keys = {
+            Qt.Key.Key_G: lambda: self._cursor_to(len(self._filtered) - 1),
             Qt.Key.Key_H: lambda: self._history_step(-1),
             Qt.Key.Key_L: lambda: self._history_step(1),
             Qt.Key.Key_Return: self._select_current_tree,
@@ -1056,75 +1101,64 @@ class _BrowserBase(QWidget):
         hl.addWidget(self._path_lbl, 1)
         hl.addWidget(self._sort_lbl)
 
-        self._fbar, fl = self._bar(26, theme.bg_overlay)
-        self._fbar.hide()
-        fl.setSpacing(4)
-        sl = QLabel("filter")
-        sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._ftxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
-        self._ftxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        fl.addWidget(sl)
-        fl.addWidget(self._ftxt, 1)
-
-        self._sbar, fl = self._bar(26, theme.bg_overlay)
-        self._sbar.hide()
-        fl.setSpacing(4)
-        sl = QLabel("/")
-        sl.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._stxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
-        self._stxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._sinfo = QLabel("")
-        self._sinfo.setStyleSheet(f"color:{self._DIM};font:12px 'JetBrains Mono';")
-        fl.addWidget(sl)
-        fl.addWidget(self._stxt, 1)
-        fl.addWidget(self._sinfo)
-
-        self._nbar, nl = self._bar(26, theme.bg_overlay)
-        self._nbar.hide()
-        nl.setSpacing(4)
-        nprompt = QLabel("mkdir")
-        nprompt.setStyleSheet(f"color:{theme.accent_hex};font:bold 14px 'JetBrains Mono';")
-        self._ntxt = _Elided(mode=Qt.TextElideMode.ElideLeft)
-        self._ntxt.setStyleSheet("color:#e0e0e0;font:14px 'JetBrains Mono';")
-        self._nerr = QLabel("")
-        self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';")
-        nl.addWidget(nprompt)
-        nl.addWidget(self._ntxt, 1)
-        nl.addWidget(self._nerr)
-
-        # Pending-key prompt bar for g, o and u, which open no marks popup
-        self._pbar, pl = self._bar(24, "#0e0e18")
-        self._pbar.hide()
-        self._plbl = QLabel("")
-        self._plbl.setStyleSheet(f"color:{theme.accent_hex};font:bold 11px 'JetBrains Mono';")
-        pl.addWidget(self._plbl)
-
         # Floats over the window once shown, so it can be wider than the sidebar
-        self._marks_panel = _MarksPopup(self)
+        self._popup = KeyPopup(self)
 
+        # The bottom line shows the key hints, or a prompt being typed, as
+        # ranger's console does. One height for both, so the list never moves.
         self._hints = _Elided(self._HINTS)
-        self._hints.setFixedHeight(20)
         self._hints.setStyleSheet(
             f"color:#303040;font:10px 'JetBrains Mono';padding:0 {self._PAD}px;"
             f"background:{self._HDR};border-top:1px solid {self._BORD};"
         )
+        self._fbar, self._ftxt, _ = self._console(":filter")
+        self._sbar, self._stxt, self._sinfo = self._console("/")
+        self._sinfo.setStyleSheet(
+            f"color:{self._DIM};font:12px 'JetBrains Mono';background:transparent;")
+        self._nbar, self._ntxt, self._nerr = self._console(":mkdir")
+        self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';background:transparent;")
+        self._foot = QStackedWidget()
+        self._foot.setFixedHeight(self._FOOT_H)
+        for line in (self._hints, self._fbar, self._sbar, self._nbar):
+            self._foot.addWidget(line)
 
         self._hdr = hdr
         root.addWidget(hdr)
-        root.addWidget(self._fbar)
-        root.addWidget(self._sbar)
-        root.addWidget(self._pbar)
-        root.addWidget(self._nbar)
         root.addWidget(self._build_body(), 1)
-        root.addWidget(self._hints)
+        root.addWidget(self._foot)
         self._update_header()
+
+    def _console(self, prompt: str) -> tuple[QWidget, _Elided, QLabel]:
+        """A bottom line to type into: the prompt, the text, a note on the right."""
+        line = QWidget()
+        line.setObjectName("console")
+        line.setStyleSheet(
+            f"#console {{ background:{self._HDR}; border-top:1px solid {self._BORD}; }}")
+        lay = QHBoxLayout(line)
+        lay.setContentsMargins(self._PAD, 1, self._PAD, 0)
+        lay.setSpacing(8)
+        label = QLabel(prompt)
+        label.setStyleSheet(
+            f"color:{theme.accent_hex};font:bold 13px 'JetBrains Mono';background:transparent;")
+        text = _Elided(mode=Qt.TextElideMode.ElideLeft)
+        text.setStyleSheet("color:#e0e0e0;font:13px 'JetBrains Mono';background:transparent;")
+        note = QLabel("")
+        note.setStyleSheet("background:transparent;")
+        lay.addWidget(label)
+        lay.addWidget(text, 1)
+        lay.addWidget(note)
+        return line, text, note
+
+    def _show_line(self, line: QWidget | None = None) -> None:
+        """Put a prompt on the bottom line, or the key hints back."""
+        self._foot.setCurrentWidget(line or self._hints)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._update_watch()
 
     def hideEvent(self, event) -> None:
-        self._marks_panel.hide()   # it lives on the window, not inside the browser
+        self._popup.hide()   # it lives on the window, not inside the browser
         super().hideEvent(event)
         if not event.spontaneous():
             if self._finding:
@@ -1138,8 +1172,17 @@ class _BrowserBase(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if self._marks_panel.isVisible():
-            self._show_marks()
+        if self._popup.isVisible() and self._pending_key is not None:
+            self._show_pending()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        # A click away drops a waiting key, or its popup would stay over the
+        # panels; switching to another window and back keeps it, as in ranger
+        if self._pending_key is not None and event.reason() not in (
+                Qt.FocusReason.PopupFocusReason, Qt.FocusReason.ActiveWindowFocusReason):
+            self._pending_key = None
+            self._popup.hide()
 
     def _update_header(self) -> None:
         accent = self._PICK if self._mode == "pick" else theme.accent_hex
@@ -1210,11 +1253,8 @@ class _BrowserBase(QWidget):
         self._search = None
         self._hits = []
         self._find_timer.stop()
-        self._fbar.hide()
-        self._sbar.hide()
-        self._pbar.hide()
-        self._nbar.hide()
-        self._marks_panel.hide()
+        self._show_line()
+        self._popup.hide()
         self._ftxt.setText("")
         self._cursor = 0
         self._path_lbl.set_path(path)
@@ -1338,11 +1378,11 @@ class _BrowserBase(QWidget):
         if key == Qt.Key.Key_Escape:
             self._filter_text = ""
             self._filtering = False
-            self._fbar.hide()
+            self._show_line()
             self._refilter()
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._filtering = False
-            self._fbar.hide()
+            self._show_line()
         elif key == Qt.Key.Key_Backspace:
             self._set_filter(self._filter_text[:-1])
         elif text and text.isprintable():
@@ -1352,7 +1392,7 @@ class _BrowserBase(QWidget):
         self._filtering = True
         self._filter_text = ""
         self._ftxt.setText("")
-        self._fbar.show()
+        self._show_line(self._fbar)
 
     def _set_filter(self, text: str) -> None:
         self._filter_text = text
@@ -1396,7 +1436,7 @@ class _BrowserBase(QWidget):
         self._finding = True
         index = self._finder.open(self._current, settings.show_hidden)
         self._search = Search(index, dirs_only=self._mode != "open")
-        self._sbar.show()
+        self._show_line(self._sbar)
         self._set_find(query)
 
     def _set_find(self, query: str) -> None:
@@ -1466,15 +1506,18 @@ class _BrowserBase(QWidget):
         self._search = None
         self._hits = []
         self._find_timer.stop()
-        self._sbar.hide()
+        self._show_line()
         self._render()
         self._list_pane().restore_view(self._list_view)
 
     def _move_cursor(self, step: int) -> None:
+        self._cursor_to(self._cursor + step)
+
+    def _cursor_to(self, index: int) -> None:
         if not self._filtered:
             return
         old = self._cursor
-        self._cursor = max(0, min(self._cursor + step, len(self._filtered) - 1))
+        self._cursor = max(0, min(index, len(self._filtered) - 1))
         if self._cursor != old:
             self._cursor_moved()
 
@@ -1509,39 +1552,42 @@ class _BrowserBase(QWidget):
 
     def _set_pending(self, pk: str) -> None:
         self._pending_key = pk
-        prompt = self._SORT_HINT if pk == 'o' else self._PROMPTS.get(pk)
-        if prompt:
-            self._plbl.setText(prompt)
-            self._plbl.ensurePolished()
-            extra = prompt.count("\n")   # the sidebar's sort prompt takes two lines
-            self._pbar.setFixedHeight(24 + extra * self._plbl.fontMetrics().lineSpacing())
-            self._marks_panel.hide()
-            self._pbar.show()
-        else:
-            self._pbar.hide()
-            self._show_marks()
+        self._show_pending()
 
-    def _show_marks(self) -> None:
+    def _show_pending(self) -> None:
+        """The popup for the waiting key: the marks, or what the next key does."""
         pk = self._pending_key
         win = self.window()
-        popup = self._marks_panel
+        popup = self._popup
         if popup.parentWidget() is not win:
             popup.setParent(win)
-        marks = [(ch, paths.tilde(path), path == self._current)
-                 for ch, path in sorted(_MARKS.items())]
-        empty = ("(no marks set — press a key to create one)" if pk == 'm'
-                 else "(no marks set)")
-        popup.show_marks(self._MARK_TITLES[pk], marks, empty, self._marks_area(win),
-                         self.width() if self._MARKS_SPAN else 0)
+        area, min_w = self.popup_area(win), self.width() if self._POPUP_SPAN else 0
+        if pk in self._MARK_TITLES:
+            marks = [(ch, paths.tilde(path), path == self._current)
+                     for ch, path in sorted(_MARKS.items())]
+            empty = ("(no marks set — press a key to create one)" if pk == 'm'
+                     else "(no marks set)")
+            popup.show_marks(self._MARK_TITLES[pk], marks, empty, area, min_w)
+        else:
+            popup.show_keys(*self._key_menu(pk), area, min_w)
         popup.show()
         popup.raise_()
 
-    def _marks_area(self, win: QWidget) -> QRect:
-        """From under the header down to the hints, and never onto the
-        window's thumbnail strip; the right edge is the window's."""
+    def _key_menu(self, pk: str) -> tuple[str, list[tuple[str, str, str, bool]]]:
+        """The popup's title and rows for g, o or u; o marks the sort in use."""
+        if pk == 'o':
+            by, rev = settings.browser_sort, settings.browser_sort_reverse
+            keys = [(ch, _SORT_LABELS[name], "", name == by) for ch, name in _SORT_CHORDS.items()]
+            return "SORT BY  —  a capital sorts the other way", keys + [("r", "reverse", "", rev)]
+        title, keys = self._KEY_MENUS[pk]
+        return title, [(ch, text, "", False) for ch, text in keys]
+
+    def popup_area(self, win: QWidget) -> QRect:
+        """Where a key popup goes: from under the header down to the bottom
+        line, never onto the window's thumbnail strip; the right edge is the window's."""
         left = self.mapTo(win, QPoint(0, 0)).x()
         top = self._hdr.mapTo(win, QPoint(0, self._hdr.height())).y()
-        bottom = self._hints.mapTo(win, QPoint(0, 0)).y()
+        bottom = self._foot.mapTo(win, QPoint(0, 0)).y()
         strip = getattr(win, "thumb_bar", None)
         if strip is not None and strip.isVisible():
             bottom = min(bottom, strip.mapTo(win, QPoint(0, 0)).y())
@@ -1549,12 +1595,13 @@ class _BrowserBase(QWidget):
 
     def _resolve_pending(self, key: int, text: str) -> None:
         pk, self._pending_key = self._pending_key, None
-        self._pbar.hide()
-        self._marks_panel.hide()
+        self._popup.hide()
         if key == Qt.Key.Key_Escape:
             return
         if pk == 'g':
-            if key == Qt.Key.Key_H:
+            if key == Qt.Key.Key_G:
+                self._cursor_to(0)
+            elif key == Qt.Key.Key_H:
                 self._navigate(Path.home())
             elif key in (Qt.Key.Key_J, Qt.Key.Key_K):
                 self._step_sibling(1 if key == Qt.Key.Key_J else -1)
@@ -1595,7 +1642,7 @@ class _BrowserBase(QWidget):
         self._new_name = ""
         self._ntxt.setText("")
         self._nerr.setText("")
-        self._nbar.show()
+        self._show_line(self._nbar)
 
     def _set_new_name(self, name: str) -> None:
         self._new_name = name
@@ -1605,7 +1652,7 @@ class _BrowserBase(QWidget):
     def _cancel_new_dir(self) -> None:
         self._naming = False
         self._new_name = ""
-        self._nbar.hide()
+        self._show_line()
 
     def _create_dir(self) -> None:
         name = self._new_name.strip().strip("/")
@@ -1678,12 +1725,11 @@ class _BrowserBase(QWidget):
 class FileBrowserWidget(_BrowserBase):
     """Single-pane directory browser for the sidebar, with a ../ row on top."""
 
-    _MARKS_SPAN = True
+    _POPUP_SPAN = True
 
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show photo  ↵ open here  e child  "
               "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
               "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
-    _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),

@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PyQt6.QtGui import QColor, QFontMetrics, QFontMetricsF, QKeyEvent, QPixmap, QWheelEvent
+from PyQt6.QtGui import (
+    QColor, QFocusEvent, QFontMetrics, QFontMetricsF, QKeyEvent, QPixmap, QWheelEvent,
+)
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from photocull import browser as browser_module, settings, state, theme
@@ -230,7 +232,7 @@ def test_o_chords_sort_the_folders(browser, aged, chord, order):
     browser.set_directory(aged)
     type_keys(browser, chord)
     assert listed(browser) == order.split()
-    assert browser._pending_key is None and not browser._pbar.isVisible()
+    assert browser._pending_key is None and not browser._popup.isVisible()
     if isinstance(browser, FileBrowserWidget):
         assert pane(browser)._rows[0].kind == "up"
     browser.set_directory(aged / "alpha")
@@ -295,13 +297,84 @@ def test_or_reverses_whatever_sort_is_on(browser, aged):
 
 def test_o_waits_for_a_sort_key_and_escape_or_a_stray_key_drops_it(browser, tree):
     send(browser, Qt.Key.Key_O, "o")
-    assert browser._pending_key == "o" and browser._pbar.isVisible()
-    assert browser._plbl.text().startswith("o →")
+    assert browser._pending_key == "o" and browser._popup.isVisible()
+    assert browser._popup._title.startswith("SORT BY")
     send(browser, Qt.Key.Key_Escape)
     type_keys(browser, "ox")
-    assert browser._pending_key is None and not browser._pbar.isVisible()
+    assert browser._pending_key is None and not browser._popup.isVisible()
     assert settings.browser_sort == "name" and listed(browser) == ["alpha", "beta", "gamma"]
     assert browser.parent().keys == []
+
+
+def key_rows(popup) -> list[tuple[str, str, bool]]:
+    return [(cell.key, cell.text, cell.current) for cell in popup._cells]
+
+
+@pytest.mark.parametrize("prefix, title, keys", [
+    ("g", "GO TO", "ghjk"), ("o", "SORT BY", "nmser"), ("u", "UNSET", "m")])
+def test_g_o_and_u_list_their_keys_in_the_popup(browser, tree, prefix, title, keys):
+    roomy(browser)
+    send(browser, Qt.Key(ord(prefix.upper())), prefix)
+    popup = browser._popup
+    win = popup.window()
+    assert popup.isVisible() and popup._title.startswith(title)
+    assert "".join(key for key, _, _ in key_rows(popup)) == keys
+    assert win.rect().contains(popup_rect(browser))
+    assert popup_rect(browser).bottom() < browser._foot.mapTo(win, QPoint(0, 0)).y()
+    assert popup._title_width() + 2 * popup._PAD <= popup.width()
+    fm = browser_module._metrics(popup._PX)
+    for cell in popup._cells:
+        assert popup.rect().contains(cell.rect)
+        assert popup._KEY_W + popup._GAP + fm.horizontalAdvance(cell.text) <= cell.rect.width()
+    send(browser, Qt.Key.Key_Escape)
+    assert not popup.isVisible() and browser._pending_key is None
+
+
+def test_keys_go_to_more_columns_when_the_popup_is_short_of_height(qapp):
+    host = QWidget()
+    popup = browser_module.KeyPopup(host)
+    keys = [(ch, f"setting {ch}", "on", False) for ch in "hdsmgbf"]
+    popup.show_keys("SETTINGS", keys, QRect(0, 0, 900, 150))
+    assert popup.height() <= 150 and len({c.rect.x() for c in popup._cells}) > 1
+    assert all(popup.rect().contains(cell.rect) for cell in popup._cells)
+    host.deleteLater()
+
+
+def test_a_key_popup_follows_the_browser_as_it_resizes(browser, tree):
+    roomy(browser)
+    send(browser, Qt.Key.Key_G, "g")
+    host = browser.parent()
+    host.resize(host.width(), 300)
+    settle()
+    win = browser.window()
+    assert browser._popup.isVisible()
+    assert popup_rect(browser).bottom() == browser._foot.mapTo(win, QPoint(0, 0)).y() - 1
+
+
+def test_the_sort_popup_marks_the_sort_in_use(browser, tree):
+    type_keys(browser, "o")
+    assert [(key, on) for key, _, on in key_rows(browser._popup)] == [
+        ("n", True), ("m", False), ("s", False), ("e", False), ("r", False)]
+    send(browser, Qt.Key.Key_Escape)
+    type_keys(browser, "oMo")
+    assert [(key, on) for key, _, on in key_rows(browser._popup)] == [
+        ("n", False), ("m", True), ("s", False), ("e", False), ("r", True)]
+
+
+@pytest.mark.parametrize("key, text, line", [
+    (Qt.Key.Key_F, "f", "_fbar"), (Qt.Key.Key_Slash, "/", "_sbar"), (Qt.Key.Key_N, "n", "_nbar")])
+def test_a_prompt_takes_the_bottom_line_and_the_list_stays_put(browser, tree, key, text, line):
+    view = pane(browser)
+    where = lambda: QRect(view.mapTo(browser, QPoint(0, 0)), view.size())
+    before = where()
+    send(browser, key, text)
+    settle()
+    bar = getattr(browser, line)
+    assert bar.isVisible() and not browser._hints.isVisible() and where() == before
+    assert bar.mapTo(browser, QPoint(0, bar.height())).y() == browser.height()
+    send(browser, Qt.Key.Key_Escape)
+    settle()
+    assert browser._hints.isVisible() and not bar.isVisible() and where() == before
 
 
 @pytest.mark.parametrize("prefix", ["o", "m", "'"])
@@ -436,6 +509,34 @@ def test_j_and_k_move_the_cursor_and_stop_at_the_ends(browser, tree):
     assert browser._cursor == 0
 
 
+def test_shift_g_and_gg_jump_to_the_last_and_first_entry(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    (tree / "many" / "IMG_9.jpg").touch()
+    browser.set_directory(tree / "many")
+    settle()
+    type_keys(browser, "G")
+    assert hovered(browser) == tree / "many" / "IMG_9.jpg" and cursor_on_screen(browser)
+    assert not browser.owns_next_key() and not browser._popup.isVisible()
+    type_keys(browser, "gg")
+    assert browser._cursor == 0 and cursor_on_screen(browser)
+    assert not browser.owns_next_key() and browser._current == tree / "many"
+
+
+def test_shift_g_and_gg_stay_inside_the_filter(browser, tree):
+    for name in ("delta", "theta", "zeta"):
+        (tree / name).mkdir()
+    browser.set_directory(tree)
+    filter_by(browser, "ta")
+    send(browser, Qt.Key.Key_Return)
+    assert listed(browser) == ["beta", "delta", "theta", "zeta"]
+    type_keys(browser, "G")
+    assert hovered(browser) == tree / "zeta"
+    type_keys(browser, "gg")
+    first = tree / "beta" if isinstance(browser, ThreePaneBrowser) else tree.parent
+    assert hovered(browser) == first and listed(browser) == ["beta", "delta", "theta", "zeta"]
+
+
 def test_f_filters_by_name_and_escape_clears_it(browser, tree):
     (tree / "Amber").mkdir()
     browser.set_directory(tree)
@@ -485,16 +586,16 @@ def test_a_relist_closes_the_filter_prompt(browser, tree):
 def test_m_sets_a_mark_and_quote_jumps_back_to_it(browser, tree):
     browser.set_directory(tree / "alpha")
     send(browser, Qt.Key.Key_M, "m")
-    assert browser._marks_panel.isVisible()
+    assert browser._popup.isVisible()
     send(browser, Qt.Key.Key_A, "a")
-    assert not browser._marks_panel.isVisible()
+    assert not browser._popup.isVisible()
     assert browser_module._MARKS == {"a": tree / "alpha"}
     assert json.loads(browser_module._MARKS_FILE.read_text()) == {"a": str(tree / "alpha")}
     browser.set_directory(tree / "beta")
     send(browser, Qt.Key.Key_Apostrophe, "'")
-    assert browser._marks_panel.isVisible()
+    assert browser._popup.isVisible()
     send(browser, Qt.Key.Key_A, "a")
-    assert browser._current == tree / "alpha" and not browser._marks_panel.isVisible()
+    assert browser._current == tree / "alpha" and not browser._popup.isVisible()
 
 
 def test_marks_take_letters_and_digits_and_overwrite(browser, tree):
@@ -509,15 +610,15 @@ def test_marks_take_letters_and_digits_and_overwrite(browser, tree):
 
 
 def marks_listed(browser) -> list[str]:
-    popup = browser._marks_panel
+    popup = browser._popup
     if not popup._cells:
         return [popup._note]
     return [text for cell in popup._cells for text in (cell.key, cell.text)]
 
 
 def popup_rect(browser) -> QRect:
-    """The marks popup in the coordinates of the window it floats over."""
-    popup = browser._marks_panel
+    """The key popup in the coordinates of the window it floats over."""
+    popup = browser._popup
     return QRect(popup.mapTo(popup.window(), QPoint(0, 0)), popup.size())
 
 
@@ -528,7 +629,7 @@ def roomy(browser):
 
 
 def assert_nothing_clipped(browser):
-    popup = browser._marks_panel
+    popup = browser._popup
     assert popup.window().rect().contains(popup_rect(browser))
     for i, cell in enumerate(popup._cells):
         assert popup.rect().contains(cell.rect)
@@ -550,7 +651,7 @@ def test_the_marks_popup_lists_marks_by_key(browser, tree):
 
 def test_a_mark_path_a_fraction_wider_than_its_rounded_width_is_shown_whole(browser, tree):
     roomy(browser)
-    font = browser_module._font(browser._marks_panel._PX)
+    font = browser_module._font(browser._popup._PX)
     fm, exact = QFontMetrics(font), QFontMetricsF(font)
     path = next((p for p in (tree / ("n" * k) for k in range(1, 60))
                  if exact.horizontalAdvance(str(p)) > fm.horizontalAdvance(str(p))), None)
@@ -576,7 +677,7 @@ def test_the_marks_popup_fits_every_mark_in_columns(browser, tree):
     for i, ch in enumerate(keys):
         browser_module._MARKS[ch] = tree / ("alpha", "beta", "gamma")[i % 3]
     send(browser, Qt.Key.Key_Apostrophe, "'")
-    popup = browser._marks_panel
+    popup = browser._popup
     assert popup.isVisible() and marks_listed(browser)[::2] == sorted(keys)
     assert len({c.rect.x() for c in popup._cells}) > 1
     assert_nothing_clipped(browser)
@@ -600,7 +701,7 @@ def test_the_marks_popup_says_how_many_marks_have_no_room(browser, tree):
     keys = string.ascii_letters + string.digits
     browser_module._MARKS.update({ch: tree / "alpha" for ch in keys})
     send(browser, Qt.Key.Key_Apostrophe, "'")
-    popup = browser._marks_panel
+    popup = browser._popup
     shown = len(popup._cells)
     assert 0 < shown < len(keys) and popup._more == f"+{len(keys) - shown} more"
     assert_nothing_clipped(browser)
@@ -609,9 +710,9 @@ def test_the_marks_popup_says_how_many_marks_have_no_room(browser, tree):
 def test_um_deletes_a_mark_and_saves(browser, tree):
     browser_module._MARKS.update({"a": tree / "alpha", "b": tree / "beta"})
     send(browser, Qt.Key.Key_U, "u")
-    assert browser._pbar.isVisible() and not browser._marks_panel.isVisible()
+    assert browser._popup.isVisible() and browser._popup._title == "UNSET"
     send(browser, Qt.Key.Key_M, "m")
-    popup = browser._marks_panel
+    popup = browser._popup
     assert popup.isVisible() and popup._title.startswith("DELETE MARK")
     assert marks_listed(browser)[::2] == ["a", "b"]
     send(browser, Qt.Key.Key_A, "a")
@@ -628,17 +729,17 @@ def test_um_with_an_unknown_key_only_closes_the_popup(browser, tree, keys):
         send(browser, key, "" if ch == "\x1b" else ch)
     assert browser_module._MARKS == {"a": tree / "alpha", "b": tree / "beta"}
     assert not browser_module._MARKS_FILE.exists()
-    assert browser._pending_key is None and not browser._marks_panel.isVisible()
-    assert not browser._pbar.isVisible() and browser._current == tree
+    assert browser._pending_key is None and not browser._popup.isVisible()
+    assert browser._current == tree
     assert not browser.parent().keys
 
 
 def test_the_marks_popup_hides_with_the_browser(browser, tree):
     browser_module._MARKS["a"] = tree / "alpha"
     send(browser, Qt.Key.Key_M, "m")
-    assert browser._marks_panel.isVisible()
+    assert browser._popup.isVisible()
     browser.hide()
-    assert not browser._marks_panel.isVisible()
+    assert not browser._popup.isVisible()
 
 
 def test_marks_tell_upper_and_lower_case_apart(browser, tree):
@@ -671,7 +772,7 @@ def test_unknown_marks_and_escape_leave_the_folder_alone(browser, tree):
     send(browser, Qt.Key.Key_Escape)
     assert browser._current == tree and browser._pending_key is None
     assert browser_module._MARKS == {"d": tree / "gone"}
-    assert not browser._marks_panel.isVisible()
+    assert not browser._popup.isVisible()
 
 
 def test_two_quotes_go_back_and_forth(browser, tree):
@@ -942,7 +1043,7 @@ def test_gj_and_gk_step_to_the_folders_beside_this_one(browser, tree):
     assert browser._current == tree / "gamma"   # the last one: it stays
     type_keys(browser, "gkgkgk")
     assert browser._current == tree / "alpha"
-    assert browser._pending_key is None and not browser._pbar.isVisible()
+    assert browser._pending_key is None and not browser._popup.isVisible()
     browser.set_directory(Path("/"))
     type_keys(browser, "gj")
     assert browser._current == Path("/")
@@ -987,7 +1088,7 @@ def test_gj_steps_in_pick_mode_too(browser, tree):
 def test_a_relist_drops_a_half_typed_sequence(browser, tree):
     send(browser, Qt.Key.Key_G, "g")
     browser.set_directory(tree / "gamma")
-    assert browser._pending_key is None and not browser._pbar.isVisible()
+    assert browser._pending_key is None and not browser._popup.isVisible()
     send(browser, Qt.Key.Key_H, "h")
     assert browser._current == tree
 
@@ -1236,7 +1337,7 @@ def test_h_back_into_a_long_folder_shows_the_folder_it_left(browser, tree):
     assert hovered(browser) == tree / "many" / "d39" and cursor_on_screen(browser)
 
 
-def test_a_list_scrolled_by_hand_stays_put_when_a_bar_opens_or_the_window_resizes(
+def test_a_list_scrolled_by_hand_stays_put_when_a_prompt_opens_or_the_window_resizes(
         browser, tree):
     for i in range(40):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
@@ -1264,7 +1365,7 @@ def test_a_list_scrolled_by_hand_stays_put_when_a_bar_opens_or_the_window_resize
 
 
 @overlay_only
-def test_overlay_parent_pane_scrolled_by_hand_stays_put_when_a_bar_opens(browser, tree):
+def test_overlay_parent_pane_scrolled_by_hand_stays_put_when_a_prompt_opens(browser, tree):
     for i in range(40):
         (tree / "many" / f"d{i:02d}").mkdir(parents=True)
     browser.set_directory(tree / "many" / "d00")
@@ -1678,7 +1779,7 @@ def depth(monkeypatch):
 
 
 def chord_menu(win) -> list[str]:
-    return [label.text() for label in win._chord_menu.findChildren(QLabel)]
+    return [cell.text for cell in win._chord_menu._cells]
 
 
 def test_zh_in_the_overlay_toggles_hidden_files(win, folder, monkeypatch, depth):
@@ -1735,6 +1836,34 @@ def test_z_then_another_key_in_the_overlay_does_nothing(win, folder, depth, key,
     assert depth["max"] == 1
 
 
+def test_z_in_the_overlay_opens_its_popup_where_the_browser_keys_go(win, folder):
+    win._open_overlay("open")
+    browser = win._embedded_browser
+    send(browser, Qt.Key.Key_Z, "z")
+    menu = win._chord_menu
+    assert menu.isVisible() and menu._title == "SETTINGS" and chord_menu(win) == ["hidden files"]
+    assert menu.geometry().bottomLeft() == browser.popup_area(win).bottomLeft()
+
+
+@pytest.mark.parametrize("key, title, keys", [
+    (Qt.Key.Key_Z, "SETTINGS", "hdsmgbf"), (Qt.Key.Key_Y, "COPY TO CLIPBOARD", "ynp")])
+def test_z_and_y_list_their_keys_over_the_panels(win, key, title, keys):
+    win.setFocus()
+    settle()
+    press(win, key, chr(key).lower())
+    menu = win._chord_menu
+    assert menu.isVisible() and menu._title == title
+    assert "".join(cell.key for cell in menu._cells) == keys
+    holder = win._comp_wrapper
+    assert menu.geometry().bottomLeft() == holder.mapTo(win, holder.rect().bottomLeft())
+    assert menu.geometry().bottom() < win.thumb_bar.mapTo(win, QPoint(0, 0)).y()
+    if key == Qt.Key.Key_Z:   # each setting as it stands, after its name
+        hidden = next(cell for cell in menu._cells if cell.key == "h")
+        assert hidden.value == ("shown" if settings.show_hidden else "hidden")
+    press(win, Qt.Key.Key_Escape)
+    assert not menu.isVisible() and win._chord_prefix is None
+
+
 def test_z_typed_into_the_overlay_filter_stays_in_the_filter(win, folder):
     win._open_overlay("open")
     browser = win._embedded_browser
@@ -1788,7 +1917,7 @@ def test_ctrl_u_in_a_browser_undoes(win, monkeypatch, where):
         win._open_overlay("open")
         browser = win._embedded_browser
     send(browser, Qt.Key.Key_U, mods=CTRL)
-    assert undone == [True] and browser._pending_key is None and not browser._pbar.isVisible()
+    assert undone == [True] and browser._pending_key is None and not browser._popup.isVisible()
 
 
 @pytest.mark.parametrize("where", ["sidebar", "overlay"])
@@ -1830,7 +1959,7 @@ def test_the_marks_popup_floats_above_the_thumbnail_strip(win, folder, monkeypat
         browser, close = win._embedded_browser, win._close_browser
     settle()
     send(browser, Qt.Key.Key_Apostrophe, "'")
-    popup = browser._marks_panel
+    popup = browser._popup
     strip = QRect(win.thumb_bar.mapTo(win, QPoint(0, 0)), win.thumb_bar.size())
     assert popup.isVisible() and popup.parentWidget() is win and win.thumb_bar.isVisible()
     assert popup_rect(browser).bottom() < strip.top()
@@ -2268,6 +2397,38 @@ def test_sidebar_k_moves_the_grid_cursor(beside):
     send(bar, Qt.Key.Key_K, "k")
     assert beside._slot_mode[0] == "grid" and photo(beside) == hovered(bar)
     assert beside._grid_panels[0].selection == 1 and beside._sidebar_has_focus()
+
+
+def test_a_click_away_from_the_sidebar_drops_a_waiting_key(beside):
+    bar = focus_sidebar(beside)
+    type_keys(bar, "Gg")
+    assert bar._pending_key == "g" and bar._popup.isVisible()
+    beside.setFocus()   # what a click on a panel does
+    QApplication.processEvents()
+    assert bar._pending_key is None and not bar._popup.isVisible()
+    end = bar._cursor
+    focus_sidebar(beside)
+    type_keys(bar, "g")
+    assert bar._cursor == end and bar._pending_key == "g"
+
+
+@pytest.mark.parametrize("reason, kept", [
+    (Qt.FocusReason.MouseFocusReason, False), (Qt.FocusReason.TabFocusReason, False),
+    (Qt.FocusReason.ActiveWindowFocusReason, True), (Qt.FocusReason.PopupFocusReason, True)])
+def test_a_waiting_key_outlasts_a_window_switch_but_not_a_click(browser, tree, reason, kept):
+    send(browser, Qt.Key.Key_M, "m")
+    QApplication.sendEvent(browser, QFocusEvent(QEvent.Type.FocusOut, reason))
+    assert (browser._pending_key == "m") == kept and browser._popup.isVisible() == kept
+
+
+def test_sidebar_shift_g_shows_its_last_photo_and_gg_goes_to_the_top(beside):
+    bar = focus_sidebar(beside)
+    type_keys(bar, "G")
+    assert bar._cursor == len(bar._filtered) - 1 and photo(beside) == hovered(bar)
+    assert beside._sidebar_has_focus()
+    last = photo(beside)
+    type_keys(bar, "gg")
+    assert bar._cursor == 0 and photo(beside) == last and beside._sidebar_has_focus()
 
 
 def test_a_filter_narrowing_onto_a_photo_shows_it(beside, shots):

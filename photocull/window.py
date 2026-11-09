@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image
 from PIL.ExifTags import TAGS
 from PyQt6.QtCore import (
-    Qt, QEvent, QFileSystemWatcher, QPoint, QThreadPool, QTime, QTimer, pyqtSignal,
+    Qt, QEvent, QFileSystemWatcher, QPoint, QRect, QThreadPool, QTime, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QDrag, QFontMetrics, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
@@ -28,7 +28,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .browser import FileBrowserWidget, FileOpWorker, ThreePaneBrowser, TrashWorker, sibling
+from .browser import (
+    FileBrowserWidget, FileOpWorker, KeyPopup, ThreePaneBrowser, TrashWorker, sibling,
+)
 from . import settings, theme
 from .paths import tilde
 from .drag import LeaveWatch, drag_pixmap
@@ -488,6 +490,7 @@ class HelpOverlay(_BaseOverlay):
             ("h / l",        "parent / enter dir"),
             ("H / L (in browser)", "history back / fwd"),
             ("j / k",        "move cursor, sidebar shows photo"),
+            ("gg / G (in browser)", "first / last entry"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (or drill in)"),
             ("⇧ ↵ / E",      "the same, with all subfolders"),
@@ -795,71 +798,6 @@ class HelpOverlay(_BaseOverlay):
         p.end()
 
 
-# ── chord menu ────────────────────────────────────────────────────────────────
-
-class ChordOverlay(_BaseOverlay):
-    """What a chord prefix can do, shown while the chord is pending. Display
-    only — the window keeps the keyboard and resolves the second key itself."""
-
-    def __init__(self, parent: QWidget):
-        super().__init__(parent)
-        self._vbox = QVBoxLayout(self)
-        self._vbox.setContentsMargins(18, 14, 22, 14)
-        self._vbox.setSpacing(0)
-
-    def show_menu(self, prefix: str, entries: list[tuple[str, str, str]]) -> None:
-        while self._vbox.count():
-            item = self._vbox.takeAt(0)
-            w = item.widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
-
-        title = QLabel(f"{prefix} —")
-        title.setStyleSheet(
-            f"color:{theme.accent_hex};font:900 12px monospace;letter-spacing:2px;"
-            "background:transparent;padding-bottom:8px;"
-        )
-        self._vbox.addWidget(title)
-
-        for key, label, state in entries:
-            row = QWidget()
-            row.setStyleSheet("background:transparent;")
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(0, 3, 0, 3)
-            rl.setSpacing(14)
-            key_lbl = QLabel(key)
-            key_lbl.setStyleSheet(
-                f"color:{theme.accent_hex};background:#12121c;"
-                f"border:1px solid {theme.border_hex};border-radius:3px;"
-                "font:700 12px monospace;padding:2px 8px;"
-            )
-            key_lbl.setMinimumWidth(28)
-            key_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            desc = QLabel(label)
-            desc.setStyleSheet("color:#d0d0d8;font:12px monospace;background:transparent;")
-            value = QLabel(state)
-            value.setStyleSheet(f"color:{theme.fg_dim_hex};font:12px monospace;background:transparent;")
-            rl.addWidget(key_lbl)
-            rl.addWidget(desc)
-            rl.addStretch()
-            rl.addWidget(value)
-            self._vbox.addWidget(row)
-
-        self.adjustSize()
-        win = self.parentWidget()
-        self.move(16, max(0, win.height() - self.height() - 42))
-        self.show()
-        self.raise_()
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0d0d16"))
-        p.setPen(QPen(theme.accent, 2))
-        p.drawRect(self.rect().adjusted(1, 1, -2, -2))
-        p.end()
-
-
 # ── selection picker overlay ──────────────────────────────────────────────────
 
 class SelectionPickerOverlay(_BaseOverlay):
@@ -1139,7 +1077,7 @@ class MainWindow(QMainWindow):
         self._dark_style()
         self._setup_ui()
         self._help_overlay = HelpOverlay(self)
-        self._chord_menu = ChordOverlay(self)
+        self._chord_menu = KeyPopup(self)
         self._sel_picker = SelectionPickerOverlay(self)
         self._sel_picker.picked.connect(self._on_sel_picked)
         self._sel_picker.picked_focus.connect(self._on_yank_focus)
@@ -1196,16 +1134,26 @@ class MainWindow(QMainWindow):
             ("f", "find duplicates", ""),
         ]
         # The rest act on the panels, which the overlay browser hides
-        self._chord_menu.show_menu("z", entries[:1] if self._browser_active else entries)
+        self._show_keys("SETTINGS", entries[:1] if self._browser_active else entries)
 
     def _start_yank_chord(self) -> None:
         self._chord_prefix = "y"
         self._chord_timer.start()
-        self._chord_menu.show_menu("y", [
+        self._show_keys("COPY TO CLIPBOARD", [
             ("y", "image", ""),
             ("n", "file name", ""),
             ("p", "full path", ""),
         ])
+
+    def _show_keys(self, title: str, entries: list[tuple[str, str, str]]) -> None:
+        """A chord's keys in the browsers' popup, over the open browser or the panels."""
+        if self._browser_active:
+            area = self._embedded_browser.popup_area(self)
+        else:
+            area = QRect(self._comp_wrapper.mapTo(self, QPoint(0, 0)), self._comp_wrapper.size())
+        self._chord_menu.show_keys(title, [(*entry, False) for entry in entries], area)
+        self._chord_menu.show()
+        self._chord_menu.raise_()
 
     def _toggle_hidden(self) -> None:
         if self._ops_busy:
