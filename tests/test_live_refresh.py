@@ -624,6 +624,29 @@ def test_a_decode_that_read_the_replaced_bytes_is_done_again(qapp, tmp_path, mon
     assert wait_for(lambda: red(get(path)))
 
 
+def test_a_rewrite_in_the_same_clock_tick_skips_the_old_disk_thumbnail(qapp, tmp_path, monkeypatch):
+    path = tmp_path / "shot.jpg"
+    Image.new("RGB", (640, 480), (0, 0, 250)).save(path, "JPEG")
+    before = path.stat()
+    real_open = Image.open
+    swapped = []
+
+    def open_then_reshoot(fp, *args, **kwargs):
+        img = real_open(fp, *args, **kwargs)
+        if Path(fp) == path and not swapped:
+            img.load()
+            rewrite(path, (250, 0, 0))
+            # A coarse clock: the new bytes land in the old millisecond
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1))
+            swapped.append(True)
+        return img
+
+    monkeypatch.setattr(Image, "open", open_then_reshoot)
+    loader = ImageLoader()
+    loader.request_thumbnail(path)
+    assert wait_for(lambda: red(loader.get_thumbnail(path)))
+
+
 @pytest.mark.parametrize("kind", ["thumb", "full"])
 def test_a_half_written_file_that_settles_mid_read_is_read_again(qapp, tmp_path, monkeypatch, kind):
     path = tmp_path / "shot.jpg"

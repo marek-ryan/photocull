@@ -34,9 +34,12 @@ def _stamp(path: Path) -> tuple:
         return ()
 
 
-def _disk_key(path: Path) -> Path:
-    mtime = int(path.stat().st_mtime * 1000)
-    digest = hashlib.md5(f"{path}|{mtime}".encode()).hexdigest()
+def _disk_key(path: Path, stamp: tuple = ()) -> Path:
+    """The disk thumbnail for the bytes behind a stamp, the file's current one
+    by default. The size is in it too, as in the memory cache: a file written
+    again within one clock tick keeps its mtime."""
+    mtime_ns, size = stamp or _stamp(path) or (0, 0)
+    digest = hashlib.md5(f"{path}|{mtime_ns}|{size}".encode()).hexdigest()
     return _DISK_CACHE / f"{digest}.jpg"
 
 
@@ -64,7 +67,7 @@ class _ThumbWorker(QRunnable):
         stamp = _stamp(self.path)
         try:
             _DISK_CACHE.mkdir(parents=True, exist_ok=True)
-            cached = _disk_key(self.path)
+            cached = _disk_key(self.path, stamp)
             img = None
             if cached.exists():
                 try:
@@ -228,7 +231,7 @@ class ImageLoader(QObject):
 
     def invalidate(self, path: Path) -> None:
         """Drop every cached copy of `path`. Call before rewriting the file so
-        the stale disk thumbnail (keyed on the old mtime) is removed too."""
+        the stale disk thumbnail (keyed on the old stamp) is removed too."""
         self._thumb_cache.pop(path, None)
         self._full_cache.pop(path, None)
         self._pending_thumbs.discard(path)
