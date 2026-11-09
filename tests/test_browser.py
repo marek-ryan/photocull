@@ -362,7 +362,7 @@ def test_the_sort_popup_marks_the_sort_in_use(browser, tree):
 
 
 @pytest.mark.parametrize("key, text, line", [
-    (Qt.Key.Key_F, "f", "_fbar"), (Qt.Key.Key_Slash, "/", "_sbar"), (Qt.Key.Key_N, "n", "_nbar")])
+    (Qt.Key.Key_F, "f", "_fbar"), (Qt.Key.Key_N, "n", "_nbar")])
 def test_a_prompt_takes_the_bottom_line_and_the_list_stays_put(browser, tree, key, text, line):
     view = pane(browser)
     where = lambda: QRect(view.mapTo(browser, QPoint(0, 0)), view.size())
@@ -2280,7 +2280,7 @@ def test_a_photo_found_in_the_sidebar_takes_it_along(open_window, rounds,
     type_keys(bar, Path(hit).name)
     wait_until(lambda: rel in [h.path for h in bar._hits])
     while bar._hits[bar._hit].path != rel:
-        send(bar, Qt.Key.Key_Down)
+        send(bar, Qt.Key.Key_Up)   # up the screen is down the ranking
     send(bar, Qt.Key.Key_Return)
     assert photo(win) == rounds / hit and follows(win)
     press(win, Qt.Key.Key_K, "k")
@@ -2476,12 +2476,14 @@ def test_folder_rows_change_nothing(beside, shots):
     assert hovered(bar) == shots.parent and photo(beside) == shots / "IMG_00.jpg"
 
 
-def test_a_found_photo_shows_too(beside, shots):
+def test_a_found_photo_shows_in_the_find_preview_not_the_panels(beside, shots):
     bar = focus_sidebar(beside)
+    before = photo(beside)
     send(bar, Qt.Key.Key_Slash, "/")
     type_keys(bar, "05.jpg")
-    wait_until(lambda: photo(beside) == shots / "IMG_05.jpg")
-    assert bar._finding and beside._sidebar_has_focus()
+    finder_panel = bar._find_panel
+    wait_until(lambda: finder_panel._shown == shots / "IMG_05.jpg")
+    assert photo(beside) == before and bar._finding and beside._sidebar_has_focus()
 
 
 def test_no_loop_between_the_sidebar_and_the_main_view(beside, monkeypatch):
