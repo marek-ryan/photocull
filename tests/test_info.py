@@ -1,5 +1,5 @@
-"""The image info panel: the folder and the file name on top, sized to fit
-inside its panel and refitted as the panel or the photo changes."""
+"""The image info panel: Folder and File rows on top, sized to fit inside its
+panel and refitted as the panel or the photo changes."""
 
 import os
 
@@ -20,6 +20,7 @@ from test_panel_label import contrast
 LONG = "4-inventory-C-tall-scroll-loadout-and-crafting-queue-final-pass.png"
 IPHONE = "iPhone 15 Pro Max back triple camera 6.765mm f/1.78"
 CANON = "RF24-105mm F4 L IS USM"
+DEEP = "2026-08-lofoten-norway/day-3-reine-hamnoy-sakrisoy/raw-exports-from-phone-backup"
 
 
 @pytest.fixture(autouse=True)
@@ -94,12 +95,21 @@ def keys(overlay) -> list[str]:
             if grid.itemAtPosition(r, 0)]
 
 
+def row(overlay, key) -> QLabel:
+    return overlay._grid.itemAtPosition(keys(overlay).index(key), 1).widget()
+
+
 def lines(label: QLabel) -> float:
     return label.height() / label.fontMetrics().lineSpacing()
 
 
-def cap(overlay) -> int:
+def share(overlay) -> int:
     return min(InfoOverlay._MAX_W, int(overlay.parentWidget().width() * InfoOverlay._MAX_SHARE))
+
+
+def within_cap(overlay) -> bool:
+    """No wider than its share of the panel, unless that leaves a wrapped line short of _MIN_WRAP."""
+    return overlay.width() <= share(overlay) or row(overlay, "File").width() <= InfoOverlay._MIN_WRAP + 1
 
 
 def fits_its_panel(overlay) -> bool:
@@ -129,38 +139,38 @@ def clipped(overlay) -> list[str]:
     return bad
 
 
-def test_a_tree_open_names_the_round_folder_above_the_file(open_window, tree):
+def test_a_tree_open_lists_the_round_folder_then_the_file(open_window, tree):
     overlay = info_on(shown(open_window, tree), "A-1-morning.png")
-    assert plain(overlay._folder_lbl) == "round-1/"
-    assert plain(overlay._name_lbl) == "A-1-morning.png"
-    assert overlay._folder_lbl.y() < overlay._name_lbl.y()
-    assert "File" not in keys(overlay)
-    assert {"Size", "Dimensions"} <= set(keys(overlay))
+    assert keys(overlay)[:4] == ["Folder", "File", "Size", "Dimensions"]
+    assert plain(row(overlay, "Folder")) == "round-1"
+    assert plain(row(overlay, "File")) == "A-1-morning.png"
 
 
 def test_a_top_photo_or_a_flat_open_names_the_open_folder(open_window, tree):
     overlay = info_on(shown(open_window, tree), "top.png")
-    assert plain(overlay._folder_lbl) == f"{tree.name}/"
+    assert plain(row(overlay, "Folder")) == tree.name
 
     overlay = info_on(shown(open_window, tree / "round-1", recursive=False), "A-1-morning.png")
-    assert plain(overlay._folder_lbl) == "round-1/"
+    assert plain(row(overlay, "Folder")) == "round-1"
 
 
 def test_a_short_name_keeps_one_line_at_its_natural_width(open_window, tree):
     overlay = info_on(shown(open_window, tree), "top.png")
-    assert overlay.width() < cap(overlay)
-    assert lines(overlay._name_lbl) < 1.5
-    assert overlay._name_lbl.width() >= overlay._name_lbl.fontMetrics().horizontalAdvance("top.png")
+    name = row(overlay, "File")
+    assert overlay.width() < share(overlay)
+    assert lines(name) < 1.5
+    assert name.width() >= name.fontMetrics().horizontalAdvance("top.png")
 
 
 def test_a_long_name_wraps_inside_its_panel_in_4_up(open_window, tree):
     win = shown(open_window, tree)
     press(win, Qt.Key.Key_4, "4")
     overlay = info_on(win, LONG)
-    assert overlay.width() <= cap(overlay)
+    assert within_cap(overlay)
     assert fits_its_panel(overlay)
-    assert lines(overlay._name_lbl) > 1.5
-    assert plain(overlay._name_lbl) == LONG
+    assert lines(row(overlay, "File")) > 1.5
+    assert plain(row(overlay, "File")) == LONG
+    assert not clipped(overlay)
 
 
 def test_the_panel_refits_on_layout_change_navigation_and_resize(open_window, tree):
@@ -168,30 +178,29 @@ def test_the_panel_refits_on_layout_change_navigation_and_resize(open_window, tr
     overlay = info_on(win, LONG)
     slot = win._info_overlays.index(overlay)
     wide = overlay.width()
-    assert wide <= cap(overlay)
+    assert within_cap(overlay)
 
     press(win, Qt.Key.Key_4, "4")
     assert overlay.isVisible()
     wrapped = overlay.width()
     assert wrapped < wide
-    assert wrapped <= cap(overlay) and fits_its_panel(overlay)
+    assert within_cap(overlay) and fits_its_panel(overlay)
 
     win._move_panel(slot, -1)   # to top.png, the newest
-    assert plain(overlay._name_lbl) == "top.png"
+    assert plain(row(overlay, "File")) == "top.png"
     assert overlay.width() < wrapped
-    assert lines(overlay._name_lbl) < 1.5
+    assert lines(row(overlay, "File")) < 1.5
 
     win._move_panel(slot, 1)
     win.resize(1100, 700)
     for _ in range(3):
         QApplication.processEvents()
-    assert overlay.width() <= cap(overlay) and fits_its_panel(overlay)
+    assert within_cap(overlay) and fits_its_panel(overlay)
 
 
 def test_keys_and_hint_read_on_the_panel_and_a_theme_switch_restyles(open_window, tree, monkeypatch):
     bg = QColor("#0e0e0e")
     assert contrast(QColor(InfoOverlay._KEY), bg) >= 4
-    assert contrast(QColor(InfoOverlay._FOLDER), bg) >= 4.5
     assert 3 <= contrast(QColor(InfoOverlay._HINT), QColor("#090909")) < 4.5   # still a hint
 
     win = shown(open_window, tree)
@@ -211,11 +220,11 @@ def test_full_camera_exif_fits_a_4_up_panel_at_1366_clear_of_the_name(open_windo
     if sidebar:
         with_sidebar(win)
     overlay = info_on(win, "IMG_4730.JPG")
-    assert len(keys(overlay)) == 11
+    assert len(keys(overlay)) == 13
     assert fits_its_panel(overlay)
     assert overlay.geometry().bottom() < overlay.parentWidget().height() - name_band()
     assert not clipped(overlay)
-    assert shown_keys(overlay)[:5] == ["Size", "Dimensions", "Date", "Camera", "Lens"]
+    assert shown_keys(overlay)[:5] == ["Folder", "File", "Size", "Dimensions", "Date"]
 
 
 @pytest.mark.parametrize("size, mode, sidebar, name", [
@@ -236,7 +245,7 @@ def test_a_narrow_panel_keeps_the_title_keys_and_values_whole(open_window, folde
     overlay = info_on(win, name)
     assert fits_its_panel(overlay)
     assert not clipped(overlay)
-    values = [overlay._grid.itemAtPosition(r, 1).widget() for r in range(len(keys(overlay)))]
+    values = [row(overlay, k) for k in keys(overlay)[InfoOverlay._WRAPS:]]
     assert all(lines(v) < 1.5 for v in values if not v.isHidden())
 
 
@@ -248,14 +257,37 @@ def test_a_long_name_without_separators_wraps_whole_under_its_folder(open_window
     sub = folder / "2026-11-06-achievements-rarity-cards-and-trophy-shelf-review-round-3-final"
     sub.mkdir()
     save_photo(scene(0), sub / name)
+    for i in (1, 2):   # three photos, so 3-up makes narrow panels
+        save_photo(scene(i), folder / f"filler-{i}.png")
     win = shown(open_window, folder)
     press(win, Qt.Key.Key_3, "3")
     overlay = info_on(win, name)
-    assert plain(overlay._name_lbl) == name
-    assert lines(overlay._name_lbl) > 1.5
-    assert overlay._folder_lbl.geometry().bottom() < overlay._name_lbl.y()
+    for key, text in (("Folder", sub.name), ("File", name)):
+        assert plain(row(overlay, key)) == text
+        assert lines(row(overlay, key)) > 1.5
+    assert row(overlay, "Folder").geometry().bottom() < row(overlay, "File").y()
+    file = row(overlay, "File")
+    assert file.width() >= file.fontMetrics().horizontalAdvance("x" * 20)   # not a sliver beside the keys
     assert not clipped(overlay)
     assert fits_its_panel(overlay)
+
+
+@pytest.mark.parametrize("size, sub", [
+    ((697, 1040), DEEP),
+    ((683, 768), DEEP + "/second-pass-after-the-trip-with-the-picks-sorted"),
+])
+def test_a_deep_folder_and_a_long_name_widen_the_panel_before_rows_go(open_window, folder, size, sub):
+    path = folder / sub / LONG
+    path.parent.mkdir(parents=True)
+    save_photo(scene(0), path)
+    win = shown(open_window, folder, size=size)
+    press(win, Qt.Key.Key_4, "4")
+    overlay = info_on(win, LONG)
+    assert shown_keys(overlay) == ["Folder", "File", "Size", "Dimensions"]
+    assert plain(row(overlay, "Folder")) == sub
+    assert plain(row(overlay, "File")) == LONG
+    assert overlay.geometry().bottom() < overlay.parentWidget().height() - name_band()
+    assert not clipped(overlay)
 
 
 def test_breakable_adds_breaks_only_where_a_run_needs_them(qapp):
