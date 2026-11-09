@@ -304,6 +304,16 @@ def test_o_waits_for_a_sort_key_and_escape_or_a_stray_key_drops_it(browser, tree
     assert browser.parent().keys == []
 
 
+@pytest.mark.parametrize("prefix", ["g", "o"])
+def test_a_chord_prompt_fits_the_browser(browser, tree, prefix):
+    send(browser, Qt.Key(ord(prefix.upper())), prefix)
+    settle()
+    label, fm = browser._plbl, browser._plbl.fontMetrics()
+    lines = label.text().split("\n")
+    assert all(fm.horizontalAdvance(line) <= label.width() for line in lines)
+    assert len(lines) * fm.lineSpacing() <= browser._pbar.height()
+
+
 @pytest.mark.parametrize("prefix", ["o", "m", "'"])
 def test_a_modifier_pressed_on_its_own_keeps_the_chord_waiting(browser, tree, prefix):
     type_keys(browser, prefix)
@@ -434,6 +444,34 @@ def test_j_and_k_move_the_cursor_and_stop_at_the_ends(browser, tree):
     for _ in range(rows + 2):
         send(browser, Qt.Key.Key_K, "k")
     assert browser._cursor == 0
+
+
+def test_shift_g_and_gg_jump_to_the_last_and_first_entry(browser, tree):
+    for i in range(40):
+        (tree / "many" / f"d{i:02d}").mkdir(parents=True)
+    (tree / "many" / "IMG_9.jpg").touch()
+    browser.set_directory(tree / "many")
+    settle()
+    type_keys(browser, "G")
+    assert hovered(browser) == tree / "many" / "IMG_9.jpg" and cursor_on_screen(browser)
+    assert not browser.owns_next_key() and not browser._pbar.isVisible()
+    type_keys(browser, "gg")
+    assert browser._cursor == 0 and cursor_on_screen(browser)
+    assert not browser.owns_next_key() and browser._current == tree / "many"
+
+
+def test_shift_g_and_gg_stay_inside_the_filter(browser, tree):
+    for name in ("delta", "theta", "zeta"):
+        (tree / name).mkdir()
+    browser.set_directory(tree)
+    filter_by(browser, "ta")
+    send(browser, Qt.Key.Key_Return)
+    assert listed(browser) == ["beta", "delta", "theta", "zeta"]
+    type_keys(browser, "G")
+    assert hovered(browser) == tree / "zeta"
+    type_keys(browser, "gg")
+    first = tree / "beta" if isinstance(browser, ThreePaneBrowser) else tree.parent
+    assert hovered(browser) == first and listed(browser) == ["beta", "delta", "theta", "zeta"]
 
 
 def test_f_filters_by_name_and_escape_clears_it(browser, tree):
@@ -2268,6 +2306,16 @@ def test_sidebar_k_moves_the_grid_cursor(beside):
     send(bar, Qt.Key.Key_K, "k")
     assert beside._slot_mode[0] == "grid" and photo(beside) == hovered(bar)
     assert beside._grid_panels[0].selection == 1 and beside._sidebar_has_focus()
+
+
+def test_sidebar_shift_g_shows_its_last_photo_and_gg_goes_to_the_top(beside):
+    bar = focus_sidebar(beside)
+    type_keys(bar, "G")
+    assert bar._cursor == len(bar._filtered) - 1 and photo(beside) == hovered(bar)
+    assert beside._sidebar_has_focus()
+    last = photo(beside)
+    type_keys(bar, "gg")
+    assert bar._cursor == 0 and photo(beside) == last and beside._sidebar_has_focus()
 
 
 def test_a_filter_narrowing_onto_a_photo_shows_it(beside, shots):

@@ -803,6 +803,7 @@ class _BrowserBase(QWidget):
 
     Key bindings:
       j / k    move cursor down / up
+      gg / G   first / last entry
       h        go to parent directory
       l        enter directory, or open the hovered image
       H / L    back / forward through visited directories
@@ -843,7 +844,7 @@ class _BrowserBase(QWidget):
         "'": "JUMP TO MARK  —  press its key, ' = prev",
         'um': "DELETE MARK  —  press its key",
     }
-    _PROMPTS = {'g': "g →  h = home  j / k = sibling", 'u': "u →  m = delete a mark"}
+    _PROMPTS = {'g': "g →  g = first  h = home  j / k = sibling", 'u': "u →  m = delete a mark"}
     _SORT_HINT = "o →  n name  m modified  s size  e extension  r reverse    ⇧ the other way"
 
     def __init__(self, mode: str = "open", parent=None):
@@ -897,6 +898,7 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Slash: self._start_find,
         }
         self._shift_keys = {
+            Qt.Key.Key_G: lambda: self._cursor_to(len(self._filtered) - 1),
             Qt.Key.Key_H: lambda: self._history_step(-1),
             Qt.Key.Key_L: lambda: self._history_step(1),
             Qt.Key.Key_Return: self._select_current_tree,
@@ -1471,10 +1473,13 @@ class _BrowserBase(QWidget):
         self._list_pane().restore_view(self._list_view)
 
     def _move_cursor(self, step: int) -> None:
+        self._cursor_to(self._cursor + step)
+
+    def _cursor_to(self, index: int) -> None:
         if not self._filtered:
             return
         old = self._cursor
-        self._cursor = max(0, min(self._cursor + step, len(self._filtered) - 1))
+        self._cursor = max(0, min(index, len(self._filtered) - 1))
         if self._cursor != old:
             self._cursor_moved()
 
@@ -1513,7 +1518,7 @@ class _BrowserBase(QWidget):
         if prompt:
             self._plbl.setText(prompt)
             self._plbl.ensurePolished()
-            extra = prompt.count("\n")   # the sidebar's sort prompt takes two lines
+            extra = prompt.count("\n")   # the sidebar's sort and g prompts take two lines
             self._pbar.setFixedHeight(24 + extra * self._plbl.fontMetrics().lineSpacing())
             self._marks_panel.hide()
             self._pbar.show()
@@ -1554,7 +1559,9 @@ class _BrowserBase(QWidget):
         if key == Qt.Key.Key_Escape:
             return
         if pk == 'g':
-            if key == Qt.Key.Key_H:
+            if key == Qt.Key.Key_G:
+                self._cursor_to(0)
+            elif key == Qt.Key.Key_H:
                 self._navigate(Path.home())
             elif key in (Qt.Key.Key_J, Qt.Key.Key_K):
                 self._step_sibling(1 if key == Qt.Key.Key_J else -1)
@@ -1684,6 +1691,7 @@ class FileBrowserWidget(_BrowserBase):
               "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
               "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
     _SORT_HINT = "o →  n name  m modified  s size\n     e ext  r reverse  ⇧ other way"
+    _PROMPTS = {**_BrowserBase._PROMPTS, 'g': "g →  g = first  h = home\n     j / k = sibling"}
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),

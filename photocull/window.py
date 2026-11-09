@@ -393,6 +393,7 @@ class HelpOverlay(_BaseOverlay):
             ("h / l",        "parent / enter dir"),
             ("H / L (in browser)", "history back / fwd"),
             ("j / k",        "move cursor, sidebar shows photo"),
+            ("gg / G (in browser)", "first / last entry"),
             ("↵",            "open current dir"),
             ("e (in browser)", "open dir (or drill in)"),
             ("⇧ ↵ / E",      "the same, with all subfolders"),
