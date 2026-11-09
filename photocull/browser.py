@@ -1248,9 +1248,9 @@ class _BrowserBase(QWidget):
       H / L    back / forward through visited directories
       gj / gk  next / previous folder beside this one, as ranger's ] and [
       o{c}     sort by n name, m mtime, s size, e extension (capital: reversed), r reverse
-      Enter    open the dir, or the hovered image (open mode); pick it (pick mode)
-      e        open the hovered dir or image, or drill into a dir with no images
-      ⇧Enter/E the same, opened with every folder below it
+      Enter    as l, as in ranger; in pick mode, pick the folder here
+      ⇧Enter   open the folder here with every folder below it (pick mode: pick it)
+      E        open the hovered folder that way (pick mode: pick it)
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       um{c}    delete mark
       n        new directory
@@ -1327,9 +1327,8 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Up: lambda: self._move_cursor(-1),
             Qt.Key.Key_H: self._go_parent,
             Qt.Key.Key_L: self._enter_dir,
-            Qt.Key.Key_Return: self._select_current,
-            Qt.Key.Key_Enter: self._select_current,
-            Qt.Key.Key_E: self._select,
+            Qt.Key.Key_Return: self._enter,
+            Qt.Key.Key_Enter: self._enter,
             Qt.Key.Key_O: lambda: self._set_pending('o'),
             Qt.Key.Key_Escape: self.dismissed.emit,
             Qt.Key.Key_Q: self.dismissed.emit,
@@ -1744,8 +1743,9 @@ class _BrowserBase(QWidget):
         elif key == Qt.Key.Key_U and event.modifiers() & (
                 Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier):
             event.ignore()   # the window's: undo, or clear every selection
-        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and key in self._keys:
-            pass   # no bare key: Ctrl+N after a find must not open mkdir
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier and (
+                key in self._keys or key in self._shift_keys):
+            pass   # no bare key: Ctrl+N after a find must not open mkdir, nor Ctrl+Shift+E a tree
         elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier and key in self._shift_keys:
             self._shift_keys[key]()
         elif key in self._keys:
@@ -2069,36 +2069,24 @@ class _BrowserBase(QWidget):
 
     # ── selection ─────────────────────────────────────────────────────────────
 
-    def _select(self) -> None:
-        entry = self._hovered()
-        if entry is None:
-            self._select_current()
-        elif not entry.is_dir:
-            self.directory_selected.emit(entry.path)
-        elif entry.count == -1:
-            self._navigate(self._current.parent)
-        elif self._mode != "open":
-            self.destination_picked.emit(entry.path)
-        elif entry.count == 0:
-            self._navigate(entry.path)  # nothing to open here — drill in instead
+    def _enter(self) -> None:
+        """Enter does what l does, as in ranger. Picking a destination, it
+        takes the folder the browser is in."""
+        if self._mode == "open":
+            self._enter_dir()
         else:
-            self.directory_selected.emit(entry.path)
-
-    def _select_current(self) -> None:
-        entry = self._hovered()
-        if self._mode != "open":
             self.destination_picked.emit(self._current)
-        elif entry and not entry.is_dir:
-            self.directory_selected.emit(entry.path)   # the window opens its folder at it
-        else:
-            self.directory_selected.emit(self._current)
 
     def _select_tree(self) -> None:
         entry = self._hovered()
         if entry is None:
             self._select_current_tree()
-        elif not entry.is_dir or entry.count == -1 or self._mode != "open":
-            self._select()
+        elif not entry.is_dir:
+            self.directory_selected.emit(entry.path)   # the window opens its folder at it
+        elif entry.count == -1:
+            self._navigate(self._current.parent)
+        elif self._mode != "open":
+            self.destination_picked.emit(entry.path)
         else:
             # Opened even with no images of its own: its subfolders may have them.
             self.tree_selected.emit(entry.path)
@@ -2117,8 +2105,8 @@ class FileBrowserWidget(_BrowserBase):
 
     _POPUP_SPAN = True
 
-    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show photo  ↵ open here  e child  "
-              "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show photo  gg/G first/last  ↵ as l  "
+              "⇧↵/E +subfolders  o sort  m{c} mark  um{c} unmark  '{c} jump  "
               "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
 
     def _build_body(self) -> QWidget:
@@ -2158,8 +2146,8 @@ class ThreePaneBrowser(_BrowserBase):
     _SEP = theme.sep_hex
     _PAD = 12
     _HDR_GAP = 10
-    _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  ↵ open here  e child  "
-              "⇧↵/E +subfolders  ↵/l/e image  o sort  m{c} mark  um{c} unmark  '{c} jump  "
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  gg/G first/last  ↵ as l  "
+              "⇧↵/E +subfolders  o sort  m{c} mark  um{c} unmark  '{c} jump  "
               "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding

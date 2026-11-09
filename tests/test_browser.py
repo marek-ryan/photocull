@@ -571,8 +571,8 @@ def test_a_filter_that_hides_the_hovered_folder_moves_the_cursor_onto_a_match(br
     type_keys(browser, "al")
     send(browser, Qt.Key.Key_Return)
     assert hovered(browser) == tree / "alpha" and cursor_on_screen(browser)
-    send(browser, Qt.Key.Key_E, "e")
-    assert opened == [tree / "alpha"]
+    send(browser, Qt.Key.Key_L, "l")
+    assert browser._current == tree / "alpha" and not opened
 
 
 def test_a_relist_closes_the_filter_prompt(browser, tree):
@@ -1130,23 +1130,22 @@ def test_n_with_no_name_cancels(browser, tree):
         ".secret", "alpha", "beta", "gamma"]
 
 
-def test_e_opens_a_folder_with_images_and_drills_into_an_empty_one(browser, tree):
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Enter])
+def test_enter_steps_into_a_folder_as_l_does(browser, tree, key):
+    opened = []
+    browser.directory_selected.connect(opened.append)
+    hover(browser, tree / "alpha")
+    send(browser, key)
+    assert browser._current == tree / "alpha" and not opened
+
+
+def test_e_is_no_browser_key_and_goes_on_to_the_window(browser, tree):
     opened = []
     browser.directory_selected.connect(opened.append)
     hover(browser, tree / "alpha")
     send(browser, Qt.Key.Key_E, "e")
-    assert opened == [tree / "alpha"] and browser._current == tree
-    hover(browser, tree / "beta")
-    send(browser, Qt.Key.Key_E, "e")
-    assert opened == [tree / "alpha"] and browser._current == tree / "beta"
-
-
-def test_enter_opens_the_current_folder(browser, tree):
-    opened = []
-    browser.directory_selected.connect(opened.append)
-    send(browser, Qt.Key.Key_Return)
-    send(browser, Qt.Key.Key_Enter)
-    assert opened == [tree, tree]
+    assert browser._current == tree and not opened
+    assert [k for k, _ in browser.parent().keys] == [Qt.Key.Key_E]
 
 
 def test_pick_mode_picks_destinations(browser, tree):
@@ -1156,9 +1155,11 @@ def test_pick_mode_picks_destinations(browser, tree):
     browser.set_mode("pick")
     assert browser._mode_lbl.text() == "PICK DESTINATION"
     hover(browser, tree / "beta")
-    send(browser, Qt.Key.Key_E, "e")
-    send(browser, Qt.Key.Key_Return)
+    send(browser, Qt.Key.Key_E, "E", SHIFT)   # the folder under the cursor
+    send(browser, Qt.Key.Key_Return)          # the folder it is in
     assert picked == [tree / "beta", tree] and not opened and browser._current == tree
+    send(browser, Qt.Key.Key_L, "l")
+    assert browser._current == tree / "beta" and len(picked) == 2
     browser.set_mode("open")
     assert browser._mode_lbl.text() == "BROWSE"
 
@@ -1180,8 +1181,8 @@ def test_uppercase_camera_extensions_count_as_images(browser, tree):
     browser.set_directory(tree)
     assert count(browser, tree / "camera") == 2
     hover(browser, tree / "camera")
-    send(browser, Qt.Key.Key_E, "e")
-    assert opened == [tree / "camera"]
+    send(browser, Qt.Key.Key_L, "l")
+    assert listed(browser) == ["IMG_0001.JPG", "IMG_0002.HEIC"] and not opened
 
 
 def test_images_list_under_the_folders_by_name(browser, tree):
@@ -1213,9 +1214,9 @@ def test_image_rows_paint_dimmer_than_folders_and_without_a_badge(browser, tree)
 
 
 @pytest.mark.parametrize("key, text", [
-    (Qt.Key.Key_Return, ""), (Qt.Key.Key_Enter, ""), (Qt.Key.Key_L, "l"), (Qt.Key.Key_E, "e")],
-    ids=["return", "enter", "l", "e"])
-def test_enter_l_and_e_on_an_image_open_it(browser, tree, key, text):
+    (Qt.Key.Key_Return, ""), (Qt.Key.Key_Enter, ""), (Qt.Key.Key_L, "l")],
+    ids=["return", "enter", "l"])
+def test_enter_and_l_on_an_image_open_it(browser, tree, key, text):
     opened = []
     browser.directory_selected.connect(opened.append)
     browser.set_directory(tree / "gamma")
@@ -1444,7 +1445,7 @@ def test_restyle_paints_the_cursor_in_the_new_accent(browser, monkeypatch):
 
 
 @sidebar_only
-def test_sidebar_lists_a_parent_row_that_l_and_e_follow(browser, tree):
+def test_sidebar_lists_a_parent_row_that_l_and_enter_follow(browser, tree):
     opened = []
     browser.directory_selected.connect(opened.append)
     browser.set_directory(tree / "gamma")
@@ -1453,18 +1454,21 @@ def test_sidebar_lists_a_parent_row_that_l_and_e_follow(browser, tree):
     send(browser, Qt.Key.Key_L, "l")
     assert browser._current == tree and hovered(browser) == tree / "gamma"
     browser.set_directory(tree / "gamma")
-    send(browser, Qt.Key.Key_E, "e")
+    send(browser, Qt.Key.Key_Return)
     assert browser._current == tree and not opened
 
 
 @sidebar_only
-def test_sidebar_pick_mode_e_on_the_parent_row_goes_up(browser, tree):
+def test_sidebar_pick_mode_E_on_the_parent_row_goes_up(browser, tree):
     picked = []
     browser.destination_picked.connect(picked.append)
     browser.set_mode("pick")
     browser.set_directory(tree / "gamma")
-    send(browser, Qt.Key.Key_E, "e")
+    send(browser, Qt.Key.Key_E, "E", SHIFT)
     assert browser._current == tree and not picked
+    browser.set_directory(tree / "gamma")
+    send(browser, Qt.Key.Key_Return)   # on the parent row too, Enter picks the folder it is in
+    assert picked == [tree / "gamma"]
 
 
 @sidebar_only
@@ -1727,12 +1731,15 @@ def test_overlay_preview_of_an_unreadable_image_shows_its_name(browser, tree, lo
 
 
 @overlay_only
-def test_overlay_e_in_an_empty_folder_opens_it(browser, tree):
-    opened = []
+def test_overlay_enter_in_an_empty_folder_does_nothing_and_shift_enter_opens_it(browser, tree):
+    opened, trees = [], []
     browser.directory_selected.connect(opened.append)
+    browser.tree_selected.connect(trees.append)
     browser.set_directory(tree / "beta")
-    send(browser, Qt.Key.Key_E, "e")
-    assert opened == [tree / "beta"]
+    send(browser, Qt.Key.Key_Return)
+    assert not opened and not trees and browser._current == tree / "beta"
+    send(browser, Qt.Key.Key_Return, mods=SHIFT)
+    assert trees == [tree / "beta"]
 
 
 # ── inside the main window ────────────────────────────────────────────────────
@@ -2230,15 +2237,18 @@ def test_a_strip_click_moves_a_focused_sidebar_too(beside):
 def test_enter_in_the_sidebar_puts_its_cursor_on_the_photo_it_opens(open_window, rounds):
     win = opened(open_window(rounds / "round-1"))
     bar = focus_sidebar(win)
-    for _ in range(3):
-        send(bar, Qt.Key.Key_K, "k")
-    assert hovered(bar) == rounds and photo(win) == rounds / "round-1" / "A.png"
-    send(bar, Qt.Key.Key_Return)   # the folder again: it opens on its newest
-    assert photo(win) == rounds / "round-1" / "C.png" and follows(win)
+    send(bar, Qt.Key.Key_H, "h")
+    hover(bar, rounds / "round-2")
+    send(bar, Qt.Key.Key_Return)   # into the folder, as l
+    assert bar._current == rounds / "round-2" and win.state.directory == rounds / "round-1"
+    hover(bar, rounds / "round-2" / "B.png")
+    send(bar, Qt.Key.Key_Return)   # a photo: its folder opens at it
+    assert win.state.directory == rounds / "round-2"
+    assert photo(win) == rounds / "round-2" / "B.png" and follows(win)
     (rounds / "top.png").unlink()
     win._toggle_sidebar()
     send(bar, Qt.Key.Key_H, "h")
-    assert hovered(bar) == rounds / "round-1"
+    assert hovered(bar) == rounds / "round-2"
     before = nav_state()
     send(bar, Qt.Key.Key_Return, mods=SHIFT)   # with its rounds
     assert win.state.directory == rounds and win.state.recursive
@@ -2246,16 +2256,13 @@ def test_enter_in_the_sidebar_puts_its_cursor_on_the_photo_it_opens(open_window,
     assert nav_state() == before
 
 
-@pytest.mark.parametrize("key, text, mods, recursive", [
-    (Qt.Key.Key_E, "e", NONE, False), (Qt.Key.Key_E, "E", SHIFT, True)])
-def test_e_in_the_sidebar_takes_it_into_the_folder_it_opens(open_window, rounds,
-                                                            key, text, mods, recursive):
+def test_E_in_the_sidebar_takes_it_into_the_folder_it_opens(open_window, rounds):
     win = opened(open_window(rounds / "round-1"))
     bar = focus_sidebar(win)
     send(bar, Qt.Key.Key_H, "h")
     hover(bar, rounds / "round-2")
-    send(bar, key, text, mods)
-    assert win.state.directory == rounds / "round-2" and win.state.recursive == recursive
+    send(bar, Qt.Key.Key_E, "E", SHIFT)
+    assert win.state.directory == rounds / "round-2" and win.state.recursive
     assert photo(win) == rounds / "round-2" / "C.png" and follows(win)
     press(win, Qt.Key.Key_K, "k")
     assert photo(win) == rounds / "round-2" / "B.png" and follows(win)
