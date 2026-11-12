@@ -2098,9 +2098,10 @@ class MainWindow(QMainWindow):
             return
         paths = self.state.get_selection(mark)
         n = len(paths)
+        letter = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}[mark]
         if not self._ask(
             "Trash selected",
-            f"Move {n} selected image{'s' if n != 1 else ''} to trash?",
+            f"Move the {n} image{'s' if n != 1 else ''} in selection {letter} to trash?",
         ):
             return
         self._start_trash(paths, lambda failed: self._finish_selection_trash(paths, failed))
