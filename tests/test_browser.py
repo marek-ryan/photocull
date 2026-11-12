@@ -210,9 +210,13 @@ def test_folders_sort_by_name_with_their_image_counts(browser, tree):
 
 @pytest.fixture
 def aged(tree):
-    """tree plus two empty folders with extensions, each given its own mtime."""
+    """tree plus two empty folders with extensions, each given its own mtime.
+    A folder with photos counts by its newest one, so theirs are aged too."""
     for name in ("x.b", "y.a"):
         (tree / name).mkdir()
+    for photo, stamp in (("alpha/IMG_0.jpg", 900), ("alpha/IMG_1.jpg", 1000),
+                         ("alpha/.hidden.jpg", 1000), ("gamma/IMG_0.jpg", 2000)):
+        os.utime(tree / photo, (stamp, stamp))
     for name, stamp in (("alpha", 1000), ("gamma", 2000), ("beta", 3000), ("x.b", 500), ("y.a", 400)):
         os.utime(tree / name, (stamp, stamp))
     return tree
@@ -433,15 +437,15 @@ def test_the_overlay_fits_a_half_tiled_window(browser, tmp_path):
     assert hints.fontMetrics().horizontalAdvance(shown_text(hints)) <= hints.width()
 
 
-def test_the_header_names_the_sort_unless_it_is_by_name(browser, tree):
-    assert not browser._sort_lbl.isVisible()
-    type_keys(browser, "om")
-    assert browser._sort_lbl.isVisible() and browser._sort_lbl.text() == "newest first"
+def test_the_header_names_the_sort_unless_it_is_the_default(browser, tree):
+    assert browser._sort_lbl.isVisible() and browser._sort_lbl.text() == "name A-Z"
     type_keys(browser, "oS")
     assert browser._sort_lbl.text() == "smallest first"
     type_keys(browser, "oN")
     assert browser._sort_lbl.text() == "name Z-A"
-    type_keys(browser, "on")
+    type_keys(browser, "oM")
+    assert browser._sort_lbl.text() == "oldest first"
+    type_keys(browser, "om")   # newest first
     assert not browser._sort_lbl.isVisible()
 
 
@@ -464,6 +468,101 @@ def test_the_sort_is_saved_and_new_browsers_use_it(browser, tree, monkeypatch):
     other.set_directory(tree)
     assert listed(other) == ["beta", "gamma", "alpha"]
     other.deleteLater()
+
+
+_SORT_SETTINGS = ("browser_sort", "browser_sort_reverse", "date_source")
+
+
+def test_fresh_settings_sort_newest_first_and_saved_ones_are_kept(monkeypatch):
+    from PyQt6.QtCore import QSettings
+    for name in ("show_hidden", "dynamic_select", "date_source", "persist_marks", "group_mode",
+                 "group_similar", "last_dir", "last_recursive", "live_refresh"):
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    loaded = lambda: (settings.browser_sort, settings.browser_sort_reverse, settings.date_source)
+    qs = QSettings("photocull", "photocull")
+    keep = {k: qs.value(k) for k in _SORT_SETTINGS if qs.contains(k)}
+    try:
+        for k in _SORT_SETTINGS:
+            qs.remove(k)
+        settings.load_persisted()
+        assert loaded() == ("mtime", False, "mtime")
+        qs.setValue("browser_sort", "bogus")
+        qs.setValue("date_source", "bogus")
+        settings.load_persisted()
+        assert loaded() == ("mtime", False, "mtime")
+        qs.setValue("browser_sort", "name")
+        qs.setValue("date_source", "capture")
+        settings.load_persisted()
+        assert loaded() == ("name", False, "capture")
+        settings.set_browser_sort("bogus", True)
+        settings.set_date_source("bogus")
+        assert loaded() == ("mtime", True, "mtime")
+    finally:
+        for k in _SORT_SETTINGS:
+            qs.remove(k)
+        for k, v in keep.items():
+            qs.setValue(k, v)
+
+
+@pytest.fixture
+def culled(tmp_path, monkeypatch):
+    """cull/{old: photos at 1000 and 2000, new: one at 3000, empty: its own 2500}"""
+    monkeypatch.setattr(settings, "show_hidden", False)
+    monkeypatch.setattr(settings, "browser_sort", "mtime")
+    root = tmp_path / "cull"
+    for name, stamps in (("old", (1000, 2000)), ("new", (3000,)), ("empty", ())):
+        (root / name).mkdir(parents=True)
+        for i, stamp in enumerate(stamps):
+            photo = root / name / f"IMG_{i}.jpg"
+            photo.touch()
+            os.utime(photo, (stamp, stamp))
+    os.utime(root / "empty", (2500, 2500))
+    return root
+
+
+def by_time(root: Path) -> list[str]:
+    return [d.name for d in browser_module._beside(root / "old")]
+
+
+def test_a_folder_sorts_by_its_newest_photo_not_its_own_mtime(culled):
+    assert by_time(culled) == ["new", "empty", "old"]
+    (culled / "old" / "IMG_0.jpg").unlink()   # the older one; old's own mtime is now
+    assert by_time(culled) == ["new", "empty", "old"]
+    (culled / "new" / "IMG_0.jpg").unlink()   # no photos left, so its own time counts
+    assert by_time(culled) == ["new", "empty", "old"]
+    os.utime(culled / "new", (1500, 1500))
+    assert by_time(culled) == ["empty", "old", "new"]
+
+
+def test_a_folder_s_time_is_read_again_when_its_entries_change(culled, monkeypatch):
+    assert by_time(culled) == ["new", "empty", "old"]
+    photo = culled / "old" / "IMG_9.jpg"
+    photo.touch()
+    os.utime(photo, (4000, 4000))
+    os.utime(culled / "old", (6000, 6000))   # a clock too coarse may not move it on its own
+    assert by_time(culled) == ["old", "new", "empty"]
+    hidden = culled / "empty" / ".IMG_0.jpg"
+    hidden.touch()
+    os.utime(hidden, (5000, 5000))
+    os.utime(culled / "empty", (2500, 2500))
+    assert by_time(culled) == ["old", "new", "empty"]
+    monkeypatch.setattr(settings, "show_hidden", True)
+    assert by_time(culled) == ["empty", "old", "new"]
+
+
+def test_the_browser_lists_photos_in_the_order_they_open(browser, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "browser_sort", "mtime")
+    monkeypatch.setattr(settings, "date_source", "mtime")
+    shots = tmp_path / "shots"
+    shots.mkdir()
+    for name, stamp in (("b.jpg", 3000), ("A.png", 1000), ("c.jpg", 5000),
+                        ("d.heic", 2000), ("e.jpg", 3000), ("a2.jpg", 3000)):
+        (shots / name).touch()
+        os.utime(shots / name, (stamp, stamp))
+    browser.set_directory(shots)
+    opened = state.AppState.from_directory(shots).images
+    assert listed(browser) == [p.name for p in opened] == [
+        "c.jpg", "a2.jpg", "b.jpg", "e.jpg", "d.heic", "A.png"]
 
 
 def test_sorts_keep_folders_above_files_and_the_parent_row_on_top(tree, monkeypatch):
@@ -900,12 +999,13 @@ def test_relisting_the_same_folder_keeps_the_way_back(browser, tree):
 
 @pytest.fixture(autouse=True)
 def fresh_nav(monkeypatch):
-    """Empty folder history and the default sort, also in the saved settings."""
+    """Empty folder history and name order, which most tests here list in.
+    The saved sort goes back to the default after."""
     monkeypatch.setattr(browser_module, "_HISTORY", browser_module._History())
     monkeypatch.setattr(settings, "browser_sort", "name")
     monkeypatch.setattr(settings, "browser_sort_reverse", False)
     yield
-    settings.set_browser_sort("name", False)
+    settings.set_browser_sort("mtime", False)
 
 
 def back(browser):
@@ -2050,10 +2150,12 @@ def opened(win):
 
 @pytest.fixture
 def shots(folder):
-    """30 photos, newest first by capture time, and a subfolder above them in the browser."""
+    """30 photos, newest first by capture time and file time alike, and a
+    subfolder above them in the browser."""
     for i in range(30):
-        save_photo(scene(i, (64, 48)), folder / f"IMG_{i:02d}.jpg",
-                   taken=f"2025:06:14 09:{i:02d}:00")
+        path = save_photo(scene(i, (64, 48)), folder / f"IMG_{i:02d}.jpg",
+                          taken=f"2025:06:14 09:{i:02d}:00")
+        os.utime(path, (1_750_000_000 + i * 60,) * 2)
     (folder / "sub").mkdir()
     return folder
 
@@ -2070,14 +2172,17 @@ def beside(open_window, shots):
 
 @pytest.fixture
 def rounds(folder, monkeypatch):
-    """round-1 and round-2 hold the same names; one loose photo at the top."""
+    """round-1 and round-2 hold the same names; one loose photo at the top.
+    Each is a minute newer than the one before."""
     monkeypatch.setattr(settings, "show_hidden", False)
     for r, rnd in enumerate(("round-1", "round-2")):
         (folder / rnd).mkdir()
         for i, name in enumerate(("A.png", "B.png", "C.png")):
-            save_photo(scene(r * 10 + i, (64, 48)), folder / rnd / name,
-                       taken=f"2025:06:14 10:{r * 10 + i:02d}:00")
-    save_photo(scene(50, (64, 48)), folder / "top.png", taken="2025:06:14 11:00:00")
+            path = save_photo(scene(r * 10 + i, (64, 48)), folder / rnd / name,
+                              taken=f"2025:06:14 10:{r * 10 + i:02d}:00")
+            os.utime(path, (1_750_000_000 + (r * 10 + i) * 60,) * 2)
+    top = save_photo(scene(50, (64, 48)), folder / "top.png", taken="2025:06:14 11:00:00")
+    os.utime(top, (1_750_000_000 + 3600,) * 2)
     return folder
 
 

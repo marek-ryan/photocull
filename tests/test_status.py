@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
@@ -18,7 +20,7 @@ def press(win, key, text=""):
 
 @pytest.fixture
 def deep(tmp_path, monkeypatch):
-    """A project folder deep below home, its photos in round folders."""
+    """A project folder deep below home, its photos in round folders, round-2's the newest."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(settings, "show_hidden", False)
     monkeypatch.setattr(settings, "persist_marks", True)
@@ -26,8 +28,9 @@ def deep(tmp_path, monkeypatch):
     for r in (1, 2):
         (root / f"2026-11-0{r}-pull-popup-round-{r}").mkdir(parents=True)
         for i in range(2):
-            save_photo(scene(r * 10 + i, (64, 48)),
-                       root / f"2026-11-0{r}-pull-popup-round-{r}" / f"A-{i}.jpg")
+            path = save_photo(scene(r * 10 + i, (64, 48)),
+                              root / f"2026-11-0{r}-pull-popup-round-{r}" / f"A-{i}.jpg")
+            os.utime(path, (1_750_000_000 + (r * 10 + i) * 60,) * 2)
     session.forget(root, recursive=True)
     return root
 

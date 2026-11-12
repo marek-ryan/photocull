@@ -1,3 +1,4 @@
+import os
 import time
 from pathlib import Path
 
@@ -226,7 +227,9 @@ def test_grid_and_back_keeps_3_up(win):
 
 def test_a_run_from_3_up_goes_back_to_3_up(open_window, folder):
     for i, img in enumerate(burst(7, 3) + [scene(1), scene(2)]):
-        cache_thumb(save_photo(img, folder / f"{i}.jpg", taken=f"2025:06:14 10:00:{i:02d}"))
+        path = save_photo(img, folder / f"{i}.jpg", taken=f"2025:06:14 10:00:{i:02d}")
+        os.utime(path, (1_750_000_000 + i * 60,) * 2)   # file time agrees with the shot time
+        cache_thumb(path)
     session.forget(folder)
     similar.forget(folder)
     win = open_window(folder)

@@ -218,31 +218,42 @@ def _pixel_size(path: Path, mtime_ns: int) -> str:
         return ""
 
 
+def _in_sort(dirs: list[Path], times: dict[Path, float] | None = None) -> list[Path]:
+    """Folders in the browser sort. Counts cost a scan each, so only a size sort
+    reads them. `times` stands in for the mtime sort's time of the folders it names."""
+    return [e.path for e in _sorted(_counted(dirs, settings.browser_sort == "size"), times)]
+
+
 def _beside(path: Path) -> list[Path]:
-    """The folders in path's parent, in the browser sort, as the overlay's left
-    pane lists them. Counts cost a scan each, so only a size sort reads them."""
+    """The folders in path's parent, in the browser sort, as the overlay's left pane lists them."""
     try:
-        dirs = _subdirs(path.parent)
+        return _in_sort(_subdirs(path.parent))
     except OSError:
         return []
-    return [e.path for e in _sort_entries(_counted(dirs, settings.browser_sort == "size"))]
 
 
-def sibling(path: Path, step: int, recursive: bool = False) -> Path | None:
-    """The nearest folder with images beside path, by name: after it for
-    step 1, before it for -1. With `recursive` the images may sit in any
-    folder below it. Hidden ones only when hidden files are shown."""
+def sibling(path: Path, step: int, recursive: bool = False,
+            anchor: float | None = None) -> Path | None:
+    """The nearest folder with images beside path, in the order the browser
+    lists them: after it for step 1, before it for -1. With `recursive` the
+    images may sit in any folder below it. Hidden ones only when hidden
+    files are shown. `anchor` is path's time for the mtime sort when it was
+    opened, so trashing its newest photo does not move it. A folder gone
+    with no anchor has no time to sort by, so the walk goes by name."""
     if path.parent == path:
         return None
     try:
         dirs = _subdirs(path.parent)
     except OSError:
         return None
-    here = _by_name(path)
-    if step > 0:
-        ahead = [d for d in dirs if _by_name(d) > here]
+    if path not in dirs:   # hidden while hidden files are off, or gone: it keeps its place
+        dirs.append(path)
+    if anchor is None and not path.is_dir():
+        order = sorted(dirs, key=_by_name)
     else:
-        ahead = [d for d in reversed(dirs) if _by_name(d) < here]
+        order = _in_sort(dirs, None if anchor is None else {path: anchor})
+    i = order.index(path)
+    ahead = order[i + 1:] if step > 0 else order[:i][::-1]
     holds = (lambda d: has_images(d, True)) if recursive else _image_count
     return next((d for d in ahead if holds(d)), None)
 
@@ -254,6 +265,37 @@ def _mtime(path: Path) -> float:
         return path.stat().st_mtime
     except OSError:
         return 0.0
+
+
+def folder_mtime(path: Path) -> float:
+    """A folder's time for the mtime sort: its newest photo's, else its own.
+    Its own moves on every trash or move out of it, which would lift the
+    folder being culled to the top."""
+    try:
+        st = path.stat()
+    except OSError:
+        return 0.0
+    newest = _newest_photo(path, st.st_mtime_ns, settings.show_hidden)
+    return st.st_mtime if newest is None else newest
+
+
+@lru_cache(maxsize=4096)
+def _newest_photo(path: Path, mtime_ns: int, show_hidden: bool) -> float | None:
+    """mtime of the newest photo directly in path. The folder's own mtime and
+    the hidden files setting key out stale entries."""
+    newest = None
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    if settings.visible(e) and _is_image(e):
+                        t = e.stat().st_mtime
+                        newest = t if newest is None else max(newest, t)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return newest
 
 
 def _size(entry: Entry) -> int:
@@ -268,15 +310,15 @@ def _size(entry: Entry) -> int:
 
 # Each in its natural order: newest first, largest first, extension A-Z
 _SORT_KEYS = {
-    "mtime": lambda e: -_mtime(e.path),
+    "mtime": lambda e: -(folder_mtime(e.path) if e.is_dir else _mtime(e.path)),
     "size": lambda e: -_size(e),
     "ext": lambda e: e.path.suffix.lower(),
 }
 _SORT_CHORDS = {"n": "name", "m": "mtime", "s": "size", "e": "ext"}
 _SORT_LABELS = {"name": "name", "mtime": "modified", "size": "size", "ext": "extension"}
-_SORT_NAMES = {   # header text; the default, name A-Z, shows none
-    ("name", True): "name Z-A",
-    ("mtime", False): "newest first", ("mtime", True): "oldest first",
+_SORT_NAMES = {   # header text; the default, newest first, shows none
+    ("name", False): "name A-Z", ("name", True): "name Z-A",
+    ("mtime", True): "oldest first",
     ("size", False): "largest first", ("size", True): "smallest first",
     ("ext", False): "ext A-Z", ("ext", True): "ext Z-A",
 }
@@ -288,11 +330,14 @@ _MODIFIER_KEYS = {
 }
 
 
-def _sorted(group: list[Entry]) -> list[Entry]:
+def _sorted(group: list[Entry], times: dict[Path, float] | None = None) -> list[Entry]:
     by, rev = settings.browser_sort, settings.browser_sort_reverse
     out = sorted(group, key=lambda e: _by_name(e.path), reverse=rev and by == "name")
-    if by in _SORT_KEYS:
-        out.sort(key=_SORT_KEYS[by], reverse=rev)   # stable, so ties stay A-Z
+    key = _SORT_KEYS.get(by)
+    if key and by == "mtime" and times:
+        key = lambda e, own=key: -times[e.path] if e.path in times else own(e)
+    if key:
+        out.sort(key=key, reverse=rev)   # stable, so ties stay A-Z
     return out
 
 
@@ -819,15 +864,17 @@ class _FolderPeek(QWidget):
             dirs, images = _listing(path)
         except OSError:
             dirs, images = [], []
-        entries = [(d, True) for d in dirs] + [(f, False) for f in images]
-        self._rows = [(p.name + "/" if is_dir else p.name, is_dir,
-                       str(_image_count(p)) if is_dir else _file_size(p))
-                      for p, is_dir in entries[:self._LISTED]]
+        entries = _sort_entries(_counted(dirs, settings.browser_sort == "size")
+                                + [Entry(f, 0, False) for f in images])
+        self._rows = [(e.path.name + "/" if e.is_dir else e.path.name, e.is_dir,
+                       str(_image_count(e.path)) if e.is_dir else _file_size(e.path))
+                      for e in entries[:self._LISTED]]
         self._more = len(entries) - len(self._rows)
         self._title = title
         self._count = f"{len(images)} photo{'' if len(images) == 1 else 's'}"
         get = self._loader.get_thumbnail if self._loader else lambda _: None
-        self._thumbs = {img: get(img) for img in images[:self._THUMBS]}
+        shots = [e.path for e in entries if not e.is_dir]
+        self._thumbs = {img: get(img) for img in shots[:self._THUMBS]}
         self.update()
 
     def request_thumbs(self) -> None:

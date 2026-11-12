@@ -38,7 +38,7 @@ _FILE_SEL_BADGE_FIXED = {
 
 
 def section_of(state: AppState, path: Path):
-    """What the grid bands a photo under: its folder, or the day it was taken."""
+    """What the grid bands a photo under: its folder, or its day by the date sort."""
     if settings.grouping(state.recursive) == "folder":
         return path.parent
     return exif.day_of(path)
@@ -222,7 +222,7 @@ class GridPanel(QWidget):
             return
         similar.load_dir(images)
         mode = settings.grouping(self.state.recursive)
-        sig = (mode, self._thumbs_seen, hash(tuple(images)))
+        sig = (mode, settings.date_source, self._thumbs_seen, hash(tuple(images)))
         if sig == self._group_sig:
             return
         self._group_sig = sig

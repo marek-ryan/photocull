@@ -1,3 +1,4 @@
+import os
 import shutil
 import threading
 import time
@@ -733,6 +734,23 @@ def test_folder_thumbnails_fit_under_the_title_and_a_row(qapp, tree, height):
     assert tile.isEmpty() or (tile.height() <= room and abs(tile.width() * 3 - tile.height() * 4) < 4)
 
 
+def test_a_found_folder_lists_in_the_browser_sort(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    monkeypatch.setattr(settings, "browser_sort", "mtime")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
+    root = tmp_path / "found"
+    for name, stamp in (("early", 1000), ("late", 2000)):
+        (root / name).mkdir(parents=True)
+        os.utime(save_photo(scene(1, (64, 48)), root / name / "IMG_0.jpg"), (stamp, stamp))
+    for i, stamp in enumerate((1000, 3000, 2000)):
+        os.utime(save_photo(scene(i, (64, 48)), root / f"IMG_{i}.jpg"), (stamp, stamp))
+    peek = _FolderPeek()
+    peek.show_folder(root, "found/")
+    assert [row[0] for row in peek._rows] == [
+        "late/", "early/", "IMG_1.jpg", "IMG_2.jpg", "IMG_0.jpg"]
+    assert list(peek._thumbs) == [root / n for n in ("IMG_1.jpg", "IMG_2.jpg", "IMG_0.jpg")]
+
+
 def test_letters_go_into_the_query_not_the_browser_keys(browser, tree):
     find(browser, "jkhlqeonm")
     assert browser._search.query == "jkhlqeonm" and browser._current == tree
@@ -1002,6 +1020,8 @@ def test_the_preview_loads_a_found_folders_first_photos_and_a_found_photo(win):
     win._open_sidebar()
     browser = win._sidebar
     day1 = win.state.directory / "day1"
+    for i, stamp in enumerate((2000, 1000)):   # newest first, as the browser lists them
+        os.utime(day1 / f"IMG_{i}.jpg", (stamp, stamp))
     find(browser, "day1")
     shown = panel(browser)
     assert shown._side.currentWidget() is shown._folder
