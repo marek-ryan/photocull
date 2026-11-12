@@ -3,11 +3,12 @@
 JPEGs go through jpegtran (lossless block transform) when it is available;
 anything else falls back to a Pillow re-encode. Existing EXIF orientation is
 folded into the pixel data and the tag reset, so the result looks the same in
-every viewer regardless of whether it honours EXIF.
+every viewer regardless of whether it honors EXIF.
 """
 
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -26,7 +27,8 @@ class RotateError(Exception):
 
 
 def rotate_file(path: Path, degrees: int) -> None:
-    """Rotate `path` clockwise by 90, 180 or 270 degrees, in place."""
+    """Rotate `path` clockwise by 90, 180 or 270 degrees, in place. It keeps
+    its permissions and modified time, and so its place in a newest-first sort."""
     if degrees % 90 or not 0 < degrees < 360:
         raise RotateError(f"unsupported angle: {degrees}")
 
@@ -51,6 +53,7 @@ def _read_orientation(path: Path) -> int:
 # ── lossless JPEG path ────────────────────────────────────────────────────────
 
 def _rotate_jpegtran(path: Path, total_cw: int, jpegtran: str) -> None:
+    st = path.stat()
     tmp = _temp_path(path)
     try:
         if total_cw:
@@ -65,7 +68,7 @@ def _rotate_jpegtran(path: Path, total_cw: int, jpegtran: str) -> None:
             # Stored pixels are already correct; only the EXIF tag is stale.
             data = path.read_bytes()
         tmp.write_bytes(_clear_orientation(data))
-        os.replace(tmp, path)
+        _swap_in(tmp, path, st)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -120,6 +123,7 @@ def _ifd0_orientation(data: bytes, tiff: int) -> tuple[int, str] | None:
 # ── Pillow fallback ───────────────────────────────────────────────────────────
 
 def _rotate_pillow(path: Path, degrees: int) -> None:
+    st = path.stat()
     tmp = _temp_path(path)
     try:
         with Image.open(path) as src:
@@ -138,9 +142,31 @@ def _rotate_pillow(path: Path, degrees: int) -> None:
                 img.save(tmp, format=fmt, **params)
             except (OSError, ValueError) as exc:
                 raise RotateError(str(exc)) from exc
-        os.replace(tmp, path)
+        _swap_in(tmp, path, st)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+# A rewrite of the same size gets its mtime moved this much, the first step the
+# filesystem keeps: sync tools such as Syncthing take same size and mtime for unchanged
+_NUDGES_NS = (10 ** 6, 10 ** 7, 2 * 10 ** 9)
+
+
+def _swap_in(tmp: Path, path: Path, st: os.stat_result) -> None:
+    """Put the rewrite in place with the original's permissions and times."""
+    try:
+        os.chmod(tmp, stat.S_IMODE(st.st_mode))
+    except OSError:
+        pass
+    os.replace(tmp, path)
+    try:
+        nudges = _NUDGES_NS if path.stat().st_size == st.st_size else (0,)
+        for nudge in nudges:
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + nudge))
+            if not nudge or path.stat().st_mtime_ns != st.st_mtime_ns:
+                break
+    except OSError:
+        pass   # the rotation itself is done
 
 
 def _temp_path(path: Path) -> Path:

@@ -48,7 +48,9 @@ def photos(folder):
 
 @pytest.fixture
 def live(monkeypatch):
+    """Live refresh on; shots carry capture times and sort by them."""
     monkeypatch.setattr(settings, "live_refresh", True)
+    monkeypatch.setattr(settings, "date_source", "capture")
     monkeypatch.setattr(settings, "persist_marks", True)
     monkeypatch.setattr(window_module, "RELIST_MS", TICK_MS)
     monkeypatch.setattr(window_module, "FOLDER_CHECK_MS", TICK_MS)
@@ -752,7 +754,10 @@ def test_the_sidebar_follows_the_landing_after_a_photo_is_deleted_outside(win, p
     assert hovered() == now
 
 
-def test_a_relist_under_the_focused_sidebar_shows_the_photo_its_cursor_lands_on(win, photos):
+def test_a_relist_under_the_focused_sidebar_shows_the_photo_its_cursor_lands_on(
+        win, photos, monkeypatch):
+    monkeypatch.setattr(settings, "browser_sort", "name")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
     win.show()
     win.activateWindow()
     QApplication.processEvents()

@@ -4,13 +4,13 @@ from PyQt6.QtCore import QSettings
 
 show_hidden: bool = False
 dynamic_select: bool = False  # marking an image also advances to the next one
-date_source: str = "capture"  # "capture" (EXIF) or "mtime" for date sorting
+date_source: str = "mtime"    # "mtime" or "capture" (EXIF) for date sorting
 persist_marks: bool = True    # remember marks/selections per directory
 group_mode: str = "folder"    # grid bands: folder (by date in a flat open), date or off
 group_similar: bool = True    # highlight runs of near-identical shots
 last_dir: str = ""            # reopened when launched without a path
 last_recursive: bool = False  # ...with its subfolders
-browser_sort: str = "name"    # folder list order in both browsers, one of BROWSER_SORTS
+browser_sort: str = "mtime"   # folder list order in both browsers, one of BROWSER_SORTS
 browser_sort_reverse: bool = False
 live_refresh: bool = True     # files coming and going in the open folder show up on their own
 
@@ -35,7 +35,7 @@ def load_persisted() -> None:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
         dynamic_select = s.value("dynamic_select", False) in (True, "true")
-        date_source = "mtime" if s.value("date_source", "capture") == "mtime" else "capture"
+        date_source = "capture" if s.value("date_source", "mtime") == "capture" else "mtime"
         persist_marks = s.value("persist_marks", True) not in (False, "false")
         mode = s.value("group_mode", "")
         if mode not in _GROUP_MODES:   # saved before the mode: a switch for date bands
@@ -44,8 +44,8 @@ def load_persisted() -> None:
         group_similar = s.value("group_similar", True) not in (False, "false")
         last_dir = str(s.value("last_dir", "") or "")
         last_recursive = s.value("last_recursive", False) in (True, "true")
-        sort = s.value("browser_sort", "name")
-        browser_sort = sort if sort in BROWSER_SORTS else "name"
+        sort = s.value("browser_sort", "mtime")
+        browser_sort = sort if sort in BROWSER_SORTS else "mtime"
         browser_sort_reverse = s.value("browser_sort_reverse", False) in (True, "true")
         live_refresh = s.value("live_refresh", True) not in (False, "false")
     except Exception:
@@ -82,7 +82,7 @@ def toggle_dynamic_select() -> bool:
 
 def set_date_source(value: str) -> None:
     global date_source
-    date_source = "mtime" if value == "mtime" else "capture"
+    date_source = "capture" if value == "capture" else "mtime"
     try:
         QSettings("photocull", "photocull").setValue("date_source", date_source)
     except Exception:
@@ -90,7 +90,7 @@ def set_date_source(value: str) -> None:
 
 
 def toggle_date_source() -> str:
-    set_date_source("mtime" if date_source == "capture" else "capture")
+    set_date_source("capture" if date_source == "mtime" else "mtime")
     return date_source
 
 
@@ -160,7 +160,7 @@ def set_last_dir(path: Path, recursive: bool = False) -> None:
 
 def set_browser_sort(key: str, reverse: bool) -> None:
     global browser_sort, browser_sort_reverse
-    browser_sort = key if key in BROWSER_SORTS else "name"
+    browser_sort = key if key in BROWSER_SORTS else "mtime"
     browser_sort_reverse = reverse
     try:
         s = QSettings("photocull", "photocull")

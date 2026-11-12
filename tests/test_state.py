@@ -10,8 +10,10 @@ from conftest import save_photo, scene
 
 
 @pytest.fixture
-def shots(folder: Path) -> list[Path]:
-    """Three dated JPEGs, one undated PNG, plus files that are not photos."""
+def shots(folder: Path, monkeypatch) -> list[Path]:
+    """Three dated JPEGs, one undated PNG, plus files that are not photos.
+    Dates sort by shot time here."""
+    monkeypatch.setattr(settings, "date_source", "capture")
     paths = [
         save_photo(scene(1), folder / "b.jpg", taken="2025:06:14 09:00:00"),
         save_photo(scene(2), folder / "a.jpg", taken="2025:06:16 18:30:00"),

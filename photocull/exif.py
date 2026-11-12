@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import paths
+from . import paths, settings
 from .paths import per_folder
 
 _CACHE_DIR = paths.CACHE / "exif"
@@ -116,8 +116,9 @@ def stamp(path: Path) -> int | None:
 
 
 def day_of(path: Path) -> date:
-    """Day the photo was taken. Falls back to the file date when there is no EXIF."""
-    s = stamp(path)
+    """The photo's day by the date sort's clock: the file date, or with the
+    shot-time sort the day it was taken, falling back to the file date."""
+    s = stamp(path) if settings.date_source == "capture" else None
     if s is not None:
         y, m, d = s // 10 ** 10, (s // 10 ** 8) % 100, (s // 10 ** 6) % 100
         try:

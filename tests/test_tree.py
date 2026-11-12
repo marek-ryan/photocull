@@ -9,7 +9,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 
 from photocull import exif, grid_panel, session, settings, similar
-from photocull.state import AppState, Mark, SortKey
+from photocull.state import Mark, SortKey
 
 from conftest import cache_thumb, save_photo, scene
 
@@ -248,7 +248,8 @@ def test_the_grid_layout_follows_paths_not_names(grid):
 def test_the_old_date_switch_carries_over(monkeypatch):
     from PyQt6.QtCore import QSettings
     for name in ("show_hidden", "dynamic_select", "date_source", "persist_marks",
-                 "group_mode", "group_similar", "last_dir", "last_recursive"):
+                 "group_mode", "group_similar", "last_dir", "last_recursive",
+                 "browser_sort", "browser_sort_reverse"):
         monkeypatch.setattr(settings, name, getattr(settings, name))
     qs = QSettings("photocull", "photocull")
     keep = {k: qs.value(k) for k in ("group_mode", "group_by_date") if qs.contains(k)}

@@ -1,8 +1,11 @@
+import os
+from datetime import datetime
+
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 
-from photocull import session, similar
+from photocull import session, settings, similar
 from photocull.state import Mark
 from photocull.window import MainWindow
 
@@ -16,8 +19,10 @@ def press(win, key, mods=Qt.KeyboardModifier.NoModifier):
 
 
 @pytest.fixture
-def window(open_window, folder):
-    """Builds a window over named shots; frames of one burst share a seed."""
+def window(open_window, folder, monkeypatch):
+    """Builds a window over named shots; frames of one burst share a seed.
+    They sort and band by shot time."""
+    monkeypatch.setattr(settings, "date_source", "capture")
     def build(groups: list[list], taken: list[str] | None = None) -> MainWindow:
         shots = [(f"{g}-{f}.jpg", img) for g, frames in enumerate(groups)
                  for f, img in enumerate(frames)]
@@ -116,6 +121,31 @@ def test_a_burst_over_midnight_is_two_runs_in_the_grid_and_for_shift_v(window):
     show(win, "0-2.jpg")
     press(win, Qt.Key.Key_V, SHIFT)
     assert names(win) == ["0-2.jpg", "0-3.jpg"]
+
+
+def test_zs_regroups_the_runs_by_the_new_clock(open_window, folder, monkeypatch):
+    monkeypatch.setattr(settings, "date_source", "capture")
+    monkeypatch.setattr(settings, "group_mode", "date")
+    monkeypatch.setattr(settings, "group_similar", True)
+    taken = ["2025:06:14 23:59:58", "2025:06:14 23:59:59",
+             "2025:06:15 00:00:00", "2025:06:15 00:00:01"]
+    noon = datetime(2025, 6, 20, 12).timestamp()
+    for i, (img, when) in enumerate(zip(burst(7, 4), taken)):
+        path = save_photo(img, folder / f"0-{i}.jpg", taken=when)
+        os.utime(path, (noon + i, noon + i))   # one file day, in shot order
+        cache_thumb(path)
+    session.forget(folder)
+    similar.forget(folder)
+    win = open_window(folder)
+    gp = win._grid_panels[0]
+    gp.refresh_groups()
+    assert [gp.group_bounds(i) for i in range(4)] == [(0, 1), (0, 1), (2, 3), (2, 3)]
+    order = list(win.state.images)
+    press(win, Qt.Key.Key_Z)
+    press(win, Qt.Key.Key_S)
+    assert settings.date_source == "mtime" and win.state.images == order
+    gp.refresh_groups()
+    assert gp.group_bounds(0) == (0, 3)
 
 
 def test_the_other_panels_get_their_photos_back(window):

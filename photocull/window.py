@@ -29,7 +29,8 @@ from PyQt6.QtWidgets import (
 )
 
 from .browser import (
-    FileBrowserWidget, FileOpWorker, KeyPopup, ThreePaneBrowser, TrashWorker, sibling,
+    FileBrowserWidget, FileOpWorker, KeyPopup, ThreePaneBrowser, TrashWorker, folder_mtime,
+    sibling,
 )
 from . import settings, theme
 from .paths import tilde
@@ -516,7 +517,7 @@ class HelpOverlay(_BaseOverlay):
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
             ("z",            "menu of the z options"),
-            ("zs",           "date sort: shot / file time"),
+            ("zs",           "date sort: file / shot time"),
             ("zm",           "toggle mark persistence"),
             ("zg",           "grid bands: folder, date, off"),
             ("zb",           "highlight lookalike runs"),
@@ -1008,6 +1009,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.state = state
         self.loader = loader
+        self._dir_time = folder_mtime(state.directory)   # its place for gj / gk while culled
 
         self.mode = 1
         self.active_panel = 0
@@ -1501,6 +1503,7 @@ class MainWindow(QMainWindow):
         self._pending_sel = None
         self._sidebar_pick_mode = False
         self.state = AppState.from_directory(directory, recursive)
+        self._dir_time = folder_mtime(directory)
         for panel in self._img_panels:
             panel.state = self.state
         for panel in self._grid_panels:
@@ -1532,10 +1535,11 @@ class MainWindow(QMainWindow):
         self.bring_forward()
 
     def _open_sibling(self, step: int) -> None:
-        """gj / gk: the next or previous folder beside this one that has images.
-        From a subfolder open it opens the next tree, its photos anywhere below."""
+        """gj / gk: the next or previous folder beside this one that has images,
+        in the browser's order. From a subfolder open it opens the next tree,
+        its photos anywhere below."""
         recursive = self.state.recursive
-        target = sibling(self.state.directory, step, recursive)
+        target = sibling(self.state.directory, step, recursive, self._dir_time)
         if target is None:
             self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
             return
@@ -2494,8 +2498,10 @@ class MainWindow(QMainWindow):
     # ── session persistence ───────────────────────────────────────────────────
 
     def _ensure_exif(self) -> None:
-        """Grouping reads capture times; make sure they are cached before paint."""
-        if settings.grouping(self.state.recursive) == "date" and self.state.images:
+        """Day bands under the shot-time sort read capture times; make sure they
+        are cached before paint."""
+        if (settings.grouping(self.state.recursive) == "date" and settings.date_source == "capture"
+                and self.state.images):
             exif.load_dir(self.state.full_images or self.state.images)
 
     def _restore_session(self) -> bool:

@@ -2,9 +2,17 @@ import os
 from datetime import date
 from pathlib import Path
 
-from photocull import exif
+import pytest
+
+from photocull import exif, settings
 
 from conftest import save_photo, scene
+
+
+@pytest.fixture(autouse=True)
+def shot_time(monkeypatch):
+    """The days here are shooting days."""
+    monkeypatch.setattr(settings, "date_source", "capture")
 
 
 def test_capture_time_is_read_and_cached(folder: Path, monkeypatch):
@@ -50,3 +58,13 @@ def test_photos_below_the_root_are_read_per_folder(folder: Path):
     exif.load_dir(shots)
     assert [exif.stamp(p) for p in shots] == [20250615074210, 20250616080000, 20250614060000]
     assert exif.day_of(shots[1]) == date(2025, 6, 16)
+
+
+def test_the_day_follows_the_date_sort(folder: Path, monkeypatch):
+    shot = save_photo(scene(1), folder / "shot.jpg", taken="2025:06:15 07:42:10")
+    os.utime(shot, (1_800_000_000, 1_800_000_000))
+    exif.forget(folder)
+    exif.load_dir([shot])
+    assert exif.day_of(shot) == date(2025, 6, 15)
+    monkeypatch.setattr(settings, "date_source", "mtime")
+    assert exif.day_of(shot) == date.fromtimestamp(1_800_000_000)
