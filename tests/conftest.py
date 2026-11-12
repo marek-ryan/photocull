@@ -105,6 +105,9 @@ def qapp():
 def open_window(qapp):
     """Opens a MainWindow on a folder. Teardown waits for its decode threads:
     a loader freed under a running worker crashes the process."""
+    from PyQt6.QtCore import QEvent, QThreadPool
+    from PyQt6.QtWidgets import QApplication
+    from photocull.history import pool as history_pool
     from photocull.loader import ImageLoader
     from photocull.state import AppState
     from photocull.window import MainWindow
@@ -124,4 +127,14 @@ def open_window(qapp):
         win.thumb_bar._feeder.stop()
         win.loader._thumb_pool.waitForDone(10000)
         win.loader._full_pool.waitForDone(10000)
+    if made:
+        # A file op that lands after the window is gone would call into it.
+        QThreadPool.globalInstance().waitForDone(10000)
+        history_pool().waitForDone(10000)
+        QApplication.processEvents()
+    for win in made:
         win.deleteLater()
+    # The tests never run an event loop, so deleteLater alone never lands and
+    # every window outlives its test with its folder watches open. A CI
+    # runner allows 128 inotify instances; past that Qt polls once a second.
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
