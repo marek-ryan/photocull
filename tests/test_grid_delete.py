@@ -79,6 +79,16 @@ def test_trashing_a_selection_from_the_grid_keeps_the_cursor(win):
     assert win._slot_mode[0] == "grid" and cursor(win) == shots[6]
 
 
+def test_d_names_the_selection_it_is_about_to_trash(win, monkeypatch):
+    asked = []
+    monkeypatch.setattr(win, "_ask", lambda *args: asked.append(args))
+    for path in list(win.state.images)[:2]:
+        win.state.toggle_select(path, Mark.SELECT_B)
+    win.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_D, NONE))
+    assert "2 images in selection B" in asked[0][1]
+    assert len(win.state.images) == 8   # a no leaves every photo
+
+
 def test_moving_a_selection_out_keeps_the_grid_cursor(win, tmp_path):
     shots = list(win.state.images)
     moved = shots[1:3]
