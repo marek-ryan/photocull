@@ -194,6 +194,22 @@ def test_v_focus_goes_back_to_3_up(win):
     assert on_screen(win) == [shots[0], shots[1], shots[6]] and win.panel_imgs[3] is None
 
 
+def test_esc_leaves_a_selection_focus_before_it_clears_anything(win):
+    shots = list(win.state.images)
+    for path in shots[:2]:
+        win.state.toggle_select(path, Mark.SELECT_A)
+    three_up(win, active=1)
+    press(win, Qt.Key.Key_V)
+    press(win, Qt.Key.Key_Return)
+    press(win, Qt.Key.Key_Escape)   # out of the grid, still focused
+    assert win.state.focused and "grid" not in win._slot_mode
+    press(win, Qt.Key.Key_Escape)
+    assert not win.state.focused and win.mode == 3
+    assert win.state.selection_count(Mark.SELECT_A) == 2
+    press(win, Qt.Key.Key_Escape)
+    assert not win.state.active_selections()
+
+
 def test_a_photo_trashed_from_a_panel_keeps_3_up(win):
     three_up(win, active=2)
     shots = list(win.state.images)
