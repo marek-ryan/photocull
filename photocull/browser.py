@@ -203,8 +203,9 @@ def _size_text(size: int) -> str:
 
 
 @lru_cache(maxsize=4096)
-def _pixel_size(path: Path, mtime_ns: int) -> str:
-    """Width x height as shown, from the file header; the mtime keys out stale entries."""
+def _pixel_size(path: Path, mtime_ns: int, size: int) -> str:
+    """Width x height as shown, from the file header. The mtime and size key
+    out stale entries; a rotation keeps the mtime."""
     try:
         with Image.open(path) as img:
             w, h = img.size
@@ -1097,7 +1098,7 @@ class FindPanel(QWidget):
         try:
             st = path.stat()
             info = "  ·  ".join(filter(None, (
-                _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns))))
+                _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns, st.st_size))))
         except OSError:
             info = ""
         full = thumb = None
@@ -2344,7 +2345,7 @@ class ThreePaneBrowser(_BrowserBase):
         try:
             st = path.stat()
             info = "  ·  ".join(filter(None, (
-                _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns))))
+                _size_text(st.st_size), _pixel_size(path, st.st_mtime_ns, st.st_size))))
         except OSError:
             info = ""
         full = thumb = None

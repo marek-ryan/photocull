@@ -57,7 +57,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Every file lands straight in the destination. From a `-r` open, of two files with one name only the first goes, and the confirm says how many are skipped. A file already in the destination stays where it is and keeps its name, so a namesake from another folder is skipped.
 - `d` trashes a selection and Ctrl+D trashes everything marked `x`. Both go through the desktop trash (Send2Trash) on a worker thread, never a plain delete.
 - Ctrl+U / Ctrl+R undo and redo the last 5 moves, copies and rotations. Trashing clears the history, since the trash has no restore call to undo it with.
-- `R` rotates 90 degrees clockwise on disk, lossless through jpegtran for JPEGs when it is installed.
+- `R` rotates 90 degrees clockwise on disk, lossless through jpegtran for JPEGs when it is installed. The file keeps its name, permissions and modified time, so the photo and its folder keep their place in a newest-first sort. A rotation that comes out the same size moves the time by 1 ms, so Syncthing and other sync tools still pick up the change.
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
 - Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
@@ -67,7 +67,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ## How it works
 
-- 10,382 lines of Python over 21 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers, key popups, find panel and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- 10,463 lines of Python over 21 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers, key popups, find panel and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
 - Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
 - Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. An edited file invalidates its own cache entries.
 - Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
