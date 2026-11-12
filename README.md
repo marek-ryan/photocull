@@ -46,7 +46,7 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Space, `e` and `r` put a photo in selection A, B or C. A photo sits in one selection at a time. `u` clears one selection, Shift+U all of them.
 - In the grid Ctrl+X, Ctrl+Space and Ctrl+E put the whole row on delete, A or B.
 - `zd` turns on dynamic marking: every mark also steps to the next photo.
-- `v` narrows the folder to one selection in a 2-up view, for a second pass over the keepers.
+- `v` narrows the folder to one selection in a 2-up view, for a second pass over the keepers. `v` or Esc goes back; Esc outside it offers to clear every selection.
 - Marks and selections are saved per folder and come back the next time it is opened (`zm` turns this off). A `-r` open keeps its own record, keyed by the path below the root.
 
 ### 5. Act on it

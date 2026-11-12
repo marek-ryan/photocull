@@ -467,7 +467,7 @@ class HelpOverlay(_BaseOverlay):
             ("d",            "trash selection"),
             ("u",            "clear selection"),
             ("⇧ u",          "clear all selections"),
-            ("Esc",          "leave run / clear all selections"),
+            ("Esc",          "leave focus / clear selections"),
         ]),
         ("DRAG OUT (MOUSE)", [
             ("drag",         "copy photo, or its whole selection"),
@@ -3819,7 +3819,7 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_I:
             self._show_image_info()
         elif key == Qt.Key.Key_Escape:
-            if self.state.focus_run:
+            if self.state.focused:
                 self._exit_focus()
             elif self.state.active_selections():
                 self._confirm_clear_selection()
