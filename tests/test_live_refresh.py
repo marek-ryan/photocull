@@ -66,9 +66,7 @@ def reopened(folder: Path, recursive: bool = False) -> list[Path]:
 
 
 def strip(win) -> list[Path]:
-    cells = win.thumb_bar._cells
-    assert [c.idx for c in cells] == list(range(len(cells)))
-    return [c.path for c in cells]
+    return win.thumb_bar.shown()
 
 
 def test_a_new_photo_shows_up_in_sort_order(win, photos):
@@ -109,8 +107,8 @@ def test_panels_stay_on_their_photo(win, photos, mode):
     shot(photos, "IMG_mid.jpg", 5)
     assert wait_for(lambda: len(win.state.images) == 8)
     assert win._save_panel_paths()[:mode] == shown
-    assert win.thumb_bar._cells[0].path.name == "IMG_top.jpg"
-    assert {c.path for c in win.thumb_bar._cells if c._selected} == set(shown)
+    assert strip(win)[0].name == "IMG_top.jpg"
+    assert win.thumb_bar.selected_paths() == set(shown)
     assert win._img_panels[win.active_panel]._zoom > 1   # not reloaded under the user
 
 
@@ -256,8 +254,7 @@ def test_photos_back_in_the_folder_get_their_saved_marks(live, open_window, phot
     assert wait_for(lambda: len(win.state.images) == 6)
     assert win.state.marks == {marked: Mark.DELETE}
     assert win.state.selections == {picked: Mark.SELECT_B}
-    cell = next(c for c in win.thumb_bar._cells if c.path == picked)
-    assert cell._sel_mark is Mark.SELECT_B
+    assert win.thumb_bar.mark_of(picked) is Mark.SELECT_B
     win.state.toggle_select(marked, Mark.SELECT_A)
     win._save_session()
     again = AppState.from_directory(photos)
@@ -440,8 +437,7 @@ def test_the_strip_does_not_slide_when_photos_land_before_its_view(live, open_wi
     win.show()
     QApplication.processEvents()
     bar = win.thumb_bar.horizontalScrollBar()
-    cells = win.thumb_bar._cells
-    pitch = cells[1].x() - cells[0].x()
+    pitch = win.thumb_bar.cell_rect(1).x() - win.thumb_bar.cell_rect(0).x()
     bar.setValue(3 * pitch + 20)   # IMG_20 cut off at the left, IMG_19 the first whole cell
     QApplication.processEvents()
     before = bar.value()
@@ -455,7 +451,7 @@ def test_the_strip_does_not_slide_when_photos_land_before_its_view(live, open_wi
     shot(folder, "IMG_top.jpg", 55, size=(160, 120))
     assert wait_for(lambda: len(win.state.images) == 28)
     QApplication.processEvents()
-    assert bar.value() == 0 and cells[0].path.name == "IMG_top.jpg"
+    assert bar.value() == 0 and strip(win)[0].name == "IMG_top.jpg"
     win.hide()
 
 
@@ -572,13 +568,13 @@ def red(pixmap) -> bool:
     return c.red() > 200 and c.green() < 60 and c.blue() < 60
 
 
-def strip_cell(win, path: Path):
-    return next(c for c in win.thumb_bar._cells if c.path == path)
+def strip_thumb(win, path: Path):
+    return win.thumb_bar.thumb(path)
 
 
 def loaded(win, path: Path) -> bool:
     return (win.loader.get_full(path) is not None
-            and strip_cell(win, path)._pixmap is not None)
+            and strip_thumb(win, path) is not None)
 
 
 @pytest.mark.parametrize("inplace", [True, False])
@@ -590,7 +586,7 @@ def test_a_photo_rewritten_under_its_name_reloads_in_every_view(win, photos, inp
     QApplication.processEvents()
     assert not red(win._img_panels[0]._pixmap)
     rewrite(path, (250, 0, 0), inplace)
-    assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_cell(win, path)._pixmap))
+    assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_thumb(win, path)))
     assert red(win.loader.get_thumbnail(path))   # what the grid paints from
     assert win.state.images[0] == path and win.state.is_delete(path)
     win._save_session()
@@ -714,7 +710,7 @@ def test_a_copy_over_a_listed_namesake_reloads_it(open_window, rounds, monkeypat
     win.state.toggle_select(src, Mark.SELECT_A)
     win._execute_file_op(rounds / "round-2", "copy", Mark.SELECT_A)
     ops_done(win)
-    assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_cell(win, dst)._pixmap))
+    assert wait_for(lambda: red(win._img_panels[0]._pixmap) and red(strip_thumb(win, dst)))
     assert win._save_panel_paths()[:2] == [dst, src]
 
 

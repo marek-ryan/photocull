@@ -2490,7 +2490,7 @@ def focus_sidebar(win):
 
 
 def strip_on(win) -> set:
-    return {c.path for c in win.thumb_bar._cells if c._selected}
+    return win.thumb_bar.selected_paths()
 
 
 def test_sidebar_k_onto_a_photo_shows_it_and_keeps_the_focus(beside):
