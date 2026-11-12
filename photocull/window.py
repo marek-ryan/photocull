@@ -1096,7 +1096,7 @@ class MainWindow(QMainWindow):
         self._prefetch_visible()
         self._watch_folder()
         if not state.images:
-            QTimer.singleShot(150, lambda: self._open_overlay("open"))
+            QTimer.singleShot(150, self._open_overlay)   # bound: dropped if the window goes first
 
         loader.full_ready.connect(self._on_full_ready)
 
