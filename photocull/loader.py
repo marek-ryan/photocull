@@ -151,13 +151,23 @@ class ImageLoader(QObject):
         self._thumb_cache.move_to_end(path)
         return self._thumb_cache[path][0]
 
-    def request_thumbnail(self, path: Path) -> None:
+    def request_thumbnail(self, path: Path, priority: int = 0) -> None:
+        """Queue a decode. A higher priority starts ahead of everything
+        queued with a lower one."""
         if self._fresh(self._thumb_cache, path) or path in self._pending_thumbs:
             return
-        if self._thumb_failed.get(path) == _stamp(path):
+        if self.thumb_failed(path):
             return   # same bytes failed already; a rewrite changes the stamp
         self._pending_thumbs.add(path)
-        self._thumb_pool.start(_ThumbWorker(path, self._thumb_signals))
+        self._thumb_pool.start(_ThumbWorker(path, self._thumb_signals), priority)
+
+    def thumb_failed(self, path: Path) -> bool:
+        """The bytes now in the file already failed to decode."""
+        failed = self._thumb_failed.get(path)
+        return failed is not None and failed == _stamp(path)
+
+    def thumbs_in_flight(self) -> int:
+        return len(self._pending_thumbs)
 
     def _on_thumb_failed(self, path: Path, stamp) -> None:
         self._pending_thumbs.discard(path)

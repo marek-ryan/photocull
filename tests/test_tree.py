@@ -268,8 +268,8 @@ def test_the_old_date_switch_carries_over(monkeypatch):
             qs.setValue(k, v)
 
 
-def drawn(widget, monkeypatch) -> list[str]:
-    """Every string a widget paints."""
+def drawn(widget, monkeypatch, rect=None) -> list[str]:
+    """Every string a widget paints, or paints in rect."""
     from PyQt6.QtGui import QPainter
     seen, real = [], QPainter.drawText
 
@@ -280,8 +280,19 @@ def drawn(widget, monkeypatch) -> list[str]:
 
     with monkeypatch.context() as mp:
         mp.setattr(QPainter, "drawText", record)
-        widget.grab()
+        widget.grab(rect) if rect is not None else widget.grab()
     return seen
+
+
+def strip_tip(win, idx: int) -> str:
+    """The tooltip the strip shows over cell idx."""
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QHelpEvent
+    from PyQt6.QtWidgets import QApplication, QToolTip
+    strip = win.thumb_bar.widget()
+    at = win.thumb_bar.cell_rect(idx).center()
+    QApplication.sendEvent(strip, QHelpEvent(QEvent.Type.ToolTip, at, strip.mapToGlobal(at)))
+    return QToolTip.text()
 
 
 def test_the_status_bar_names_the_root_and_the_photos_subfolder(win):
@@ -311,9 +322,9 @@ def test_panels_grid_and_strip_label_photos_below_the_root(win, monkeypatch):
     assert "round-2/C-3-night.png" in "".join(drawn(win._img_panels[0], monkeypatch))
     assert "round-1/C-3-night.png" in "".join(drawn(win._img_panels[1], monkeypatch))
 
-    cells = win.thumb_bar._cells
-    assert [c.toolTip() for c in cells[:2]] == ["top.png", "round-2/C-3-night.png"]
-    label = drawn(cells[1], monkeypatch)[-1]
+    bar = win.thumb_bar
+    assert [strip_tip(win, i) for i in range(2)] == ["top.png", "round-2/C-3-night.png"]
+    label = drawn(bar.widget(), monkeypatch, bar.cell_rect(1))[-1]
     assert label.endswith("C-3-night.png") and "/" in label
 
     monkeypatch.setattr(settings, "group_mode", "date")
@@ -326,8 +337,8 @@ def test_folder_banded_grid_cells_leave_the_folder_to_the_band(grid, monkeypatch
     shown = drawn(grid._grid_panels[0], monkeypatch)
     assert {"round-2/", "round-1/", "top.png", "C-3-night.png", "A-1-morning.png"} <= set(shown)
     assert not any("/" in s and s.endswith(".png") for s in shown)
-    cell = grid.thumb_bar._cells[1]
-    assert "/" in drawn(cell, monkeypatch)[-1]   # the strip has no bands to say it
+    bar = grid.thumb_bar
+    assert "/" in drawn(bar.widget(), monkeypatch, bar.cell_rect(1))[-1]   # the strip has no bands to say it
 
 
 def settle(win) -> None:

@@ -127,7 +127,7 @@ def test_photos_a_drop_moved_away_leave_the_folder(win, tmp_path):
     assert wait_for(lambda: len(st.images) == 2)
     assert st.images == [c, d]
     assert st.selections == {c: Mark.SELECT_C} and not st.marks
-    assert len(win.thumb_bar._cells) == 2
+    assert win.thumb_bar.shown() == [c, d]
 
 
 def test_nothing_refreshes_until_the_drag_ends(win, tmp_path):

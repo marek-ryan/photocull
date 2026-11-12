@@ -67,9 +67,9 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 
 ## How it works
 
-- 10,464 lines of Python over 21 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers, key popups, find panel and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- 10,612 lines of Python over 21 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers, key popups, find panel and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
 - Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
-- Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. An edited file invalidates its own cache entries.
+- Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. The strip keeps a cell-sized copy of each thumbnail in the list and loads the ones in view first, then the rest a few at a time. An edited file invalidates its own cache entries.
 - Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
 - Lookalike runs use a dHash in both directions: the cached thumbnail shrunk to 9x8 grayscale with each pixel compared to its right neighbor, then to 8x9 with each pixel compared to the one below. Adjacent shots within 12 bits in both halves form a run, and near-flat frames (a blank wall, a black frame) are never compared. No model and no network, just arithmetic on a thumbnail.
 - The second direction is there because one is not enough. Smooth, vignetted shots share the same left-right shading, and across the 435 pairs of unrelated photos in the demo folder the horizontal hash alone put 15 inside the cutoff. With both directions none pass, while burst frames still sit 1 to 3 bits apart.
