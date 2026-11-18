@@ -42,7 +42,10 @@ from .loader import ImageLoader
 from . import dupes, exif, session, similar
 from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
-from .state import DEFAULT_SORT, AppState, Mark, SortKey, in_tree, list_folders, list_images
+from .state import (
+    DEFAULT_SORT, AppState, Mark, SortKey, in_tree, is_image_name, list_folders, list_images,
+    name_taken,
+)
 from .thumb_bar import ThumbBar
 
 
@@ -454,6 +457,7 @@ class HelpOverlay(_BaseOverlay):
         ("SELECT & FILE OPS", [
             ("Space",        "toggle selection A"),
             ("a",            "select all / none (A)"),
+            ("⇧ a · F2",     "rename photo"),
             ("y",            "menu of the y options"),
             ("yy",           "copy image to clipboard"),
             ("yn / yp",      "copy file name / full path"),
@@ -476,7 +480,7 @@ class HelpOverlay(_BaseOverlay):
             ("hold, drag",   "drag the file when zoomed in"),
         ]),
         ("UNDO", [
-            ("Ctrl+U",       "undo move / copy / rotate"),
+            ("Ctrl+U",       "undo move / copy / rotate / rename"),
             ("Ctrl+R",       "redo"),
         ]),
         ("ZOOM & PAN", [
@@ -987,6 +991,115 @@ class SelectionPickerOverlay(_BaseOverlay):
             super().keyPressEvent(event)
 
 
+# ── rename prompt ─────────────────────────────────────────────────────────────
+
+class _NameField(QLineEdit):
+    """Keeps every key it gets. One it has no use for would go on up to the
+    window and run there, Ctrl+R as redo."""
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.ignore()   # the prompt's: cancel, or rename
+            return
+        # Left and Right drop the selection at its edge, so Right lands before
+        # the extension. Qt does that only under some platform themes.
+        if self.hasSelectedText() and event.modifiers() in (
+                Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
+            if event.key() == Qt.Key.Key_Left:
+                self.setCursorPosition(self.selectionStart())
+                return
+            if event.key() == Qt.Key.Key_Right:
+                self.setCursorPosition(self.selectionEnd())
+                return
+        super().keyPressEvent(event)
+        event.accept()
+
+
+class RenameOverlay(_BaseOverlay):
+    """A line to type a photo's new name in, the name selected up to its
+    extension. A name that is refused says why under it and the prompt stays."""
+
+    submitted = pyqtSignal(object, str)   # the photo, the name typed
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self._path: Path | None = None
+        self._back: QWidget | None = None   # had the focus before, gets it back
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 18, 24, 16)
+        lay.setSpacing(10)
+        self._title = QLabel("RENAME")
+        self._edit = _NameField()
+        self._note = QLabel("")
+        self._note.setWordWrap(True)   # a narrow window wraps the reason rather than cut it
+        self._note.setStyleSheet("color:#d05c5c;font:12px monospace;background:transparent;")
+        self._note.hide()
+        hint = QLabel("Enter  rename    Esc  cancel")
+        hint.setStyleSheet("color:#555565;font:10px monospace;background:transparent;")
+        lay.addWidget(self._title)
+        lay.addWidget(self._edit)
+        lay.addWidget(self._note)
+        lay.addWidget(hint, 0, Qt.AlignmentFlag.AlignRight)
+        self.restyle()
+
+    def restyle(self) -> None:
+        self._title.setStyleSheet(
+            f"color:{theme.accent_hex};font:900 14px monospace;letter-spacing:2px;"
+            "background:transparent;"
+        )
+        self._edit.setStyleSheet(
+            "QLineEdit { background:#121212;color:#e0e0e0;border:1px solid #363636;"
+            "border-radius:3px;padding:4px 6px;font:13px monospace;"
+            f"selection-background-color:{theme.accent_hex};selection-color:#0d0d16; }}"
+        )
+        self.update()
+
+    def show_for(self, path: Path, back: QWidget) -> None:
+        self._path, self._back = path, back
+        self._note.hide()
+        self._edit.setText(path.name)
+        win = self.parentWidget()
+        self.setFixedWidth(min(560, max(320, win.width() - 40), win.width()))
+        self._center_on(win)
+        self._edit.setFocus()
+        self._edit.setSelection(0, len(path.stem))   # Right lands before the extension
+
+    def is_up(self) -> bool:
+        return not self.isHidden()   # isVisible is false over a window not shown yet
+
+    def refuse(self, reason: str) -> None:
+        self._note.setText(reason)
+        self._note.show()
+        # A child widget does not grow with its layout: fit the wrapped note
+        # at this width, and keep the prompt inside the window.
+        self.resize(self.width(), self.layout().totalHeightForWidth(self.width()))
+        win = self.parentWidget()
+        self.move(self.x(), max(0, min(self.y(), win.height() - self.height())))
+
+    def close_prompt(self) -> None:
+        self.hide()
+        back = self._back
+        self._path = self._back = None
+        (back if back is not None and back.isVisible() else self.parentWidget()).setFocus()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self.close_prompt()
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.submitted.emit(self._path, self._edit.text())
+        else:
+            self._edit.keyPressEvent(event)   # a key the window handed on
+        event.accept()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#0d0d16"))
+        p.setPen(QPen(theme.accent, 2))
+        p.drawRect(self.rect().adjusted(1, 1, -2, -2))
+        p.end()
+
+
 @dataclasses.dataclass
 class _FocusReturn:
     """The layout a focus goes back to when it ends."""
@@ -1085,6 +1198,8 @@ class MainWindow(QMainWindow):
         self._sel_picker.picked.connect(self._on_sel_picked)
         self._sel_picker.picked_focus.connect(self._on_yank_focus)
         self._sel_picker.canceled.connect(self._cancel_pick_mode)
+        self._rename_prompt = RenameOverlay(self)
+        self._rename_prompt.submitted.connect(self._rename_photo)
         self._info_overlays: list[InfoOverlay] = [
             InfoOverlay(self._stacks[i]) for i in range(4)
         ]
@@ -1253,6 +1368,7 @@ class MainWindow(QMainWindow):
         for overlay in self._info_overlays:
             overlay.restyle()
         self._sel_picker.update()
+        self._rename_prompt.restyle()
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -1278,6 +1394,7 @@ class MainWindow(QMainWindow):
         self._sidebar.destination_picked.connect(self._on_sidebar_dest)
         self._sidebar.dismissed.connect(self._on_sidebar_dismissed)
         self._sidebar.image_hovered.connect(self._show_hovered)
+        self._sidebar.rename_requested.connect(lambda path: self._start_rename(path, self._sidebar))
         self._sidebar.set_loader(self.loader)
 
         self._embedded_browser = ThreePaneBrowser(mode="open")
@@ -1288,6 +1405,8 @@ class MainWindow(QMainWindow):
             lambda path: self._on_embedded_dir(path, True))
         self._embedded_browser.destination_picked.connect(self._on_embedded_dest)
         self._embedded_browser.dismissed.connect(self._on_embedded_dismissed)
+        self._embedded_browser.rename_requested.connect(
+            lambda path: self._start_rename(path, self._embedded_browser))
         self._sidebar.sort_changed.connect(self._embedded_browser.resort)
         self._embedded_browser.sort_changed.connect(self._sidebar.resort)
 
@@ -1460,6 +1579,8 @@ class MainWindow(QMainWindow):
         """Open a file or directory, switching context in the running instance.
         With `recursive` a directory opens with every folder below it."""
         self._close_browser()   # else keys keep going to a detached browser
+        if self._rename_prompt.is_up():
+            self._rename_prompt.close_prompt()   # its photo belongs to the view left behind
         if self._pending_op or self._sidebar_pick_mode:
             self._cancel_pick_mode()
         if QApplication.activeModalWidget() is not None or self._dragging:
@@ -2288,9 +2409,11 @@ class MainWindow(QMainWindow):
 
     def _relist_held(self) -> bool:
         """Something works on the list right now: a confirm, a file op of the
-        app's own, a drag, the overlay browser or the selection picker."""
+        app's own, a drag, the overlay browser, the selection picker or the
+        rename prompt."""
         return (QApplication.activeModalWidget() is not None or self._ops_busy
-                or self._dragging or self._browser_active or self._sel_picker.isVisible())
+                or self._dragging or self._browser_active or self._sel_picker.isVisible()
+                or self._rename_prompt.is_up())
 
     def _relist(self) -> None:
         """List the open folder again and fold in the files that came and went."""
@@ -2729,11 +2852,127 @@ class MainWindow(QMainWindow):
         self._update_status()
         self._flash(f"Mark persistence: {'on' if on else 'off'}", 2500)
 
+    # ── rename ────────────────────────────────────────────────────────────────
+
+    def _start_rename(self, path: Path | None, back: QWidget | None = None) -> None:
+        """Shift+A / F2: the prompt for the photo in view, under the grid cursor
+        or under a browser's cursor. `back` gets the focus back after it."""
+        if path is None:
+            return
+        if path.is_dir():
+            self._flash("Only photos are renamed here, not folders.", 2500)
+            return
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
+        self._rename_prompt.show_for(path, back if back is not None else self)
+
+    def _rename_refusal(self, path: Path, name: str) -> str | None:
+        """Why `path` can't take `name`, or None when it can. A name this
+        folder would no longer list is refused too, so the photo never
+        drops out of view."""
+        if self._ops_busy:
+            return "a file operation is still running"
+        if not path.exists():
+            return "the photo is gone"
+        if not name.strip():
+            return "the name is empty"
+        if "/" in name or "\0" in name:
+            return "no / in a name"
+        if name in (".", ".."):
+            return "not a file name"
+        if not is_image_name(name):
+            return "not a photo extension"
+        if not settings.visible(Path(name)):
+            return "a leading dot hides it, hidden files are off"
+        if name_taken(path, path.with_name(name)):
+            return "that name is taken"
+        return None
+
+    def _rename_photo(self, path: Path, name: str) -> None:
+        """Enter in the prompt: rename on disk, or say why not and stay up."""
+        prompt = self._rename_prompt
+        if name == path.name:
+            prompt.close_prompt()
+            return
+        reason = self._rename_refusal(path, name)
+        if reason is not None:
+            prompt.refuse(reason)
+            return
+        target = path.with_name(name)
+        try:
+            os.rename(path, target)
+        except OSError as exc:
+            prompt.refuse(exc.strerror or "rename failed")
+            return
+        prompt.close_prompt()   # the focus back first: a sidebar that had it stays put
+        self._history.push(OpRecord(kind="rename", items=[Item(src=path, dst=target)]))
+        self._renamed(path, target)
+        self._flash(f"Renamed to {name}  ·  Ctrl+U undoes it", 3000)
+
+    def _renamed(self, old: Path, new: Path) -> None:
+        """`old` is called `new` on disk now. Caches move to the new name and
+        the browsers follow it, from a rename or its undo or redo alike."""
+        self.loader.rename(old, new)   # first: a fingerprint is read off the thumbnail at the new key
+        exif.rename(old, new)
+        similar.rename(old, new)
+        for browser in (self._sidebar, self._embedded_browser):
+            browser.renamed(old, new)   # before the view moves: the sidebar follows by path
+        st = self.state
+        if old in (st.full_images if st.full_images is not None else st.images):
+            self._swap_path(old, new)
+            return
+        # A browser renamed a photo of a folder not open: its marks go with it.
+        ours = self._session_seen == session._fingerprint()
+        session.rename(old, new)
+        if ours:
+            self._session_seen = session._fingerprint()   # no other window wrote it
+
+    def _swap_path(self, old: Path, new: Path) -> None:
+        """A listed photo's path changes in place everywhere it is held, so its
+        marks, selection, focus and place in view stay. Under name sort it
+        moves to its new place and the view goes with it."""
+        st = self.state
+        back, full = self._focus_return, st.full_images
+        run_from = (full[back.run_start] if back and back.run_start is not None
+                    and full and back.run_start < len(full) else None)
+        for listed in (st.images, full):
+            if listed is not None and old in listed:
+                listed[listed.index(old)] = new
+        # The stat goes over as it was, not read again: a rename keeps size and
+        # mtime, so the watcher finds nothing to do, and a rewrite held back
+        # while the prompt was up still shows as one.
+        for held in (st.marks, st.selections, self._sigs, self._arriving):
+            held.pop(new, None)
+            if old in held:
+                held[new] = held.pop(old)
+        if back is not None:
+            back.paths = [new if p == old else p for p in back.paths]
+            back.grids = {slot: new if p == old else p for slot, p in back.grids.items()}
+        self._session_carried.pop(st.rel(new), None)   # a record left by a file gone from that name
+        self._resort(st.sort_key)
+        if run_from is not None:
+            back.run_start = full.index(new if run_from == old else run_from)
+        for slot in range(self.mode):
+            if self._slot_mode[slot] == "grid":
+                self._grid_panels[slot].set_selection(self._grid_panels[slot].selection)
+            self._update_info_overlay(slot)
+        self._watch_folder(listed=False)   # the file watch moves to the new name
+        self._save_session(dropped={st.rel(old)})
+        self._session_sig = None
+        self._touch_session()
+
     # ── undo / redo ───────────────────────────────────────────────────────────
 
     def _history_prompt(self, rec, forward: bool) -> tuple[str, str, str]:
         n = len(rec.items)
         plural = "s" if n != 1 else ""
+        if rec.kind == "rename":
+            it = rec.items[0]
+            if forward:
+                return ("Redo rename", f"Rename {it.src.name} to {it.dst.name} again?", "")
+            return ("Undo rename", f"Rename {it.dst.name} back to {it.src.name}?",
+                    "It keeps the new name if the old one is taken again.")
         if rec.kind == "rotate":
             name = rec.items[0].src.name
             if forward:
@@ -2781,7 +3020,7 @@ class MainWindow(QMainWindow):
             self._replay_rotate(rec, forward)
             return
 
-        if rec.kind == "move":
+        if rec.kind in ("move", "rename"):
             pairs = [(it, it.dst, it.src) if not forward else (it, it.src, it.dst)
                      for it in rec.items]
             op = "move"
@@ -2820,6 +3059,9 @@ class MainWindow(QMainWindow):
 
     def _on_history_done(self, rec, forward: bool, ok: list, failed: list, st=None) -> None:
         self._ops_busy = False
+        if rec.kind == "rename":   # ahead of the folder check: _renamed covers a folder left
+            self._rename_replayed(rec, forward, ok, failed)
+            return
         if st is not None and not self._is_open(st.directory, st.recursive):
             self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
             return
@@ -2872,6 +3114,20 @@ class MainWindow(QMainWindow):
             reasons = ", ".join(sorted({r for _, r in failed}))
             msg += f" {len(failed)} skipped — {reasons}."
         self._flash(msg, 5000)
+
+    def _rename_replayed(self, rec, forward: bool, ok: list, failed: list) -> None:
+        """An undone or redone rename swaps the path in place as the rename
+        did, so marks and the place in view come along both ways."""
+        if ok:
+            it = ok[0]
+            old, new = (it.src, it.dst) if forward else (it.dst, it.src)
+            self._renamed(old, new)
+            (self._history.push_undo if forward else self._history.push_redo)(rec)
+            self._flash(f"{'Redid' if forward else 'Undid'} rename: {new.name}", 4000)
+            return
+        # Left where it was, so it can be tried again.
+        (self._history.push_redo if forward else self._history.push_undo)(rec)
+        self._flash(f"Rename not {'redone' if forward else 'undone'} — {failed[0][1]}.", 5000)
 
     # ── preview mode ──────────────────────────────────────────────────────────
 
@@ -3432,6 +3688,11 @@ class MainWindow(QMainWindow):
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         slot = self.active_panel
 
+        # While a name is typed every key is the prompt's, Ctrl+D, U and R too.
+        if self._rename_prompt.is_up():
+            self._rename_prompt.keyPressEvent(event)
+            return
+
         # Ctrl chords are global: they must not be swallowed by an overlay or the
         # browser, and must never be read as a bare letter by the picker.
         if ctrl and key == Qt.Key.Key_D:
@@ -3512,7 +3773,7 @@ class MainWindow(QMainWindow):
                 self._find_duplicates()
             else:
                 self._flash("chord canceled", 1500)
-                self.keyPressEvent(event)
+                self._redispatch(event)
             return
 
         # y chords
@@ -3530,7 +3791,7 @@ class MainWindow(QMainWindow):
                 self._yank_text(slot, full_path=True)
             else:
                 self._flash("chord canceled", 1500)
-                self.keyPressEvent(event)
+                self._redispatch(event)
             return
 
         if key == Qt.Key.Key_T and not ctrl and not shift:
@@ -3552,6 +3813,18 @@ class MainWindow(QMainWindow):
             self._handle_grid_key(slot, key, shift)
         else:
             self._handle_image_key(slot, key, shift)
+
+    def _redispatch(self, event: QKeyEvent) -> None:
+        """A key that canceled a chord runs as if none was armed: the focused
+        sidebar's first, the window's if the sidebar passes it up. Accepted
+        after, or Qt would hand it from the sidebar to the window again."""
+        if self._sidebar_has_focus():
+            event.accept()
+            self._sidebar.keyPressEvent(event)
+            if event.isAccepted():
+                return
+        self.keyPressEvent(event)
+        event.accept()
 
     def _focus_toward(self, key: int) -> None:
         """Move panel focus with Ctrl+hjkl or Shift+hjkl. An open sidebar is
@@ -3667,7 +3940,12 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Space:
             self._toggle_selection(Mark.SELECT_A)
         elif key == Qt.Key.Key_A:
-            self._toggle_select_all()
+            if shift:
+                self._start_rename(self._current_path(slot))
+            else:
+                self._toggle_select_all()
+        elif key == Qt.Key.Key_F2:
+            self._start_rename(self._current_path(slot))
         elif key == Qt.Key.Key_E:
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:
@@ -3796,7 +4074,12 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Space:
             self._toggle_selection(Mark.SELECT_A)
         elif key == Qt.Key.Key_A:
-            self._toggle_select_all()
+            if shift:
+                self._start_rename(self._current_path(slot))
+            else:
+                self._toggle_select_all()
+        elif key == Qt.Key.Key_F2:
+            self._start_rename(self._current_path(slot))
         elif key == Qt.Key.Key_E:
             self._toggle_selection(Mark.SELECT_B)
         elif key == Qt.Key.Key_R:

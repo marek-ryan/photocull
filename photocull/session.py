@@ -173,6 +173,16 @@ def save(state, carried: dict | None = None, dropped: set | None = None,
     return conflict
 
 
+def rename(old: Path, new: Path) -> None:
+    """Carry a file's saved flags over to its new name in its own folder's
+    record, for a photo renamed while that folder is not the one open."""
+    dirs = _load()
+    files = dirs.get(_key(old.parent), {}).get("files", {})
+    if old.name in files:
+        files[new.name] = files.pop(old.name)
+        _save(dirs)
+
+
 def forget(directory: Path, recursive: bool = False) -> None:
     dirs = _load()
     if dirs.pop(_key(directory, recursive), None) is not None:
