@@ -71,17 +71,21 @@ def load_dir(paths: list[Path]) -> None:
         _load_folder(folder, group)
 
 
+def _stored(directory: Path) -> dict[str, list]:
+    try:
+        data = json.loads(_cache_file(directory).read_text())
+        if data.get("v") == 2:   # v1 held the across hash only
+            return data.get("files", {})
+    except Exception:
+        pass
+    return {}
+
+
 def _load_folder(directory: Path, paths: list[Path]) -> None:
     cached = _LOADED.get(directory)
     if cached is not None and all(p.name in cached for p in paths):
         return
-    stored: dict[str, list] = {}
-    try:
-        data = json.loads(_cache_file(directory).read_text())
-        if data.get("v") == 2:   # v1 held the across hash only
-            stored = data.get("files", {})
-    except Exception:
-        pass
+    stored = _stored(directory)
 
     entries: dict[str, list] = {}
     dirty = False
@@ -186,6 +190,22 @@ def pixel_diff(a: Path, b: Path) -> float | None:
         return None
     ba, bb = pa[1], pb[1]
     return sum(abs(x - y) for x, y in zip(ba, bb)) / len(ba)
+
+
+def rename(old: Path, new: Path) -> None:
+    """Carry a fingerprint over to the name its file was renamed to. The
+    thumbnail it was taken from moves with the file, so it still holds. One
+    still held for that name was a file's that left it, and goes."""
+    entries = _LOADED.get(old.parent)
+    if not entries or (old.name not in entries and new.name not in entries):
+        return
+    entries.pop(new.name, None)
+    if old.name in entries:
+        entries[new.name] = entries.pop(old.name)
+    stored = _stored(old.parent)
+    stored.pop(old.name, None)
+    stored.pop(new.name, None)
+    _write(old.parent, {**stored, **entries})
 
 
 def invalidate(path: Path) -> None:

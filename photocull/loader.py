@@ -183,7 +183,15 @@ class ImageLoader(QObject):
 
     def _on_thumb(self, path: Path, qimage: QImage, stamp) -> None:
         self._pending_thumbs.discard(path)
-        if stamp != _stamp(path):
+        now = _stamp(path)
+        if stamp != now:
+            if stamp and not now:
+                # Renamed or trashed mid-decode: nothing asks for the thumbnail
+                # just written under the name it left.
+                try:
+                    _disk_key(path, stamp).unlink(missing_ok=True)
+                except OSError:
+                    pass
             self.request_thumbnail(path)   # these are the bytes it replaced
             return
         self._thumb_failed.pop(path, None)
@@ -254,3 +262,17 @@ class ImageLoader(QObject):
             _disk_key(path).unlink(missing_ok=True)
         except OSError:
             pass
+
+    def rename(self, old: Path, new: Path) -> None:
+        """`old` took the name `new`, its bytes untouched. What is cached of it
+        moves to the new name, the disk thumbnail too, so nothing decodes again."""
+        for held in (self._thumb_cache, self._full_cache, self._thumb_failed, self._full_failed):
+            if old in held:
+                held[new] = held.pop(old)
+        if old in self._full_lru:
+            self._full_lru[self._full_lru.index(old)] = new
+        stamp = _stamp(new)   # a rename keeps the mtime and size the old key was made of
+        try:
+            os.replace(_disk_key(old, stamp), _disk_key(new, stamp))
+        except OSError:
+            pass   # none on disk yet

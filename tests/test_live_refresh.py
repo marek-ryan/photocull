@@ -10,7 +10,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
-from photocull import session, settings, state, window as window_module
+from photocull import exif, session, settings, state, window as window_module
 from photocull.history import OpRecord
 from photocull.loader import ImageLoader
 from photocull.state import AppState, Mark
@@ -302,6 +302,52 @@ def test_the_apps_own_ops_are_not_done_twice(win, photos, tmp_path, monkeypatch,
     assert all(p not in st.images for p in gone) and len(st.images) == 4
 
 
+def test_the_apps_own_rename_is_not_done_twice(win, photos, monkeypatch):
+    st = win.state
+    old = st.images[2]
+    st.toggle_delete(old)
+    st.toggle_select(old, Mark.SELECT_B)
+    handled, ticks = [], []
+    for name in ("_files_left", "_files_arrived", "_files_rewritten"):
+        real = getattr(win, name)
+        monkeypatch.setattr(win, name, lambda paths, _n=name, _r=real: (handled.append(_n),
+                                                                         _r(paths)))
+    win._relist_timer.timeout.connect(lambda: ticks.append(1))
+    win._start_rename(old)
+    win._rename_prompt._edit.setText("IMG_renamed.jpg")
+    win._rename_prompt.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return,
+                                               Qt.KeyboardModifier.NoModifier))
+    new = photos / "IMG_renamed.jpg"
+    assert new.exists() and st.images[2] == new
+    seen = len(ticks)
+    idle(0.3)
+    assert len(ticks) > seen      # the watcher did run after the rename
+    assert handled == []
+    assert st.images[2] == new and old not in st.images and len(st.images) == 6
+    assert st.marks == {new: Mark.DELETE} and st.selections == {new: Mark.SELECT_B}
+    assert strip(win) == st.images
+
+
+def test_a_rewrite_held_back_by_the_rename_prompt_still_reloads(win, photos, monkeypatch):
+    old = photos / "IMG_2.jpg"
+    redone = []
+    real = win._files_rewritten
+    monkeypatch.setattr(win, "_files_rewritten", lambda paths: (redone.extend(paths), real(paths)))
+    win._start_rename(old)
+    shot(photos, old.name, 59)   # another program writes it again while the name is typed
+    stat = old.stat()
+    os.utime(old, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+    idle(0.3)
+    assert redone == []
+    win._rename_prompt._edit.setText("IMG_edited.jpg")
+    win._rename_prompt.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Return,
+                                               Qt.KeyboardModifier.NoModifier))
+    new = photos / "IMG_edited.jpg"
+    assert wait_for(lambda: new in redone)
+    idle(0.2)
+    assert redone == [new] and exif.stamp(new) == 20250614095900
+
+
 def test_a_drop_stays_a_drop_when_the_relist_gets_there_first(win, photos, tmp_path):
     st = win.state
     moved = st.images[0]
@@ -318,7 +364,7 @@ def test_a_drop_stays_a_drop_when_the_relist_gets_there_first(win, photos, tmp_p
     assert "Moved 1 image" in win._status.currentMessage()
 
 
-@pytest.mark.parametrize("busy", ["ops", "drag", "browser", "picker", "confirm"])
+@pytest.mark.parametrize("busy", ["ops", "drag", "browser", "picker", "rename", "confirm"])
 def test_changes_wait_until_nothing_holds_the_list(win, photos, busy, monkeypatch):
     st = win.state
     gone = st.images[-1]
@@ -331,6 +377,8 @@ def test_changes_wait_until_nothing_holds_the_list(win, photos, busy, monkeypatc
             hold.setattr(win, "_browser_active", True)
         elif busy == "picker":
             hold.setattr(win._sel_picker, "isVisible", lambda: True)
+        elif busy == "rename":
+            hold.setattr(win._rename_prompt, "is_up", lambda: True)
         else:
             hold.setattr(QApplication, "activeModalWidget", staticmethod(lambda: win))
         new = shot(photos, "IMG_new.jpg", 30)

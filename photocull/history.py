@@ -1,6 +1,6 @@
 """Undo/redo for file operations.
 
-Move, copy and rotate are reversible and go on the stack. Trash is not —
+Move, copy, rotate and rename are reversible and go on the stack. Trash is not —
 send2trash offers no restore — so trashing clears the history instead of
 pretending it can be undone.
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 from send2trash import send2trash
 
-from .state import Mark
+from .state import Mark, name_taken
 
 
 @dataclass
@@ -24,7 +24,7 @@ class Item:
 
 @dataclass
 class OpRecord:
-    kind: str                       # "move" | "copy" | "rotate"
+    kind: str                       # "move" | "copy" | "rotate" | "rename"
     items: list[Item] = field(default_factory=list)
     dest: Path | None = None
     mark: Mark | None = None
@@ -112,7 +112,7 @@ class HistoryWorker(QRunnable):
                 if not frm.exists():
                     failed.append((item, "source is gone"))
                     continue
-                if to.exists():
+                if name_taken(frm, to):
                     failed.append((item, "name already taken"))
                     continue
                 to.parent.mkdir(parents=True, exist_ok=True)

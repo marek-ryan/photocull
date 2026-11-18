@@ -34,6 +34,20 @@ def is_image_name(name: str) -> bool:
     return os.path.splitext(name)[1].lower() in SUPPORTED_EXTS
 
 
+def name_taken(path: Path, target: Path) -> bool:
+    """Whether another file holds `target`. A name that differs from the
+    file's own only in case is the file itself on a case-blind card (exFAT,
+    FAT), so taking it writes over nothing."""
+    if not os.path.lexists(target):
+        return False
+    try:
+        return not (path.parent == target.parent
+                    and path.name.casefold() == target.name.casefold()
+                    and os.path.samefile(path, target))
+    except OSError:
+        return True
+
+
 class Mark(Enum):
     DELETE   = auto()
     SELECT_A = auto()

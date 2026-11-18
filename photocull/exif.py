@@ -131,6 +131,18 @@ def day_of(path: Path) -> date:
         return date.min
 
 
+def rename(old: Path, new: Path) -> None:
+    """Carry a capture time over to the name its file was renamed to. One
+    still held for that name was a file's that left it, and goes."""
+    entries = _LOADED.get(old.parent)
+    if not entries or (old.name not in entries and new.name not in entries):
+        return
+    entries.pop(new.name, None)
+    if old.name in entries:
+        entries[new.name] = entries.pop(old.name)
+    _write(old.parent, entries)
+
+
 def invalidate(path: Path) -> None:
     """Drop a capture time after another file took the name."""
     entry = _LOADED.get(path.parent)

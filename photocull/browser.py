@@ -1302,6 +1302,7 @@ class _BrowserBase(QWidget):
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       um{c}    delete mark
       n        new directory
+      A / F2   rename the hovered photo
       f        filter this folder by name
       /        find folders and images below this folder
       Esc / q  emit dismissed
@@ -1313,6 +1314,7 @@ class _BrowserBase(QWidget):
     dismissed = pyqtSignal()
     sort_changed = pyqtSignal()
     image_hovered = pyqtSignal(Path)        # the cursor landed on it: a key, a relist or a find
+    rename_requested = pyqtSignal(Path)     # Shift+A or F2 on the hovered entry
 
     _BG   = theme.bg_browser
     _HDR  = theme.bg_header
@@ -1387,6 +1389,7 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_N: self._start_new_dir,
             Qt.Key.Key_F: self._start_filter,
             Qt.Key.Key_Slash: self._start_find,
+            Qt.Key.Key_F2: self._ask_rename,
         }
         self._shift_keys = {
             Qt.Key.Key_G: lambda: self._cursor_to(len(self._filtered) - 1),
@@ -1395,6 +1398,7 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_Return: self._select_current_tree,
             Qt.Key.Key_Enter: self._select_current_tree,
             Qt.Key.Key_E: self._select_tree,
+            Qt.Key.Key_A: self._ask_rename,
         }
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setStyleSheet(f"background:{self._BG};")
@@ -1466,6 +1470,17 @@ class _BrowserBase(QWidget):
         if self._finding and self._search.index.hidden != settings.show_hidden:
             self._open_find(self._search.query)
         self._update_watch()
+
+    def renamed(self, old: Path, new: Path) -> None:
+        """A photo took a new name. A browser up in its folder lists it again,
+        the cursor going with it."""
+        if self.isHidden() or old.parent != self._current:
+            return
+        on = self._hovered()
+        self.relist()
+        if on is not None and on.path == old:
+            self._hover(new)
+            self._render()
 
     def restyle(self) -> None:
         self._update_header()
@@ -2115,6 +2130,15 @@ class _BrowserBase(QWidget):
         self._hover(self._current / rel.parts[0])
         self._render()
 
+    # ── rename ────────────────────────────────────────────────────────────────
+
+    def _ask_rename(self) -> None:
+        """The hovered entry goes to the window to rename. Pick mode lists
+        folders only and renames nothing."""
+        entry = self._hovered()
+        if self._mode == "open" and entry is not None and entry.count != -1:
+            self.rename_requested.emit(entry.path)
+
     # ── selection ─────────────────────────────────────────────────────────────
 
     def _enter(self) -> None:
@@ -2155,7 +2179,8 @@ class FileBrowserWidget(_BrowserBase):
 
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show photo  gg/G first/last  ↵ as l  "
               "⇧↵/E +subfolders  o sort  m{c} mark  um{c} unmark  '{c} jump  "
-              "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
+              "'' prev  gh home  gj/gk sibling  A/F2 rename  f filter  / find  zh hidden  "
+              "Esc/q close")
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
@@ -2196,7 +2221,8 @@ class ThreePaneBrowser(_BrowserBase):
     _HDR_GAP = 10
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  gg/G first/last  ↵ as l  "
               "⇧↵/E +subfolders  o sort  m{c} mark  um{c} unmark  '{c} jump  "
-              "'' prev  gh home  gj/gk sibling  f filter  / find  zh hidden  Esc/q close")
+              "'' prev  gh home  gj/gk sibling  A/F2 rename  f filter  / find  zh hidden  "
+              "Esc/q close")
 
     _EMPTY = ("  empty", 14, 8)   # note text, px, padding
     _ROOT = ("  /", 13, 6)
