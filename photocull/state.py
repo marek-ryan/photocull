@@ -253,6 +253,11 @@ class AppState:
         except ValueError:
             return path.name
 
+    def lists(self, path: Path) -> bool:
+        """Whether a fresh listing of this open would hold `path`."""
+        root = self.directory
+        return in_tree(path, root) if self.recursive else path.parent == root
+
     def add_images(self, paths) -> None:
         """Slot new paths in at their sort place, leaving the rest where they
         are. While focused they wait in the full list."""
