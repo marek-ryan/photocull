@@ -72,6 +72,7 @@ class ImagePanel(QWidget):
         self._path: Path | None = None
         self._active = False
         self._sel_mark: Mark | None = None
+        self._folder_tag = ""   # the folder ahead of the name while panels show different ones
         self._zoom: float = 1.0
         self._pan_x: float = 0.0
         self._pan_y: float = 0.0
@@ -109,6 +110,11 @@ class ImagePanel(QWidget):
     def set_sel_mark(self, mark: Mark | None) -> None:
         if self._sel_mark != mark:
             self._sel_mark = mark
+            self.update()
+
+    def set_folder_tag(self, tag: str) -> None:
+        if self._folder_tag != tag:
+            self._folder_tag = tag
             self.update()
 
     @property
@@ -251,7 +257,7 @@ class ImagePanel(QWidget):
         room = w - 2 * (_NAME_MARGIN + _NAME_PAD_X)
         if room <= 0:
             return
-        folder, name = _fit_name(fm, self.state.rel(self._path), room)
+        folder, name = _fit_name(fm, self._folder_tag + self.state.rel(self._path), room)
         folder_w = fm.horizontalAdvance(folder)
         pill_h = fm.height() + 2 * _NAME_PAD_Y
         pill = QRectF(_NAME_MARGIN, h - _NAME_MARGIN - pill_h,

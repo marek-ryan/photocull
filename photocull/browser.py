@@ -1343,6 +1343,7 @@ class _BrowserBase(QWidget):
     def __init__(self, mode: str = "open", parent=None):
         super().__init__(parent)
         self._mode = mode
+        self._panel: int | None = None   # the one panel an open goes to, shown in the header
         self._current = Path.home()
         self._entries: list[Entry] = []
         self._filtered: list[int] = []
@@ -1407,11 +1408,12 @@ class _BrowserBase(QWidget):
 
     # ── public ────────────────────────────────────────────────────────────────
 
-    def set_mode(self, mode: str) -> None:
+    def set_mode(self, mode: str, panel: int | None = None) -> None:
         if self._finding:
             self._end_find()   # pick mode finds folders only
         changed = mode != self._mode
         self._mode = mode
+        self._panel = panel
         self._update_header()
         if changed:   # pick mode lists folders only
             entry = self._hovered()
@@ -1642,6 +1644,8 @@ class _BrowserBase(QWidget):
     def _update_header(self) -> None:
         accent = self._PICK if self._mode == "pick" else theme.accent_hex
         text = "PICK DESTINATION" if self._mode == "pick" else "BROWSE"
+        if self._panel is not None:
+            text += f"  →  PANEL {self._panel}"
         self._mode_lbl.setText(text)
         self._mode_lbl.setStyleSheet(
             f"color:{accent};font:900 11px 'JetBrains Mono';letter-spacing:2px;"
