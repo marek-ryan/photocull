@@ -13,6 +13,7 @@ last_recursive: bool = False  # ...with its subfolders
 browser_sort: str = "mtime"   # folder list order in both browsers, one of BROWSER_SORTS
 browser_sort_reverse: bool = False
 live_refresh: bool = True     # files coming and going in the open folder show up on their own
+link_names: bool = False      # panels on other folders follow the active photo by file name
 
 BROWSER_SORTS = ("name", "mtime", "size", "ext")
 _GROUP_MODES = ("folder", "date", "off")
@@ -30,7 +31,7 @@ def visible(path: Path) -> bool:
 def load_persisted() -> None:
     global show_hidden, dynamic_select, date_source, persist_marks, group_mode
     global group_similar, last_dir, last_recursive, browser_sort, browser_sort_reverse
-    global live_refresh
+    global live_refresh, link_names
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
@@ -48,6 +49,7 @@ def load_persisted() -> None:
         browser_sort = sort if sort in BROWSER_SORTS else "mtime"
         browser_sort_reverse = s.value("browser_sort_reverse", False) in (True, "true")
         live_refresh = s.value("live_refresh", True) not in (False, "false")
+        link_names = s.value("link_names", False) in (True, "true")
     except Exception:
         pass
 
@@ -144,6 +146,20 @@ def set_group_similar(value: bool) -> None:
 def toggle_group_similar() -> bool:
     set_group_similar(not group_similar)
     return group_similar
+
+
+def set_link_names(value: bool) -> None:
+    global link_names
+    link_names = value
+    try:
+        QSettings("photocull", "photocull").setValue("link_names", value)
+    except Exception:
+        pass
+
+
+def toggle_link_names() -> bool:
+    set_link_names(not link_names)
+    return link_names
 
 
 def set_last_dir(path: Path, recursive: bool = False) -> None:
