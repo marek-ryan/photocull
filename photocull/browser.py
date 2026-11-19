@@ -2246,6 +2246,12 @@ class ThreePaneBrowser(_BrowserBase):
         self._thumb_timer = self._rest_timer(80, self._request_thumb)
         self._full_timer = self._rest_timer(250, self._request_full)
 
+    def popup_area(self, win: QWidget) -> QRect:
+        area = super().popup_area(win)
+        right = self.mapTo(win, QPoint(self.width(), 0)).x()   # inside one panel, not over the next
+        area.setRight(min(area.right(), right - 9))
+        return area
+
     def _rest_timer(self, msecs: int, slot) -> QTimer:
         timer = QTimer(self)
         timer.setSingleShot(True)

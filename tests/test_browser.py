@@ -1953,7 +1953,7 @@ def test_z_in_the_overlay_opens_its_popup_where_the_browser_keys_go(win, folder)
 
 
 @pytest.mark.parametrize("key, title, keys", [
-    (Qt.Key.Key_Z, "SETTINGS", "hdsmgbf"), (Qt.Key.Key_Y, "COPY TO CLIPBOARD", "ynp")])
+    (Qt.Key.Key_Z, "SETTINGS", "hdsmgbfl"), (Qt.Key.Key_Y, "COPY TO CLIPBOARD", "ynp")])
 def test_z_and_y_list_their_keys_over_the_panels(win, key, title, keys):
     win.setFocus()
     settle()

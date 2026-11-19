@@ -9,7 +9,8 @@ from pathlib import Path
 from PIL import Image
 from PIL.ExifTags import TAGS
 from PyQt6.QtCore import (
-    Qt, QEvent, QFileSystemWatcher, QPoint, QRect, QThreadPool, QTime, QTimer, pyqtSignal,
+    Qt, QEvent, QFileSystemWatcher, QPoint, QRect, QSize, QThreadPool, QTime, QTimer,
+    pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QDrag, QFontMetrics, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
@@ -51,7 +52,7 @@ from .thumb_bar import ThumbBar
 
 
 _BANDS = {"folder": "by folder", "date": "by date", "off": "off"}
-_SPLIT_REFUSED = "Press 1 first: not while the panels show different folders"
+_PANEL_BROWSER_MIN = QSize(600, 280)   # a panel this size holds the browser, a full name in view
 
 
 # ── metadata helper ───────────────────────────────────────────────────────────
@@ -529,6 +530,7 @@ class HelpOverlay(_BaseOverlay):
             ("zg",           "grid bands: folder, date, off"),
             ("zb",           "highlight lookalike runs"),
             ("zf",           "find duplicate copies"),
+            ("zl",           "panels follow by file name"),
             ("?",            "this help"),
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
@@ -1142,6 +1144,25 @@ class _FocusReturn:
     preview: bool = False
 
 
+@dataclasses.dataclass
+class _SplitReturn:
+    """The split layout a focus or preview of one folder goes back to.
+    Each panel is (open, index, photo, view, grid cursor, its photo)."""
+    mode: int
+    active: int
+    panels: list
+
+
+def _spot(images: list, photo, idx: int | None) -> int | None:
+    """Where a panel goes back to in `images`: its photo, else the place it
+    was, else nowhere."""
+    if photo in images:
+        return images.index(photo)
+    if idx is None or not images:
+        return None
+    return min(idx, len(images) - 1)
+
+
 def _landing(before: list, kept: set, i: int) -> int:
     """Where position i in before lands once only the kept photos are left:
     on the same photo, or on the next one kept when it went."""
@@ -1174,6 +1195,11 @@ class MainWindow(QMainWindow):
         self._sidebar_pick_mode = False
         self._browser_active = False
         self._browser_target: int | None = None   # the panel a pick opens in, None for all
+        self._browser_slot: int | None = None     # the panel the browser sits inside, if any
+        self._browser_info = False                # that panel's info was up when it opened
+        self._op_src: Open | None = None          # the folder a move or copy picks for
+        self._parked: list[Open] = []             # folders a focus or preview hides
+        self._split_return: _SplitReturn | None = None
         self._chord_prefix: str | None = None
         self._chord_timer = QTimer(self)
         self._chord_timer.setSingleShot(True)
@@ -1262,18 +1288,23 @@ class MainWindow(QMainWindow):
         return self._opens.of(st)
 
     def _held(self) -> list[Open]:
-        """The folders the panels show, the main one first."""
+        """The folders the panels show, the main one first, then the ones
+        a focus or preview hides."""
         held: list[Open] = []
         for slot in range(4):
             op = self._opens.of(self.state_for(slot))
             if op is not None and op not in held:
                 held.append(op)
-        return held
+        return held + [op for op in self._parked if op not in held]
 
     def _split(self) -> bool:
         """Whether the panels show more than one folder."""
         main = self.state_for(0)
         return any(self.state_for(s) is not main for s in range(1, 4))
+
+    def _multi(self) -> bool:
+        """Whether more than one folder is open, shown or hidden by a focus."""
+        return self._split() or bool(self._parked)
 
     def _live(self, st: AppState) -> AppState | None:
         """The state a panel holds now for the folder `st` was, if one does:
@@ -1298,6 +1329,8 @@ class MainWindow(QMainWindow):
         """Put a panel on photo `idx` of `st`, back in the image view when
         its folder changes."""
         if self.state_for(slot) is not st:
+            if slot == self._browser_slot:
+                self._close_browser()   # the page change would hide it with keys still going to it
             self._bind(slot, st)
             self._slot_mode[slot] = "image"
             self._stacks[slot].setCurrentIndex(0)
@@ -1390,6 +1423,7 @@ class MainWindow(QMainWindow):
             ("g", "grid bands", _BANDS[settings.grouping(self.state.recursive)]),
             ("b", "lookalike runs", "on" if settings.group_similar else "off"),
             ("f", "find duplicates", ""),
+            ("l", "linked panels", "on" if settings.link_names else "off"),
         ]
         # The rest act on the panels, which the overlay browser hides
         self._show_keys("SETTINGS", entries[:1] if self._browser_active else entries)
@@ -1432,6 +1466,9 @@ class MainWindow(QMainWindow):
         tracked = self._sidebar_tracks()
         for op in opens:
             self._rescan(op)
+        if self._split_return is not None and not self.state.focused and not self._preview_mode:
+            self._open_of(self.state).focus_return = None   # the focus went out of view with its photos
+            self._resplit(self._current_path(self.active_panel))
         self.thumb_bar.state = self.state
         self.thumb_bar.rebuild()
         self._refresh_all()
@@ -1798,6 +1835,7 @@ class MainWindow(QMainWindow):
             st = held.state
             if focus_file in st.images:
                 idx = st.images.index(focus_file)
+                self._unpark()
                 self._exit_all_modes()
                 if st is not self.state_for(0):
                     settings.set_last_dir(directory, recursive)
@@ -1822,7 +1860,8 @@ class MainWindow(QMainWindow):
         if not os.access(directory, os.R_OK | os.X_OK):
             self._flash(f"Cannot read {directory}", 4000)
             self.bring_forward()
-            return
+            return   # nothing opened, so the split stays to go back to
+        self._unpark()
         settings.set_last_dir(directory, recursive)
         self._leave_watch.clear()
         self._gone.clear()
@@ -1873,6 +1912,8 @@ class MainWindow(QMainWindow):
         stay as they are. A folder another panel shows is shared with it."""
         self._leave_pickers()
         if self._hold_load((path, recursive, slot)):
+            return
+        if not self._parked_open():
             return
         if self.mode == 1:
             self.load_path(path, recursive)
@@ -1940,6 +1981,10 @@ class MainWindow(QMainWindow):
     def _open_in_panel(self, slot: int) -> None:
         """Shift+O: the browser, its pick opening in this panel only. With one
         panel it opens for the whole window, as o does."""
+        if self._split_return is not None:
+            if not self._parked_open():
+                return
+            slot = self.active_panel   # leaving the preview put the split back
         if self.mode == 1:
             self._open_overlay("open")
             return
@@ -1955,6 +2000,8 @@ class MainWindow(QMainWindow):
         in the browser's order. From a subfolder open it opens the next tree,
         its photos anywhere below. With other folders open it moves only the
         active panel."""
+        if not self._parked_open():
+            return
         st = self.state
         recursive = st.recursive
         target = sibling(st.directory, step, recursive, self._open_of(st).dir_time)
@@ -1969,6 +2016,8 @@ class MainWindow(QMainWindow):
             self._flash(f"{target.name}/", 1500)   # also clears a no-folder flash still up
 
     def _exit_all_modes(self) -> None:
+        if self._browser_slot is not None:
+            self._close_browser()
         self._preview_mode = False
         self._preview_fullscreen = False
         self._last_grid_key = None
@@ -2064,6 +2113,8 @@ class MainWindow(QMainWindow):
     def _on_sidebar_dir(self, path: Path, recursive: bool = False) -> None:
         self._sidebar_pick_mode = False
         self._sidebar.set_mode("open")
+        if not self._parked_open():
+            return
         if self._split():
             self._load_into(self.active_panel, path, recursive)
         else:
@@ -2088,7 +2139,8 @@ class MainWindow(QMainWindow):
 
     def _open_overlay(self, mode: str = "open", target: int | None = None) -> None:
         """The browser over the panels. A pick opens for the whole window, or
-        in panel `target` only."""
+        in panel `target` only, and then the browser sits inside that panel
+        when it has the room, the others staying in view."""
         self._browser_active = True
         self._browser_target = target
         self._embedded_browser.set_mode(mode, None if target is None else target + 1)
@@ -2096,6 +2148,9 @@ class MainWindow(QMainWindow):
             self._open_at_photo(self._embedded_browser)
         else:
             self._embedded_browser.set_directory(self.state.directory)
+        if target is not None and mode == "open" and self._panel_holds_browser(target):
+            self._browser_into_panel(target)
+            return
         # Swap comp_holder content to show embedded browser
         while self._comp_holder.count():
             item = self._comp_holder.takeAt(0)
@@ -2110,12 +2165,44 @@ class MainWindow(QMainWindow):
         self._embedded_browser.show()
         self._embedded_browser.setFocus()
 
+    def _panel_holds_browser(self, slot: int) -> bool:
+        stack = self._stacks[slot]
+        need = _PANEL_BROWSER_MIN.expandedTo(self._embedded_browser.minimumSizeHint())
+        return (stack.isVisible() and stack.width() >= need.width()
+                and stack.height() >= need.height())
+
+    def _browser_into_panel(self, slot: int) -> None:
+        """The browser as a page of the panel's stack, over its image or grid."""
+        browser, stack, info = self._embedded_browser, self._stacks[slot], self._info_overlays[slot]
+        self._browser_slot, self._browser_info = slot, info.isVisible()
+        info.hide()
+        # Its size hint left out of the stack's, so the panels keep their shares
+        browser.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        stack.addWidget(browser)
+        stack.setCurrentWidget(browser)
+        browser.setFocus()
+
+    def _browser_out_of_panel(self) -> None:
+        slot, self._browser_slot = self._browser_slot, None
+        browser, stack = self._embedded_browser, self._stacks[slot]
+        stack.removeWidget(browser)
+        browser.hide()
+        browser.setParent(None)  # type: ignore[call-overload]
+        browser.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        stack.setCurrentIndex(1 if self._slot_mode[slot] == "grid" else 0)
+        path = self._current_path(slot)
+        if self._browser_info and path is not None:
+            self._info_overlays[slot].show_for(path, self._info_folder(path, self.state_for(slot)))
+
     def _close_browser(self) -> None:
         if not self._browser_active:
             return
         self._browser_active = False
         self._browser_target = None
-        self._apply_mode()  # cleans up comp_holder and restores panel stacks
+        if self._browser_slot is not None:
+            self._browser_out_of_panel()
+        else:
+            self._apply_mode()  # cleans up comp_holder and restores panel stacks
         self.setFocus()
 
     def _on_embedded_dismissed(self) -> None:
@@ -2236,9 +2323,8 @@ class MainWindow(QMainWindow):
         active = self.state.active_selections()
         if not active:
             return
-        if op in ("move", "copy") and self._split():
-            self._flash(_SPLIT_REFUSED, 3000)
-            return
+        # A panel clicked during the pick must not change whose photos go
+        self._op_src = self._open_of(self.state)
         self._pending_op = op
         if len(active) == 1:
             self._pending_sel = active[0]
@@ -2291,9 +2377,6 @@ class MainWindow(QMainWindow):
     # ── focus mode ────────────────────────────────────────────────────────────
 
     def _toggle_focus(self) -> None:
-        if self._split():
-            self._flash(_SPLIT_REFUSED, 3000)
-            return
         if self.state.focused:
             self._exit_focus()
             return
@@ -2308,14 +2391,18 @@ class MainWindow(QMainWindow):
             self._sel_picker.show_for("focus", active, self.state)
 
     def _enter_focus(self, mark: Mark) -> None:
+        if self._split():
+            self._park()
         if self._preview_mode:
-            self._exit_preview_mode()
+            self._exit_preview_mode(resplit=False)
         self._exit_all_modes()
         prev_layout = _FocusReturn(self.mode, self.active_panel, self._save_panel_paths())
         self.state.enter_focus(mark)
         n = len(self.state.images)
         if not n:
             self.state.exit_focus()
+            if self._split_return:
+                self._resplit(None)
             self._flash("Selection is empty.", 3000)
             return
         self._focus_return = prev_layout
@@ -2331,9 +2418,6 @@ class MainWindow(QMainWindow):
 
     def _toggle_run_focus(self, slot: int) -> None:
         """Narrow the view to the run of lookalikes the current photo is in."""
-        if self._split():
-            self._flash(_SPLIT_REFUSED, 3000)
-            return
         if self.state.focused:
             self._exit_focus()
             return
@@ -2355,12 +2439,14 @@ class MainWindow(QMainWindow):
             self._flash("This photo is not in a lookalike run.", 2500)
             return
         run = images[bounds[0]:bounds[1] + 1]
+        if self._split():
+            self._park()
         preview = self._preview_mode
         grids = {} if preview else {
             s: images[min(self._grid_panels[s].selection, len(images) - 1)]
             for s in range(self.mode) if self._slot_mode[s] == "grid"}
         if preview:
-            self._exit_preview_mode()
+            self._exit_preview_mode(resplit=False)
         self._exit_all_modes()
         self._focus_return = _FocusReturn(self.mode, self.active_panel, self._save_panel_paths(),
                                           run_start=bounds[0], grids=grids, preview=preview)
@@ -2390,6 +2476,9 @@ class MainWindow(QMainWindow):
 
         back = self._focus_return or _FocusReturn(self.mode, self.active_panel, saved)
         self._focus_return = None
+        if self._split_return and not back.preview:
+            self._resplit(viewed)
+            return
         self.mode = back.mode
         self.active_panel = back.active
         self._apply_mode()
@@ -2420,6 +2509,81 @@ class MainWindow(QMainWindow):
                     self._grid_panels[slot].set_selection(self.state.images.index(path))
         self._prefetch_visible()
         self._update_status()
+
+    def _park(self) -> None:
+        """A focus or preview of the active folder takes the whole window:
+        its layout cannot show two folders. The split is kept to go back to,
+        and the other folders stay open, saved and watched meanwhile."""
+        st = self.state
+        panels = []
+        for slot in range(self.mode):
+            images = self.state_for(slot).images
+            idx, sel = self.panel_imgs[slot], self._grid_panels[slot].selection
+            photo = images[idx] if idx is not None and idx < len(images) else None
+            panels.append((self._open_of(self.state_for(slot)), idx, photo,
+                           self._slot_mode[slot], sel, self._current_grid_path(slot)))
+        self._split_return = _SplitReturn(self.mode, self.active_panel, panels)
+        self._parked = [op for op in self._held() if op.state is not st]
+        path = self._current_path(self.active_panel)
+        at = st.images.index(path) if path is not None else None
+        for slot in range(4):
+            if self.state_for(slot) is not st:
+                self._rebind(slot, st, at if slot < self.mode else None)
+
+    def _resplit(self, viewed: Path | None) -> None:
+        """Give back the split a focus or preview took the window from, each
+        panel on its folder, photo and view, the active one on `viewed`."""
+        back = self._split_return
+        for slot, (op, idx, photo, view, sel, grid_photo) in enumerate(back.panels):
+            st = op.state   # a relist or zh since may have swapped it
+            self._rebind(slot, st, _spot(st.images, photo, idx))
+            self._slot_mode[slot] = view
+            self._stacks[slot].setCurrentIndex(1 if view == "grid" else 0)
+            if view == "grid":
+                self._grid_panels[slot]._sel = _spot(st.images, grid_photo, sel) or 0
+        self._unpark()
+        self.mode = back.mode
+        self.active_panel = back.active
+        st = self.state
+        if viewed in st.images:
+            at = st.images.index(viewed)
+            self.panel_imgs[self.active_panel] = at
+            if self._slot_mode[self.active_panel] == "grid":
+                self._grid_panels[self.active_panel]._sel = at
+        for op in self._held():
+            self._fill_empty_panels(op.state)
+        self._hide_rest()
+        self._apply_mode()
+        for slot in range(self.mode):
+            if self._slot_mode[slot] == "grid":
+                self._grid_panels[slot]._ensure_visible()
+        self.thumb_bar.rebuild()   # the same state as in the focus, with its whole list again
+        self._refresh_all()
+        idx = self.panel_imgs[self.active_panel]
+        if idx is not None:
+            self.thumb_bar.scroll_to(idx)
+        self._follow_names(self.active_panel)
+        self._prefetch_visible()
+        self._update_status()
+
+    def _unpark(self) -> None:
+        """Drop the split a focus or preview keeps. A whole-window open
+        closes the folders it hid with the rest, named."""
+        self._parked = []
+        self._split_return = None
+
+    def _parked_open(self) -> bool:
+        """Before a panel opens a folder while a focus or preview holds the
+        window: a focus refuses it, a preview gives the split back first.
+        False when refused."""
+        if self._split_return is None:
+            return True
+        if self.state.focused:
+            self._flash("Leave the focus first: v", 2500)
+            return False
+        if self._preview_mode:
+            self._exit_preview_mode()
+        return True
 
     def _remap_focus_return(self, gone, op: Open) -> None:
         """Move what a focus goes back to off photos about to leave the list."""
@@ -2481,10 +2645,14 @@ class MainWindow(QMainWindow):
         self.setFocus()
 
     def _execute_file_op(self, dest: Path, op: str, mark: Mark) -> None:
+        src, self._op_src = self._op_src, None
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
-        selected = self.state.get_selection(mark)
+        st = self.state if src is None else self._live(src.state)
+        if st is None:
+            return
+        selected = st.get_selection(mark)
         try:
             target = dest.resolve()
             there = {d for d in {p.parent for p in selected} if d.resolve() == target}
@@ -2493,7 +2661,7 @@ class MainWindow(QMainWindow):
         # A file already in dest stays put; it is neither moved nor a failure.
         here = [p for p in selected if p.parent in there]
         paths = sorted((p for p in selected if p.parent not in there),
-                       key=lambda p: (p.name, self.state.rel(p)))
+                       key=lambda p: (p.name, st.rel(p)))
         if not paths:
             self._flash("Destination is the folder you are already in.", 3000)
             return
@@ -2530,11 +2698,10 @@ class MainWindow(QMainWindow):
         ):
             return
         self._ops_busy = True
-        st = self.state
         worker = FileOpWorker(paths, dest, op, held)
         worker.signals.done.connect(
             lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths,
-                                                         clash, st, twins, len(here))
+                                                         clash, st, twins, len(here), dest)
         )
         QThreadPool.globalInstance().start(worker)
 
@@ -2545,7 +2712,7 @@ class MainWindow(QMainWindow):
         paths = self.state.get_selection(mark)
         n = len(paths)
         letter = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}[mark]
-        where = f" of {self._open_of(self.state).name}/" if self._split() else ""
+        where = f" of {self._open_of(self.state).name}/" if self._multi() else ""
         if not self._ask(
             "Trash selected",
             f"Move the {n} image{'s' if n != 1 else ''}{where} in selection {letter} to trash?",
@@ -2947,29 +3114,38 @@ class MainWindow(QMainWindow):
 
     def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,
-                         st=None, twins: set | None = None, stayed: int = 0) -> None:
+                         st=None, twins: set | None = None, stayed: int = 0,
+                         dest: Path | None = None) -> None:
+        """A move or copy is done. The folder it ran from drops or keeps the
+        photos, and every open folder whose list they land in takes them,
+        found by path: the active panel may be another folder by now."""
         self._ops_busy = False
+        dest = self._op_dest if dest is None else dest
         live = self.state if st is None else self._live(st)
+        chosen = paths if paths is not None else (st if live is None else live).get_selection(mark)
+        moved = [p for p in chosen if p not in failed]
+        landed = [dest / p.name for p in moved]
+        # The newcomer takes the path of a file it overwrote, but none of its
+        # marks or cached reads, in the source's own tree or a folder open elsewhere.
+        over = {dest / p.name for p in moved if p.name in (clash or ())}
         if live is None:
             # The user switched directories mid-op; touching the new state here
             # would clear its selections and persist the wipe.
+            self._land_in_open(landed, over, skip=None)
             self._flash(f"Finished {op} of {n_done} image(s) in the previous folder.", 5000)
             return
         st = live
-        moved = [p for p in (paths if paths is not None else st.get_selection(mark))
-                 if p not in failed]
+        src_op = self._open_of(st)
         if moved and paths is not None:
-            marked = {p for p in moved if st.is_delete(p)}
+            # A copy leaves the source's marks alone, so its undo has none to give back.
+            marked = {p for p in moved if st.is_delete(p)} if op == "move" else set()
             self._history.push(OpRecord(
                 kind=op,
-                items=[Item(src=p, dst=self._op_dest / p.name,
+                items=[Item(src=p, dst=dest / p.name,
                             created=p.name not in (clash or set()))
                        for p in moved],
-                dest=self._op_dest, mark=mark, marked=marked,
+                dest=dest, mark=mark, marked=marked,
             ))
-        # In a tree the photo a file overwrote can be listed. The newcomer
-        # takes its path but none of its marks or cached reads.
-        over = {self._op_dest / p.name for p in moved if p.name in (clash or ())}
         for path in over:
             st.unmark(path)
             st.selections.pop(path, None)
@@ -2977,22 +3153,20 @@ class MainWindow(QMainWindow):
             similar.invalidate(path)
         if op == "move":
             saved, before = self._save_panel_paths(st), list(st.images)
-            self._remap_focus_return(moved, self._open_of(st))
+            self._remap_focus_return(moved, src_op)
             st.remove_images(set(moved))
+            # A merge with another window's save must not keep their records
+            self._save_open(src_op, dropped={st.rel(p) for p in moved})
             self._rebuild_after_removal(saved, before, st)
-        for path in (paths or st.get_selection(mark)):
+        for path in chosen:
             if path not in failed and st.selections.get(path) is mark:
                 st.selections.pop(path, None)
         for path in moved:
             self.loader.invalidate(path)
-            self.loader.invalidate(self._op_dest / path.name)
-        self._list_landed([self._op_dest / p.name for p in moved], st)
+            self.loader.invalidate(dest / path.name)
+        self._list_landed(landed, st)
         self._refresh_file_selection()
-        if over:
-            listed = set(st.full_images or st.images)
-            self._files_rewritten([p for p in over if p in listed])
-            self._repaint_mark_views()
-            self.thumb_bar.refresh_marks()
+        into = self._land_in_open(landed, over, skip=st)
         verb = "Moved" if op == "move" else "Copied"
         msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
         refused = [p for p in failed if p in (twins or ())]
@@ -3002,9 +3176,47 @@ class MainWindow(QMainWindow):
             msg += f" {len(refused)} skipped, same name as another."
         if stayed:
             msg += f" {stayed} already there."
+        if into:
+            msg += f" In {self._where(into)}."
         if moved:
             msg += "  Ctrl+U undoes it."
         self._flash(msg, 5000)
+
+    def _land_in_open(self, landed: list, over: set, skip: AppState | None) -> list[Open]:
+        """Photos a move or copy put in folders open in the panels, or hidden
+        by a focus, join their lists, every panel there keeping its photo. A
+        file they wrote over loses its marks and reloads wherever it shows.
+        Returns the open folders, `skip`'s aside, that took any."""
+        took = []
+        for op in self._held():
+            st = op.state
+            if st is skip:
+                continue
+            for path in over:
+                if st.lists(path):
+                    st.unmark(path)
+                    st.selections.pop(path, None)
+                    op.sig = None
+            mine = [p for p in landed if st.lists(p)]
+            for path in mine:
+                op.carried.pop(st.rel(path), None)   # the record of a file gone from that name
+            self._list_landed(mine, st)
+            if mine:
+                took.append(op)
+        rewritten = [p for p in over if self._listing(p) is not None]
+        if rewritten:
+            self._files_rewritten(rewritten)
+        self._repaint_mark_views()
+        self.thumb_bar.refresh_marks()
+        self._touch_session()
+        return took
+
+    def _where(self, opens: list[Open]) -> str:
+        """The panels that show `opens`, or their names when a focus hides them."""
+        slots = [str(s + 1) for s in range(self.mode) if self._open_of(self.state_for(s)) in opens]
+        if slots:
+            return f"panel{'s' if len(slots) > 1 else ''} {', '.join(slots)}"
+        return ", ".join(f"{op.name}/" for op in opens)
 
     def _list_landed(self, landed: list, st: AppState) -> None:
         """Photos a move or copy put inside the folder of `st` join its list,
@@ -3170,6 +3382,52 @@ class MainWindow(QMainWindow):
             gp.update()
         self._update_status()
         self._flash(f"Lookalike grouping: {'on' if on else 'off'}", 2500)
+
+    def _toggle_link_names(self) -> None:
+        on = settings.toggle_link_names()
+        self._follow_names(self.active_panel)
+        self._update_status()
+        self._flash(f"Linked panels: {'on, by file name' if on else 'off'}", 2500)
+
+    @staticmethod
+    def _namesake(st: AppState, rel: str, path: Path) -> int | None:
+        """Where `st` lists the photo matching `path`: the same path below
+        the root, else the same name, else the same name up to its extension."""
+        below = st.directory / rel   # a path compare, as rel() on every photo is slow
+        for same in (lambda p: p == below, lambda p: p.name == path.name,
+                     lambda p: p.stem == path.stem):
+            for i, p in enumerate(st.images):
+                if same(p):
+                    return i
+        return None
+
+    def _follow_names(self, slot: int) -> None:
+        """Linked panels: the panels on other folders go to the namesake of the
+        photo the active one moved to, and stay where they are without one."""
+        if not settings.link_names or slot != self.active_panel or not self._split():
+            return
+        path = self._current_path(slot)
+        if path is None:
+            return
+        lead = self.state_for(slot)
+        rel = lead.rel(path)
+        found: dict[int, int | None] = {}   # per folder, by id: one in two panels moves both
+        for other in range(self.mode):
+            st = self.state_for(other)
+            if st is lead:
+                continue
+            if id(st) not in found:
+                found[id(st)] = self._namesake(st, rel, path)
+            idx = found[id(st)]
+            if idx is None:
+                continue
+            if self._slot_mode[other] == "grid":
+                self._grid_panels[other].set_selection(idx)
+            else:
+                self.panel_imgs[other] = idx
+                self._refresh_panel(other)
+                self._update_info_overlay(other)
+        self._sync_thumb_selection()
 
     def _jump_group(self, slot: int, forward: bool) -> None:
         if self._slot_mode[slot] != "grid":
@@ -3370,6 +3628,10 @@ class MainWindow(QMainWindow):
         if back is not None:
             back.paths = [new if p == old else p for p in back.paths]
             back.grids = {slot: new if p == old else p for slot, p in back.grids.items()}
+        split = self._split_return
+        if split is not None:
+            split.panels = [(o, i, new if p == old else p, view, sel, new if g == old else g)
+                            for o, i, p, view, sel, g in split.panels]
         op.carried.pop(st.rel(new), None)   # a record left by a file gone from that name
         self._resort(st.sort_key, st)
         if run_from is not None:
@@ -3422,9 +3684,6 @@ class MainWindow(QMainWindow):
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
-        if self._split():
-            self._flash(_SPLIT_REFUSED, 3000)
-            return
         rec = self._history.peek_redo() if forward else self._history.peek_undo()
         if rec is None:
             self._flash("Nothing to redo." if forward else "Nothing to undo.", 2000)
@@ -3454,7 +3713,7 @@ class MainWindow(QMainWindow):
             op = "trash" if not forward else "copy"
 
         self._ops_busy = True
-        st = self.state
+        st = self.state   # only to tell when nothing open is left to update
         worker = HistoryWorker(pairs, op)
         worker.signals.done.connect(
             lambda ok, failed: self._on_history_done(rec, forward, ok, failed, st))
@@ -3481,39 +3740,52 @@ class MainWindow(QMainWindow):
         self._flash(f"{'Redid' if forward else 'Undid'} rotate of {item.src.name}", 2500)
 
     def _on_history_done(self, rec, forward: bool, ok: list, failed: list, st=None) -> None:
+        """A replayed move or copy is done. Every open folder a file left or
+        landed in is updated by path, whichever panel is active by now."""
         self._ops_busy = False
         if rec.kind == "rename":   # ahead of the folder check: _renamed covers a folder left
             self._rename_replayed(rec, forward, ok, failed)
             return
-        live = self.state if st is None else self._live(st)
-        if live is None:
-            self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
-            return
-        st = live
         for it in ok:
             self.loader.invalidate(it.src)
             self.loader.invalidate(it.dst)
-
-        if st.focused:
-            self._exit_focus()
-
-        saved = self._save_panel_paths(st)
         landed = [(it.dst if forward else it.src) for it in ok]
         gone = {(it.src if forward else it.dst) for it in ok}
-        if rec.kind == "move" or (rec.kind == "copy" and not forward):
-            st.remove_images(gone)
-        here = [p for p in landed if p not in st.images and st.lists(p)]
-        if here:
-            st.images.extend(here)
-            if st.full_images is not None:
-                st.full_images.extend(here)
-            st.sort(st.sort_key)
+        touched = [op for op in self._held()
+                   if not gone.isdisjoint(self._full_list(op.state))
+                   or any(op.state.lists(p) for p in landed)]
+        if not touched and st is not None and self._live(st) is None:
+            self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
+            return
 
-        self._restore_panel_positions(saved, st=st)
-        self._fill_empty_panels(st)
-        self._clamp_grid_selections(st)
-        if self.thumb_bar.state is st:
-            self.thumb_bar.rebuild()
+        if self.state.focused:
+            self._exit_focus()   # first: leaving a focus can put other folders back in panels
+
+        removes = rec.kind == "move" or (rec.kind == "copy" and not forward)
+        for op in touched:
+            st = op.state
+            left = gone.intersection(self._full_list(st)) if removes else set()
+            saved = self._save_panel_paths(st)
+            grids = {slot: self._current_grid_path(slot) for slot in self.slots_of(st)}
+            if left:
+                st.remove_images(left)
+            listed = set(st.images)
+            here = [p for p in landed if p not in listed and st.lists(p)]
+            if here:
+                st.images.extend(here)
+                if st.full_images is not None:
+                    st.full_images.extend(here)
+                st.sort(st.sort_key)
+            self._restore_panel_positions(saved, st=st)
+            self._fill_empty_panels(st)
+            self._restore_grid_cursors(grids, st)
+            for path in landed:
+                if st.lists(path):
+                    op.carried.pop(st.rel(path), None)
+            if left:
+                self._save_open(op, dropped={st.rel(p) for p in left})
+            if self.thumb_bar.state is st:
+                self.thumb_bar.rebuild()
         self._refresh_all()
 
         if ok:
@@ -3524,13 +3796,16 @@ class MainWindow(QMainWindow):
             (self._history.push_redo if forward else self._history.push_undo)(
                 dataclasses.replace(rec, items=[it for it, _ in failed]))
         if ok and not forward:
-            restored = [it.src for it in ok if it.src in st.images]
-            for p in restored:
-                if p in (rec.marked or set()):
-                    st.marks[p] = Mark.DELETE
-            if rec.mark and st.selection_count(rec.mark) == 0:
+            for op in touched:
+                st = op.state
+                listed = set(st.images)
+                restored = [it.src for it in ok if it.src in listed]
                 for p in restored:
-                    st.selections[p] = rec.mark
+                    if p in (rec.marked or set()):
+                        st.marks[p] = Mark.DELETE
+                if rec.mark and st.selection_count(rec.mark) == 0:
+                    for p in restored:
+                        st.selections[p] = rec.mark
             self._refresh_file_selection()
 
         self._update_status()
@@ -3540,6 +3815,29 @@ class MainWindow(QMainWindow):
             reasons = ", ".join(sorted({r for _, r in failed}))
             msg += f" {len(failed)} skipped — {reasons}."
         self._flash(msg, 5000)
+
+    @staticmethod
+    def _full_list(st: AppState) -> list:
+        """Every photo the folder lists, the ones a focus leaves out too."""
+        return st.full_images if st.full_images is not None else st.images
+
+    def _current_grid_path(self, slot: int) -> Path | None:
+        images = self.state_for(slot).images
+        sel = self._grid_panels[slot].selection
+        return images[sel] if 0 <= sel < len(images) else None
+
+    def _restore_grid_cursors(self, saved: dict, st: AppState) -> None:
+        """Put each grid cursor of `st` back on the photo in `saved`, or as near
+        its place as the list now allows."""
+        at = {p: i for i, p in enumerate(st.images)}
+        n = len(st.images)
+        for slot in self.slots_of(st):
+            gp = self._grid_panels[slot]
+            path = saved.get(slot)
+            gp._sel = at[path] if path in at else min(gp.selection, max(n - 1, 0))
+            if slot < self.mode and self._slot_mode[slot] == "grid":
+                gp._ensure_visible()
+                gp.update()
 
     def _rename_replayed(self, rec, forward: bool, ok: list, failed: list) -> None:
         """An undone or redone rename swaps the path in place as the rename
@@ -3560,9 +3858,9 @@ class MainWindow(QMainWindow):
     def _toggle_preview_mode(self) -> None:
         if self._preview_mode:
             self._exit_preview_mode()
-        elif self._split():
-            self._flash(_SPLIT_REFUSED, 3000)
         else:
+            if self._split():
+                self._park()
             self._enter_preview_mode()
 
     def _enter_preview_mode(self) -> None:
@@ -3592,7 +3890,9 @@ class MainWindow(QMainWindow):
         self._update_highlights()
         self._update_status()
 
-    def _exit_preview_mode(self) -> None:
+    def _exit_preview_mode(self, resplit: bool = True) -> None:
+        """Back to the panels. A preview that took the window from other
+        folders gives the split back, unless a focus takes over from it."""
         self._preview_mode = False
         self._preview_fullscreen = False
         # Restore left panel to image view showing whatever was selected
@@ -3606,6 +3906,8 @@ class MainWindow(QMainWindow):
         self._sync_thumb_selection()
         self._update_highlights()
         self._update_status()
+        if resplit and self._split_return and not self.state.focused:
+            self._resplit(self._current_path(0))
 
     def _toggle_preview_fullscreen(self) -> None:
         self._preview_fullscreen = not self._preview_fullscreen
@@ -3639,6 +3941,7 @@ class MainWindow(QMainWindow):
         """Live-update the preview panel when navigating the grid in preview mode."""
         self._update_info_overlay(slot)
         self._update_status()
+        self._follow_names(slot)
         if not self._preview_mode or slot != 0:
             return
         preview_slot = 1
@@ -3734,6 +4037,8 @@ class MainWindow(QMainWindow):
             parts.append("ungrouped")
         if not settings.group_similar:
             parts.append("no-lookalike")
+        if settings.link_names and self._split():
+            parts.append("linked")
         if self._pending_op and self._pending_sel:
             parts.append(f"picking {self._pending_op} dest for {_sel_labels[self._pending_sel]}")
         elif active_sels:
@@ -3777,6 +4082,7 @@ class MainWindow(QMainWindow):
         self._refresh_panel(slot)
         self._sync_thumb_selection()
         self._scroll_strip(slot, new_idx)
+        self._follow_names(slot)
         self._prefetch_visible()
         self._update_status()
         self._update_info_overlay(slot)
@@ -3790,19 +4096,27 @@ class MainWindow(QMainWindow):
         self._refresh_panel(slot)
         self._sync_thumb_selection()
         self._scroll_strip(slot, idx)
+        self._follow_names(slot)
         self._update_status()
         self._update_info_overlay(slot)
 
     def _set_active(self, slot: int) -> None:
         if slot < self.mode:
+            if self._browser_slot is not None and slot != self._browser_slot:
+                self._on_embedded_dismissed()   # a click on another panel leaves it, as Esc does
+            if self._sel_picker.isVisible() and self.state_for(slot) is not self.state:
+                self._sel_picker._dismiss()   # its letters count the folder left behind
             self.active_panel = slot
             self._update_highlights()
             self._update_status()
 
     def _on_thumb_clicked(self, idx: int) -> None:
+        if self._browser_slot is not None:
+            self._on_embedded_dismissed()
         slot = self.active_panel
         self.panel_imgs[slot] = idx
         self._refresh_panel(slot)
+        self._follow_names(slot)
         self._sync_thumb_selection()
         self._update_status()
         self._follow_photo(clicked=True)
@@ -3828,6 +4142,7 @@ class MainWindow(QMainWindow):
         self._refresh_panel(slot)
         self._sync_thumb_selection()
         self._scroll_strip(slot, idx)
+        self._follow_names(slot)
         self._update_highlights()
         self._update_status()
         self._update_info_overlay(slot)
@@ -4121,7 +4436,7 @@ class MainWindow(QMainWindow):
             self._flash("No images marked for deletion"
                         + (f" in {name}/." if elsewhere else "."), 3000)
             return
-        if not self._split():
+        if not self._multi():
             asked = self._ask("Confirm deletion", f"Move {count} image(s) to trash?")
         else:
             # Only this panel's folder: the others' marks wait for their own Ctrl+D.
@@ -4175,7 +4490,7 @@ class MainWindow(QMainWindow):
         marked = sum(op.state.delete_count() for op in self._held())
         detail = ""
         if marked:
-            where = f": {self._marks_per_folder()}" if self._split() else ""
+            where = f": {self._marks_per_folder()}" if self._multi() else ""
             detail = f"{marked} image(s) still marked for deletion{where}."
         if self._ask("Quit", "Quit photocull?", detail):
             self.close()
@@ -4334,6 +4649,8 @@ class MainWindow(QMainWindow):
                 self._toggle_group_similar()
             elif key == Qt.Key.Key_F and not ctrl and not shift:
                 self._find_duplicates()
+            elif key == Qt.Key.Key_L and not ctrl and not shift:
+                self._toggle_link_names()
             else:
                 self._flash("chord canceled", 1500)
                 self._redispatch(event)
@@ -4698,11 +5015,12 @@ class MainWindow(QMainWindow):
             history_pool().waitForDone(30000)
             self._ops_busy = False
         self._save_session()
-        main = self.state_for(0)
+        back = self._split_return
+        main = self.state_for(0) if back is None else back.panels[0][0].state
         if main.images:
             # Last window closed wins. A browser-only window leaves it alone,
             # so an unmounted card's folder still reopens once it is back.
-            # The left panel's folder is the one that reopens.
+            # The left panel's folder is the one that reopens, under a focus too.
             settings.set_last_dir(main.directory, main.recursive)
         opens = [op for op in self._held() if op.state.delete_count()]
         count = sum(op.state.delete_count() for op in opens)
@@ -4713,7 +5031,7 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("Quit")
         box.setText(f"{count} image(s) marked for deletion.")
-        where = self._marks_per_folder() + "\n" if self._split() else ""
+        where = self._marks_per_folder() + "\n" if self._multi() else ""
         box.setInformativeText(where + "Move them to trash before quitting?")
         yes = box.addButton(QMessageBox.StandardButton.Yes)
         no = box.addButton(QMessageBox.StandardButton.No)

@@ -373,20 +373,6 @@ def test_rotate_refreshes_every_panel_on_that_photo_only(win, folders, monkeypat
     assert win._open_of(win.state_for(1)).sig is None and (a / "a_0.jpg").exists()
 
 
-def test_keys_that_need_one_folder_are_refused_while_split(win, folders):
-    split(win, folders[1])
-    win.state.toggle_select(win._current_path(1), Mark.SELECT_A)
-    for key, mods, text in ((Qt.Key.Key_M, NONE, "m"), (Qt.Key.Key_C, NONE, "c"),
-                            (Qt.Key.Key_V, NONE, "v"), (Qt.Key.Key_V, SHIFT, "V"),
-                            (Qt.Key.Key_P, NONE, "p"), (Qt.Key.Key_U, CTRL, ""),
-                            (Qt.Key.Key_R, CTRL, "")):
-        win._flash_until = None
-        press(win, key, mods, text)
-        assert flashed(win) == window_module._SPLIT_REFUSED, text
-    assert not win._preview_mode and not win.state.focused and not win._browser_active
-    assert win._pending_op is None
-
-
 # ── layout changes ────────────────────────────────────────────────────────────
 
 def test_more_panels_copy_the_active_one_and_keep_the_rest(win, folders):
