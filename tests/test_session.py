@@ -46,7 +46,7 @@ def test_an_edited_file_does_not_inherit_old_marks(folder, listed):
     os.utime(photo, (1_900_000_000, 1_900_000_000))
 
     again = fresh(folder)
-    marks, sels, carried = session.restore(again)
+    marks, sels, carried, _ = session.restore(again)
     assert (marks, sels) == (0, 0)
     assert "IMG_2.jpg" in carried
 
@@ -59,7 +59,7 @@ def test_a_trashed_file_leaves_the_record(folder, listed):
     listed.remove_images({photo})
     session.save(listed, dropped={"IMG_3.jpg"})
 
-    assert session.restore(fresh(folder)) == (0, 0, {})
+    assert session.restore(fresh(folder)) == (0, 0, {}, set())
 
 
 def test_an_empty_listing_never_wipes_the_record(folder, listed):
@@ -82,6 +82,39 @@ def test_two_windows_on_one_folder_merge(folder, listed):
 
     again = fresh(folder)
     assert session.restore(again)[:2] == (1, 1)
+
+
+def test_another_folders_save_is_no_merge(folder, listed, tmp_path):
+    photo = by_name(listed, "IMG_0.jpg")
+    listed.toggle_delete(photo)
+    session.save(listed)
+    seen, record = session._fingerprint(), session.saved(folder)
+    (tmp_path / "other").mkdir()
+    save_photo(scene(9), tmp_path / "other" / "o.jpg")
+    elsewhere = AppState.from_directory(tmp_path / "other")
+    elsewhere.toggle_delete(elsewhere.images[0])
+    session.save(elsewhere)   # another window, on another folder
+
+    listed.toggle_delete(photo)
+    assert session.save(listed, seen=seen, record=record) is False
+    assert session.restore(fresh(folder))[:2] == (0, 0)
+
+
+def test_a_merge_keeps_the_other_windows_pick_and_this_ones_unmark(folder, listed):
+    photo = by_name(listed, "IMG_0.jpg")
+    listed.toggle_delete(photo)
+    session.save(listed)
+    seen, record = session._fingerprint(), session.saved(folder)
+    other = fresh(folder)
+    session.restore(other)
+    other.toggle_select(by_name(other, "IMG_1.jpg"), Mark.SELECT_A)
+    session.save(other)
+
+    listed.toggle_delete(photo)
+    assert session.save(listed, seen=seen, record=record) is True
+    again = fresh(folder)
+    assert session.restore(again)[:2] == (0, 1)
+    assert again.selections == {by_name(again, "IMG_1.jpg"): Mark.SELECT_A}
 
 
 @pytest.fixture
@@ -151,4 +184,4 @@ def test_a_dropped_file_below_the_root_leaves_the_tree_record(rounds):
     st.remove_images({gone})
     session.save(st, dropped={"round-2/B.jpg"})
     again = AppState.from_directory(rounds, recursive=True)
-    assert session.restore(again) == (1, 0, {})
+    assert session.restore(again) == (1, 0, {}, set())

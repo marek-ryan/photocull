@@ -149,7 +149,7 @@ def test_a_photo_deleted_outside_the_app_drops_out(win, photos):
     assert not st.marks and st.selections == {c: Mark.SELECT_B}
     assert strip(win) == st.images and len(st.images) == 5
     again = AppState.from_directory(photos)
-    _, _, carried = session.restore(again)
+    _, _, carried, _ = session.restore(again)
     assert again.selections == {c: Mark.SELECT_B} and b.name not in carried
 
 

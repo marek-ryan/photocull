@@ -95,6 +95,24 @@ def no_live_refresh(monkeypatch):
     monkeypatch.setattr(settings, "live_refresh", False)
 
 
+@pytest.fixture(autouse=True)
+def saved_settings(monkeypatch):
+    """What a test writes to QSettings goes back after it, since a later
+    load_persisted reads it: a split window's layout, zh's hidden files."""
+    from PyQt6.QtCore import QSettings
+    from photocull import settings
+    monkeypatch.setattr(settings, "layout", None)
+    qs = QSettings("photocull", "photocull")
+    before = {key: qs.value(key) for key in qs.allKeys()}
+    yield
+    for key in qs.allKeys():
+        if key not in before:
+            qs.remove(key)
+    for key, value in before.items():
+        if qs.value(key) != value:
+            qs.setValue(key, value)
+
+
 @pytest.fixture(scope="session")
 def qapp():
     from PyQt6.QtWidgets import QApplication

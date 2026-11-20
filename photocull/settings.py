@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import QSettings
@@ -14,6 +16,7 @@ browser_sort: str = "mtime"   # folder list order in both browsers, one of BROWS
 browser_sort_reverse: bool = False
 live_refresh: bool = True     # files coming and going in the open folder show up on their own
 link_names: bool = False      # panels on other folders follow the active photo by file name
+layout: dict | None = None    # the panels at the last close, while they showed more than one folder
 
 BROWSER_SORTS = ("name", "mtime", "size", "ext")
 _GROUP_MODES = ("folder", "date", "off")
@@ -28,10 +31,32 @@ def visible(path: Path) -> bool:
     return show_hidden or not is_hidden(path)
 
 
+def _layout(raw) -> dict | None:
+    """A saved layout: `mode` panels, the `active` one, and each panel's
+    folder, tree flag, photo and view. None for anything else."""
+    try:
+        value = json.loads(raw)
+        mode, active, panels = value["mode"], value["active"], value["panels"]
+        if not (type(mode) is int and 2 <= mode <= 4 and type(active) is int
+                and 0 <= active < mode and isinstance(panels, list) and len(panels) == mode):
+            return None
+        kept = []
+        for p in panels:
+            if not (isinstance(p["dir"], str) and os.path.isabs(p["dir"])
+                    and isinstance(p["tree"], bool)
+                    and (p["photo"] is None or isinstance(p["photo"], str))
+                    and p["view"] in ("image", "grid")):
+                return None
+            kept.append({k: p[k] for k in ("dir", "tree", "photo", "view")})
+        return {"mode": mode, "active": active, "panels": kept}
+    except Exception:
+        return None
+
+
 def load_persisted() -> None:
     global show_hidden, dynamic_select, date_source, persist_marks, group_mode
     global group_similar, last_dir, last_recursive, browser_sort, browser_sort_reverse
-    global live_refresh, link_names
+    global live_refresh, link_names, layout
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
@@ -50,6 +75,7 @@ def load_persisted() -> None:
         browser_sort_reverse = s.value("browser_sort_reverse", False) in (True, "true")
         live_refresh = s.value("live_refresh", True) not in (False, "false")
         link_names = s.value("link_names", False) in (True, "true")
+        layout = _layout(s.value("layout", ""))
     except Exception:
         pass
 
@@ -170,6 +196,19 @@ def set_last_dir(path: Path, recursive: bool = False) -> None:
         s = QSettings("photocull", "photocull")
         s.setValue("last_dir", last_dir)
         s.setValue("last_recursive", recursive)
+    except Exception:
+        pass
+
+
+def set_layout(value: dict | None) -> None:
+    global layout
+    layout = value
+    try:
+        s = QSettings("photocull", "photocull")
+        if value is None:
+            s.remove("layout")
+        else:
+            s.setValue("layout", json.dumps(value))
     except Exception:
         pass
 
