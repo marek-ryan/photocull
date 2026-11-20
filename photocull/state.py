@@ -217,6 +217,7 @@ class AppState:
     focus_mark: Mark | None = None                # selection currently isolated
     focus_run: bool = False                       # or a run of lookalikes
     full_images: list[Path] | None = None         # whole list, stashed while focused
+    shared: bool = False                          # marks shared with a tree or subfolder beside it
 
     @classmethod
     def from_directory(cls, path: Path, recursive: bool = False) -> "AppState":
@@ -253,6 +254,17 @@ class AppState:
         except ValueError:
             return path.name
 
+    def owned(self, flags: dict) -> list:
+        """The (path, mark) entries of `flags` for photos this open lists.
+        Marks shared with another open hold its photos too."""
+        if not self.shared:
+            return list(flags.items())
+        mine = set(self.full_images if self.full_images is not None else self.images)
+        return [(p, m) for p, m in flags.items() if p in mine]
+
+    def marked(self) -> list[Path]:
+        return [p for p, m in self.owned(self.marks) if m == Mark.DELETE]
+
     def lists(self, path: Path) -> bool:
         """Whether a fresh listing of this open would hold `path`."""
         root = self.directory
@@ -272,13 +284,14 @@ class AppState:
         for path in paths:
             bisect.insort(target, path, key=key_fn)
 
-    def remove_images(self, paths) -> None:
-        """Drop paths from the visible list and the stashed full list."""
+    def remove_images(self, paths, keep=()) -> None:
+        """Drop paths from the visible list and the stashed full list, and
+        their flags but for those in `keep`, which an open sharing them lists."""
         gone = set(paths)
         self.images = [p for p in self.images if p not in gone]
         if self.full_images is not None:
             self.full_images = [p for p in self.full_images if p not in gone]
-        for path in gone:
+        for path in gone.difference(keep):
             self.marks.pop(path, None)
             self.selections.pop(path, None)
 
@@ -295,7 +308,7 @@ class AppState:
         return self.marks.get(path) == Mark.DELETE
 
     def delete_count(self) -> int:
-        return sum(1 for m in self.marks.values() if m == Mark.DELETE)
+        return len(self.marked())
 
     def toggle_select(self, path: Path, mark: Mark) -> None:
         """Toggle a selection mark. One image can only be in one selection."""
@@ -305,7 +318,7 @@ class AppState:
             self.selections[path] = mark
 
     def get_selection(self, mark: Mark) -> list[Path]:
-        return [p for p, m in self.selections.items() if m == mark]
+        return [p for p, m in self.owned(self.selections) if m == mark]
 
     def drag_set(self, path: Path, alone: bool = False) -> list[Path]:
         """What a drag from this photo carries: the whole selection it is in,
@@ -317,11 +330,11 @@ class AppState:
         return [p for p in shown if self.selections.get(p) is mark]
 
     def active_selections(self) -> list[Mark]:
-        seen = set(self.selections.values())
+        seen = {m for _, m in self.owned(self.selections)}
         return [m for m in (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C) if m in seen]
 
     def selection_count(self, mark: Mark) -> int:
-        return sum(1 for m in self.selections.values() if m == mark)
+        return len(self.get_selection(mark))
 
     def select_all(self, mark: Mark) -> None:
         for path in self.images:
@@ -333,10 +346,19 @@ class AppState:
         )
 
     def clear_selection(self, mark: Mark) -> None:
-        self.selections = {p: m for p, m in self.selections.items() if m != mark}
+        for path in self.get_selection(mark):
+            del self.selections[path]
 
     def clear_all_selections(self) -> None:
-        self.selections.clear()
+        for path, _ in self.owned(self.selections):
+            del self.selections[path]
+
+    def unshare(self) -> None:
+        """Keep only this open's own entries, in dicts of its own."""
+        if self.shared:
+            self.marks = dict(self.owned(self.marks))
+            self.selections = dict(self.owned(self.selections))
+            self.shared = False
 
     @property
     def focused(self) -> bool:
@@ -370,9 +392,8 @@ class AppState:
         """Returns (trashed, failed). Files that could not be trashed keep both
         their mark and their place in the list — a read-only card or a mount
         with no trash must not look like a successful cull."""
-        to_delete = {p for p, m in self.marks.items() if m == Mark.DELETE}
+        to_delete = set(self.marked())
         failed = trash(to_delete)
         ok = to_delete - set(failed)
         self.remove_images(ok)
-        self.marks = {p: Mark.DELETE for p in failed}
         return len(ok), failed

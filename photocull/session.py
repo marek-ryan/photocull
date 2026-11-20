@@ -67,8 +67,8 @@ def _stat(path: Path) -> tuple[int, int] | None:
 
 def signature(state) -> frozenset:
     return frozenset(
-        [(str(p), "x") for p in state.marks]
-        + [(str(p), _FLAG[m]) for p, m in state.selections.items() if m in _FLAG]
+        [(str(p), "x") for p, _ in state.owned(state.marks)]
+        + [(str(p), _FLAG[m]) for p, m in state.owned(state.selections) if m in _FLAG]
     )
 
 
@@ -81,20 +81,24 @@ def record_for(path: Path, mark, selection) -> list | None:
     return [flags, stat[0], stat[1]] if flags else None
 
 
-def apply_record(state, path: Path, rec) -> str | None:
-    """Put one saved record back on `path`. Returns its flags, or None when
-    the file changed since and the record no longer holds."""
+def apply_record(state, path: Path, rec, mark: bool = True, pick: bool = True) -> str | None:
+    """Put one saved record back on `path`, its delete mark only with `mark`
+    and its selection only with `pick`. Returns its flags, or None when the
+    file changed since and the record no longer holds."""
     stat = _stat(path)
     if not stat or len(rec) != 3 or [stat[0], stat[1]] != rec[1:]:
         return None
     flags = rec[0]
-    if "x" in flags:
+    if mark and "x" in flags:
         state.marks[path] = Mark.DELETE
-    for ch in flags:
-        if ch in _UNFLAG:
-            state.selections[path] = _UNFLAG[ch]
-            break
+    sel = _picked(flags)
+    if pick and sel is not None:
+        state.selections[path] = sel
     return flags
+
+
+def _picked(flags: str) -> Mark | None:
+    return next((_UNFLAG[ch] for ch in flags if ch in _UNFLAG), None)
 
 
 def saved(directory: Path, recursive: bool = False) -> dict:
@@ -102,26 +106,36 @@ def saved(directory: Path, recursive: bool = False) -> dict:
     return _load().get(_key(directory, recursive), {}).get("files", {})
 
 
-def restore(state) -> tuple[int, int, dict]:
-    """Apply saved marks to `state`. Returns (n_marks, n_selections, carried),
-    where carried holds records that did not match anything listed now."""
+def restore(state, standing: set | None = None) -> tuple[int, int, dict, set]:
+    """Apply saved marks to `state`. Returns (n_marks, n_selections, carried,
+    overridden), counting only the flags applied. Carried holds records that
+    did not match anything listed now. The photos in `standing` show in an
+    open folder `state` shares its marks with, whose flags win: a saved
+    delete mark is never added to them, a saved selection only where they
+    have none. Overridden names the records that lost a flag that way."""
     files = saved(state.directory, state.recursive)
     if not files:
-        return 0, 0, {}
+        return 0, 0, {}, set()
 
     # full_images while focused — otherwise every unfocused file looks missing
     by_rel = {state.rel(p): p for p in (state.full_images or state.images)}
     n_marks = n_sels = 0
-    carried = {}
+    carried, overridden = {}, set()
     for name, rec in files.items():
         path = by_rel.get(name)
-        flags = apply_record(state, path, rec) if path else None
+        held = standing is not None and path in standing
+        had = state.selections.get(path) if held else None
+        flags = apply_record(state, path, rec, mark=not held, pick=had is None) if path else None
         if flags is None:
             carried[name] = rec
             continue
-        n_marks += "x" in flags
-        n_sels += any(ch in _UNFLAG for ch in flags)
-    return n_marks, n_sels, carried
+        sel = _picked(flags)
+        n_marks += "x" in flags and not held
+        n_sels += sel is not None and had is None
+        if held and (("x" in flags and path not in state.marks)
+                     or (had is not None and sel not in (None, had))):
+            overridden.add(name)
+    return n_marks, n_sels, carried, overridden
 
 
 def _fingerprint() -> tuple:
@@ -133,16 +147,18 @@ def _fingerprint() -> tuple:
 
 
 def save(state, carried: dict | None = None, dropped: set | None = None,
-         seen: tuple | None = None) -> bool:
+         seen: tuple | None = None, record: dict | None = None) -> bool:
     """`dropped` names files that genuinely left (trashed, moved), by their
     path below the root — they are removed from the record even when the
-    directory is now empty."""
+    directory is now empty. `seen` is the sessions file as this window last
+    read or wrote it, `record` this folder's records then. Returns whether
+    another window changed them since."""
     if not state.images and not dropped:
         return False   # an empty listing is never evidence that marks were removed
     files = dict(carried or {})
     for name in (dropped or ()):
         files.pop(name, None)
-    for path in set(state.marks) | set(state.selections):
+    for path in {p for p, _ in state.owned(state.marks) + state.owned(state.selections)}:
         stat = _stat(path)
         if stat is None:
             continue
@@ -157,14 +173,18 @@ def save(state, carried: dict | None = None, dropped: set | None = None,
 
     dirs = _load()
     key = _key(state.directory, state.recursive)
-    conflict = seen is not None and seen != _fingerprint()
+    existing = dirs.get(key, {}).get("files", {})
+    conflict = (seen is not None and seen != _fingerprint()
+                and (record is None or existing != record))
     if conflict:
-        # Another window wrote since we last read. Keep every record it made
-        # except for the files this window actually changed, so two windows on
-        # one folder merge instead of the last writer winning.
-        existing = dirs.get(key, {}).get("files", {})
+        # Another window wrote this folder's records since we last read them.
+        # Keep what it changed, except for the files this window names, so two
+        # windows on one folder merge instead of the last writer winning. A
+        # record still as this window saw it, and not named here, was cleared here.
         mine = set(files) | set(dropped or ())
-        files = {**{n: r for n, r in existing.items() if n not in mine}, **files}
+        before = record or {}
+        files = {**{n: r for n, r in existing.items() if n not in mine and before.get(n) != r},
+                 **files}
     if files:
         dirs[key] = {"saved": int(time.time()), "files": files}
     else:
@@ -173,13 +193,46 @@ def save(state, carried: dict | None = None, dropped: set | None = None,
     return conflict
 
 
+def _name_in(root: str, recursive: bool, parent: str, name: str) -> str | None:
+    """The name a file `name` in the folder `parent` goes by in the record
+    kept for `root`, both real paths, or None when that record can't hold it."""
+    if parent == root:
+        return name
+    if recursive and Path(parent).is_relative_to(root):
+        return f"{Path(parent).relative_to(root).as_posix()}/{name}"
+    return None
+
+
+def record_name(state, path: Path) -> str | None:
+    """`path`'s name in the record of the open `state`, or None when that
+    folder's record can't hold it. Unlike `state.rel`, never a bare-name guess."""
+    return _name_in(os.path.realpath(state.directory), state.recursive,
+                    os.path.realpath(path.parent), path.name)
+
+
 def rename(old: Path, new: Path) -> None:
-    """Carry a file's saved flags over to its new name in its own folder's
-    record, for a photo renamed while that folder is not the one open."""
+    """Carry a file's saved flags over to its new name in every record that
+    holds it: its own folder's, and that of each tree at or above its folder,
+    open or not. A stale record under the new name gives way."""
+    parent = os.path.realpath(old.parent)
     dirs = _load()
-    files = dirs.get(_key(old.parent), {}).get("files", {})
-    if old.name in files:
-        files[new.name] = files.pop(old.name)
+    moved = False
+    for key, entry in dirs.items():
+        recursive = key.startswith("r:")
+        root = key[2:] if recursive else key
+        was = _name_in(root, recursive, parent, old.name)
+        if was is None:
+            continue
+        files = entry.get("files", {})
+        now = _name_in(root, recursive, parent, new.name)
+        if was in files:
+            files[now] = files.pop(was)
+        elif now in files:
+            del files[now]   # left by a file gone from that name, its stat may well match
+        else:
+            continue
+        moved = True
+    if moved:
         _save(dirs)
 
 

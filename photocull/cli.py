@@ -9,7 +9,7 @@ from photocull import settings as _settings
 from photocull import theme as _theme
 from photocull.ipc import IPCServer, try_send
 from photocull.loader import ImageLoader
-from photocull.state import AppState, is_image_name
+from photocull.state import AppState, has_images, is_image_name
 from photocull.window import MainWindow
 
 
@@ -68,6 +68,43 @@ def _last_state(recursive: bool = False) -> AppState:
     return AppState(directory=last or Path.home(), images=[], marks={})
 
 
+def _panel_dir(entry: dict | None) -> Path | None:
+    """A saved panel's folder, while it still opens with photos in it."""
+    if entry is None:
+        return None
+    path = Path(entry["dir"])
+    if (path.is_absolute() and path.is_dir() and os.access(path, os.R_OK | os.X_OK)
+            and has_images(path, entry["tree"])):
+        return path
+    return None
+
+
+def _last_layout(recursive: bool = False) -> tuple[AppState, list | None, int, list[str]]:
+    """The last folder opened, plus the panels to put back when they showed
+    more than one folder at the last close: (state, plan, active panel, the
+    folders gone since). A panel whose folder has gone or has no photos left
+    is None and shows the left folder; a gone left one hands its place to the
+    next panel. A layout whose left panel is not the folder that reopens is
+    stale. It is read once."""
+    saved = _settings.layout
+    _settings.set_layout(None)
+    tree = recursive or _settings.last_recursive
+    panels = saved["panels"] if saved else []
+    if not panels or (panels[0]["dir"], panels[0]["tree"]) != (_settings.last_dir, tree):
+        return _last_state(recursive), None, 0, []
+    plan = [entry if _panel_dir(entry) else None for entry in panels]
+    gone = [Path(e["dir"]).name for e, kept in zip(panels, plan) if kept is None]
+    if plan[0] is None:
+        first = next((i for i, entry in enumerate(plan) if entry is not None), None)
+        if first is None:
+            return _last_state(recursive), None, 0, []
+        plan[0], plan[first] = plan[first], None
+        _settings.set_last_dir(Path(plan[0]["dir"]), plan[0]["tree"])
+    left = plan[0]
+    return (AppState.from_directory(Path(left["dir"]), left["tree"]), plan,
+            saved["active"], gone)
+
+
 def main():
     directory, focus_file, recursive = _target(sys.argv[1:])
 
@@ -90,11 +127,13 @@ def main():
         if focus_file and focus_file in state.images:
             initial_idx = state.images.index(focus_file)
         _settings.set_last_dir(directory, recursive)
+        _settings.set_layout(None)
+        plan, active, gone = None, 0, []
     else:
         # No args — reopen the last folder. The browser overlay opens instead
         # when it holds no images, at its parent when it has gone, or at home
         # on a first run.
-        state = _last_state(recursive)
+        state, plan, active, gone = _last_layout(recursive)
         initial_idx = 0
 
     loader = ImageLoader()
@@ -106,6 +145,9 @@ def main():
     ipc.raise_window.connect(window.bring_forward)
     app.aboutToQuit.connect(ipc.stop)
 
+    # After the socket is up: a second launch meanwhile hands its path over.
+    if plan:
+        window.restore_layout(plan, active, gone)
     window.show()
     sys.exit(app.exec())
 

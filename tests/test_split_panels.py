@@ -9,7 +9,7 @@ from PyQt6.QtGui import QCloseEvent, QKeyEvent
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from photocull import image_panel, session, settings, state, window as window_module
-from photocull.state import Mark
+from photocull.state import AppState, Mark
 
 from conftest import save_photo, scene
 
@@ -130,23 +130,27 @@ def test_the_same_folder_in_two_panels_shares_one_state(win, folders):
     assert len(win._opens) == 1
 
 
-def test_a_subfolder_of_the_tree_in_another_panel_is_refused(open_window, folders, monkeypatch):
+def test_a_subfolder_of_the_tree_in_another_panel_opens_beside_it(open_window, folders,
+                                                                   monkeypatch):
     a, _ = folders
     shots(a / "sub", "s", 2)
     monkeypatch.setattr(settings, "last_dir", "")
     win = open_window(a, recursive=True)
     win._set_mode(2)
     open_in(win, 1, a / "sub")
-    assert win.state_for(1) is win.state_for(0)
-    assert flashed(win) == "sub/ is inside the tree open in panel 1"
+    tree, sub = win.state_for(0), win.state_for(1)
+    assert win._split() and sub.directory == a / "sub" and not sub.recursive
+    assert sub.marks is tree.marks and sub.selections is tree.selections
+    assert tree.shared and sub.shared and len(win._opens) == 2
 
 
-def test_a_tree_holding_another_panels_folder_is_refused(win, folders):
+def test_a_tree_holding_another_panels_folder_opens_beside_it(win, folders):
     a, _ = folders
     win._set_mode(2)
     open_in(win, 1, a.parent, recursive=True)
-    assert not win._split() and len(win._opens) == 1
-    assert flashed(win) == f"{a.parent.name}/ holds A/, open in panel 1"
+    flat, tree = win.state_for(0), win.state_for(1)
+    assert win._split() and tree.directory == a.parent and tree.recursive
+    assert flat.marks is tree.marks and len(win._opens) == 2
 
 
 def test_sibling_folders_open_beside_a_tree(open_window, folders, monkeypatch):
@@ -287,6 +291,24 @@ def test_marks_save_under_each_folders_own_key(win, folders):
     win._save_session()
     assert list(session.saved(a)) == ["a_3.jpg"] and session.saved(b) == {}
     assert "Another window" not in flashed(win)
+
+
+def test_an_unmark_stays_after_another_window_saves_another_folder(win, folders):
+    """Another window's save of another folder is no merge here, so the x
+    just cleared does not come back from this window's own earlier save."""
+    a, b = folders
+    photo = a / "a_1.jpg"
+    win.state.toggle_delete(photo)
+    win._save_session()
+    other = AppState.from_directory(b)   # another window, on another folder
+    other.toggle_delete(other.images[0])
+    session.save(other)
+    win.state.toggle_delete(photo)
+    win._save_session()
+    assert session.saved(a) == {} and "Another window" not in flashed(win)
+    again = AppState.from_directory(a)
+    session.restore(again)
+    assert not again.marks
 
 
 def test_ctrl_d_trashes_the_active_folders_marks_only(win, folders, monkeypatch):
