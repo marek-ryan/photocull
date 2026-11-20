@@ -923,6 +923,7 @@ def test_hiding_the_browser_closes_the_finder(browser, tree):
 
 
 def test_the_preview_lists_a_found_folder_and_shows_a_found_image(browser, tree):
+    os.utime(tree / "alpha" / "IMG_1.jpg", (0, 0))   # newest first; IMG_1 can land a clock tick later
     find(browser, "alpha")
     shown = panel(browser)
     assert found(browser)[:2] == ["alpha/", "alpha/IMG_0.jpg"]
