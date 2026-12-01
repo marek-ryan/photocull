@@ -1,5 +1,6 @@
 """The photo each folder was left on: kept per folder, across restarts, and
-landed on whenever the folder opens again without a photo asked for."""
+landed on whenever the folder opens again without a photo asked for. And
+'' and '{c} over the photos: the folder this panel left, or a browser mark."""
 
 import json
 import shutil
@@ -7,15 +8,18 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtWidgets import QApplication
 
-from photocull import jumps, settings, state, window as window_module
+from photocull import browser as browser_module, jumps, settings, state, window as window_module
 from photocull.jumps import Jumps
+from photocull.paths import tilde
+from photocull.state import Mark
 
 import test_split_panels
 from test_sibling_folders import g
-from test_split_panels import _Box, open_in, press, shots, split
-from test_split_panels_3 import close, run_main
+from test_split_panels import CTRL, NONE, SHIFT, _Box, flashed, open_in, press, shots, split
+from test_split_panels_3 import close, jump, run_main
 
 folders, win = test_split_panels.folders, test_split_panels.win
 
@@ -244,3 +248,279 @@ def test_a_launch_lands_on_the_last_photo_unless_it_names_one(folders, monkeypat
     monkeypatch.setattr(settings, "last_dir", str(a))
     for argv, idx in (([], None), ([str(a)], None), ([str(a / "a_2.jpg")], 2)):
         assert run_main(monkeypatch, argv)[0] == ("window", a, idx)   # None: the memory decides
+
+
+# ── '' and '{c} ───────────────────────────────────────────────────────────────
+
+def test_each_panel_keeps_its_last_folder_through_a_layout_change():
+    a, b = (Path("/photos/a"), False), (Path("/photos/b"), True)
+    memory = Jumps()
+    memory.left(0, a)
+    memory.left(1, b)
+    memory.rebind([0, 1, 1])   # a third panel copying the second
+    assert [memory.previous(s) for s in range(4)] == [a, b, b, None]
+    memory.rebind([2])
+    assert [memory.previous(s) for s in range(3)] == [b, None, None]
+    memory.rebind([])
+    assert memory.previous(0) is None
+
+
+@pytest.fixture
+def marked(monkeypatch):
+    """Sets the browser marks the test names, and only those."""
+    def set_(**by_key: Path) -> None:
+        monkeypatch.setattr(browser_module, "_MARKS", dict(by_key))
+    set_()
+    return set_
+
+
+def test_quote_quote_goes_back_to_the_last_folder_at_its_photo(win, folders):
+    a, b = folders
+    win._jump_panel(0, 3)
+    win.load_path(b)
+    jump(win, "'")
+    assert win.state.directory == a and win._current_path(0) == a / "a_3.jpg"
+    assert flashed(win) == "A/" and win._chord_prefix is None
+
+
+def test_quote_quote_again_toggles_back(win, folders):
+    a, b = folders
+    win.load_path(b)
+    win._jump_panel(0, 1)
+    jump(win, "'")
+    jump(win, "'")
+    assert win.state.directory == b and win._current_path(0) == b / "b_1.jpg"
+    jump(win, "'")
+    assert win.state.directory == a
+
+
+def test_quote_quote_with_nowhere_to_go_flashes_and_stays(win, folders, tmp_path):
+    a, _ = folders
+    jump(win, "'")
+    assert flashed(win) == "No last folder" and win.state.directory == a
+    c = tmp_path / "C"
+    shots(c, "c", 2)
+    win.load_path(c)
+    win.load_path(a)
+    shutil.rmtree(c)
+    jump(win, "'")
+    assert flashed(win) == "C/ is gone" and win.state.directory == a
+
+
+def test_quote_and_a_letter_opens_the_marked_folder(win, folders, marked):
+    a, b = folders
+    marked(b=b)
+    win._jump_panel(0, 2)
+    jump(win, "b")
+    assert win.state.directory == b and flashed(win) == "B/"
+    jump(win, "'")   # a mark is a folder change like any other
+    assert win.state.directory == a and win._current_path(0) == a / "a_2.jpg"
+
+
+def test_quote_z_opens_mark_z_and_not_the_settings(win, folders, marked):
+    _, b = folders
+    marked(z=b)
+    jump(win, "z")
+    assert win.state.directory == b
+    assert win._chord_prefix is None and win._chord_menu.isHidden()
+
+
+def test_shift_before_a_capital_mark_keeps_the_quote_armed(win, folders, marked):
+    _, b = folders
+    marked(B=b)
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    press(win, Qt.Key.Key_Shift, SHIFT)
+    assert win._chord_prefix == "'" and not win._chord_menu.isHidden()
+    press(win, Qt.Key.Key_B, SHIFT, "B")
+    assert win.state.directory == b
+
+
+def test_the_quote_popup_lists_the_last_folder_and_the_marks(win, folders, marked):
+    a, b = folders
+    marked(b=b, a=a, **{"1": b.parent})
+    win.load_path(b)
+    win.load_path(a)
+    win.show()
+    QApplication.processEvents()
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    menu = win._chord_menu
+    assert menu.isVisible() and menu._title.startswith("JUMP TO FOLDER")
+    assert [(c.key, c.text, c.current) for c in menu._cells] == [
+        ("'", tilde(b), False), ("1", tilde(b.parent), False),
+        ("a", tilde(a), True), ("b", tilde(b), False)]
+    holder = win._comp_wrapper
+    assert menu.geometry().bottomLeft() == holder.mapTo(win, holder.rect().bottomLeft())
+    press(win, Qt.Key.Key_Escape)
+    assert not menu.isVisible() and win._chord_prefix is None
+
+
+def test_the_quote_popup_with_no_marks_says_where_they_are_set(win, marked):
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    menu = win._chord_menu
+    assert not menu.isHidden() and not menu._cells
+    assert menu._note == "(no marks set; set them in the browser with m)"
+
+
+def test_an_unset_gone_or_open_mark_flashes_and_stays(win, folders, marked, tmp_path):
+    a, _ = folders
+    marked(g=tmp_path / "gone", a=a)
+    jump(win, "q")
+    assert flashed(win) == "No mark q" and win.state.directory == a
+    jump(win, "g")
+    assert flashed(win) == "Mark g: gone/ is gone" and win.state.directory == a
+    win._jump_panel(0, 3)
+    jump(win, "a")
+    assert flashed(win) == "Already in A/" and win.panel_imgs[0] == 3
+
+
+def test_esc_and_the_timeout_cancel_the_quote(win, folders):
+    _, b = folders
+    win.load_path(b)
+    win._flash_until = None
+    win._status.clearMessage()
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    press(win, Qt.Key.Key_Escape)
+    assert win._chord_prefix is None and win._chord_menu.isHidden()
+    assert flashed(win) == ""
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    assert win._chord_timer.isActive()
+    win._chord_timeout()
+    assert win._chord_prefix is None and win._chord_menu.isHidden()
+    press(win, Qt.Key.Key_Apostrophe, text="'")   # a fresh ', not the second of ''
+    assert win._chord_prefix == "'" and win.state.directory == b
+
+
+def test_a_key_no_mark_takes_cancels_and_runs(win, folders):
+    a, _ = folders
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    press(win, Qt.Key.Key_Space, text=" ")
+    assert win._chord_prefix is None and flashed(win) == "chord canceled"
+    assert win.state.selections == {a / "a_0.jpg": Mark.SELECT_A}
+
+
+def test_ctrl_quote_cancels_the_quote_and_stays(win, folders):
+    _, b = folders
+    win.load_path(b)
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    press(win, Qt.Key.Key_Apostrophe, CTRL, "'")
+    assert win._chord_prefix is None and flashed(win) == "chord canceled"
+    assert win.state.directory == b
+
+
+def test_the_panel_a_preview_adds_goes_back_where_the_first_does(win, folders):
+    a, b = folders
+    win.load_path(b)
+    press(win, Qt.Key.Key_P, text="p")
+    press(win, Qt.Key.Key_P, text="p")
+    assert win.mode == 2 and not win._preview_mode
+    press(win, Qt.Key.Key_Tab)
+    jump(win, "'")
+    assert win.state.directory == a
+
+
+def test_reopening_the_folder_from_a_focus_keeps_quote_quote(win, folders):
+    a, b = folders
+    win.load_path(b)
+    win.state.toggle_select(b / "b_1.jpg", Mark.SELECT_A)
+    press(win, Qt.Key.Key_V, text="v")
+    assert win.state.focused and win.active_panel == 1
+    win.load_path(b)
+    assert not win.state.focused
+    jump(win, "'")
+    assert win.state.directory == a
+
+
+def test_g_then_a_canceled_quote_then_j_is_no_gj(win, folders, monkeypatch):
+    a, _ = folders
+    monkeypatch.setattr(settings, "browser_sort", "name")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
+    win._jump_panel(0, 2)
+    press(win, Qt.Key.Key_G, text="g")
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    press(win, Qt.Key.Key_Escape)
+    press(win, Qt.Key.Key_J, text="j")
+    assert win.state.directory == a and win.panel_imgs[0] == 1
+
+
+@pytest.mark.parametrize("view", ["image", "grid"])
+def test_quote_quote_lands_in_the_image_view_at_the_photo_left(win, folders, view):
+    a, b = folders
+    win.load_path(b)
+    if view == "grid":
+        win._enter_grid(0)
+        win._grid_panels[0].set_selection(1)
+    else:
+        win._jump_panel(0, 1)
+    jump(win, "'")
+    assert win.state.directory == a and win._slot_mode[0] == "image"
+    jump(win, "'")
+    assert win._slot_mode[0] == "image" and win._current_path(0) == b / "b_1.jpg"
+
+
+def test_a_mark_opens_a_folder_the_way_it_was_last_opened(win, folders, marked, tmp_path):
+    a, b = folders
+    c = tmp_path / "C"
+    shots(c / "sub", "c", 2)
+    shots(c, "t", 1)
+    marked(b=b, c=c)
+    win.load_path(c, recursive=True)
+    win.load_path(a)
+    jump(win, "c")
+    assert win.state.directory == c and win.state.recursive
+    jump(win, "b")   # never opened: plain, since it has photos of its own
+    assert win.state.directory == b and not win.state.recursive
+    win.load_path(c)
+    win.load_path(a)
+    jump(win, "c")
+    assert win.state.directory == c and not win.state.recursive
+
+
+def test_a_mark_on_a_folder_with_no_photos_opens_the_browser_there(win, folders, marked,
+                                                                    tmp_path):
+    a, _ = folders
+    c = tmp_path / "C"
+    shots(c / "sub", "c", 2)
+    marked(c=c)
+    jump(win, "c")
+    assert win._browser_active and win._embedded_browser._current == c
+    assert win.state.directory == a and win._browser_target is None
+
+
+def test_a_focus_refuses_a_jump(win, folders, marked):
+    a, b = folders
+    marked(b=b)
+    win.load_path(b)
+    win.load_path(a)
+    win.state.toggle_select(a / "a_1.jpg", Mark.SELECT_A)
+    press(win, Qt.Key.Key_V, text="v")
+    assert win.state.focused
+    for ch in "'b":
+        win._flash_until = None
+        jump(win, ch)
+        assert flashed(win) == "Leave the focus first: v"
+    g(win, "j")
+    assert flashed(win) == "Leave the focus first: v"
+    assert win.state.focused and win.state.directory == a
+
+
+def send(widget, key, text=""):
+    """Delivers a key the way Qt does, to the widget with the focus."""
+    QApplication.sendEvent(widget, QKeyEvent(QKeyEvent.Type.KeyPress, key, NONE, text))
+
+
+@pytest.mark.parametrize("where", ["sidebar", "overlay"])
+def test_in_the_browser_and_sidebar_quote_keeps_its_meaning(win, folders, where):
+    win.show()
+    if where == "sidebar":
+        win._open_sidebar()
+        browser = win._sidebar
+    else:
+        win._open_overlay("open")
+        browser = win._embedded_browser
+    QApplication.processEvents()
+    send(browser, Qt.Key.Key_Apostrophe, "'")
+    assert browser._pending_key == "'" and win._chord_prefix is None
+    send(browser, Qt.Key.Key_Escape)
+    if where == "overlay":
+        press(win, Qt.Key.Key_Apostrophe, text="'")   # forwarded to the browser it covers
+        assert browser._pending_key == "'" and win._chord_prefix is None

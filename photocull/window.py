@@ -30,14 +30,14 @@ from PyQt6.QtWidgets import (
 )
 
 from .browser import (
-    FileBrowserWidget, FileOpWorker, KeyPopup, ThreePaneBrowser, TrashWorker, folder_mtime,
-    sibling,
+    MODIFIER_KEYS, FileBrowserWidget, FileOpWorker, KeyPopup, ThreePaneBrowser, TrashWorker,
+    folder_mtime, marks as folder_marks, sibling,
 )
 from . import settings, theme
 from .paths import tilde
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
-from .jumps import Jumps
+from .jumps import Jumps, Spot
 from .grid_panel import GridPanel, next_section, section_of, section_title
 from .image_panel import ImagePanel, name_band
 from .loader import ImageLoader
@@ -46,8 +46,8 @@ from .opens import Open, Opens, sharing
 from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
 from .state import (
-    DEFAULT_SORT, AppState, Mark, SortKey, in_tree, is_image_name, list_folders, list_images,
-    name_taken, trash,
+    DEFAULT_SORT, AppState, Mark, SortKey, has_images, in_tree, is_image_name, list_folders,
+    list_images, name_taken, trash,
 )
 from .thumb_bar import ThumbBar
 
@@ -504,7 +504,7 @@ class HelpOverlay(_BaseOverlay):
             ("↵ (in browser)", "as l; picking, the folder here"),
             ("⇧ ↵ / E",      "here / hovered, with subfolders"),
             ("l · ↵ (image)", "open its folder at it"),
-            ("\'\'",           "jump to prev location"),
+            ("\'\'",           "back to the last folder"),
             ("gh · gj / gk", "home dir · next / prev sibling"),
             ("Esc / q (in browser)", "close browser"),
         ]),
@@ -1470,10 +1470,28 @@ class MainWindow(QMainWindow):
         if self._browser_active:
             area = self._embedded_browser.popup_area(self)
         else:
-            area = QRect(self._comp_wrapper.mapTo(self, QPoint(0, 0)), self._comp_wrapper.size())
+            area = self._panels_area()
         self._chord_menu.show_keys(title, [(*entry, False) for entry in entries], area)
         self._chord_menu.show()
         self._chord_menu.raise_()
+
+    def _show_jump_menu(self) -> None:
+        """The folders ' goes to: the one this panel left last, then the marks.
+        From a preview the split comes back first, so its active panel's."""
+        split = self._split_return
+        slot = split.active if split is not None and self._preview_mode else self.active_panel
+        back = self._jumps.previous(slot)
+        rows = [("'", tilde(back[0]), False)] if back else []
+        rows += [(ch, tilde(path), path == self.state.directory)
+                 for ch, path in sorted(folder_marks().items())]
+        self._chord_menu.show_marks("JUMP TO FOLDER  —  press its mark, ' = last folder", rows,
+                                    "(no marks set; set them in the browser with m)",
+                                    self._panels_area())
+        self._chord_menu.show()
+        self._chord_menu.raise_()
+
+    def _panels_area(self) -> QRect:
+        return QRect(self._comp_wrapper.mapTo(self, QPoint(0, 0)), self._comp_wrapper.size())
 
     def _toggle_hidden(self) -> None:
         if self._ops_busy:
@@ -1849,6 +1867,21 @@ class MainWindow(QMainWindow):
         for slot in sorted(range(self.mode), key=lambda s: s == self.active_panel):
             self._remember(slot)
 
+    def _leave(self, slot: int, target: Spot, into: int | None = None) -> None:
+        """Panel `slot` opens `target`, shown in panel `into` from now on, by
+        default its own: '' there goes back to the folder it leaves."""
+        st = self.state_for(slot)
+        here = (st.directory, st.recursive)
+        if here != target:
+            self._jumps.left(slot if into is None else into, here)
+
+    def _leave_for_window(self, target: Spot) -> None:
+        """A whole-window open: panel 0 goes on from the active panel and
+        the others close, their '' with them."""
+        act = self.active_panel
+        self._jumps.rebind([act if self._jumps.previous(act) else 0])
+        self._leave(act, target, into=0)
+
     def _remember_past(self, st: AppState, before: list, gone: set) -> None:
         """A folder left on a photo that went is remembered on the next one kept."""
         photo = self._jumps.photo(st.directory)
@@ -1902,6 +1935,7 @@ class MainWindow(QMainWindow):
             st = held.state
             if focus_file in st.images:
                 idx = st.images.index(focus_file)
+                self._leave_for_window((directory, recursive))
                 self._unpark()
                 self._exit_all_modes()
                 if st is not self.state_for(0):
@@ -1928,6 +1962,7 @@ class MainWindow(QMainWindow):
             self._flash(f"Cannot read {directory}", 4000)
             self.bring_forward()
             return   # nothing opened, so the split stays to go back to
+        self._leave_for_window((directory, recursive))
         self._unpark()
         settings.set_last_dir(directory, recursive)
         self._leave_watch.clear()
@@ -2003,6 +2038,7 @@ class MainWindow(QMainWindow):
                             4000)
                 return
         self._remember_shown()   # a panel sharing the folder notes where it is
+        self._leave(slot, (directory, recursive))
 
         tracked = slot == self.active_panel and self._sidebar_tracks()
         op = self._opens.get(directory, recursive)
@@ -2061,20 +2097,75 @@ class MainWindow(QMainWindow):
         in the browser's order. From a subfolder open it opens the next tree,
         its photos anywhere below. With other folders open it moves only the
         active panel."""
-        if not self._parked_open():
+        if not self._may_open():
             return
         st = self.state
-        recursive = st.recursive
-        target = sibling(st.directory, step, recursive, self._open_of(st).dir_time)
+        target = sibling(st.directory, step, st.recursive, self._open_of(st).dir_time)
         if target is None:
             self._flash(f"No {'next' if step > 0 else 'previous'} folder with images", 2500)
             return
+        self._open_spot((target, st.recursive))
+
+    def _may_open(self) -> bool:
+        """Before a jump moves the active panel: a preview gives the split
+        back, a focus refuses it, in one panel too. False when refused."""
+        if not self._parked_open():
+            return False
+        if self.state.focused:
+            self._flash("Leave the focus first: v", 2500)
+            return False
+        return True
+
+    def _open_spot(self, spot: Spot) -> bool:
+        """Open a folder in the active panel only, or for the whole window
+        while the panels show one folder. False when it did not open."""
+        if not self._may_open():
+            return False
+        directory, recursive = spot
         if self._split():
-            self._load_into(self.active_panel, target, recursive)
+            self._load_into(self.active_panel, directory, recursive)
         else:
-            self.load_path(target, recursive)
-        if self._is_open(target, recursive):
-            self._flash(f"{target.name}/", 1500)   # also clears a no-folder flash still up
+            self.load_path(directory, recursive)
+        if not self._is_open(directory, recursive):
+            return False
+        self._flash(f"{directory.name}/", 1500)   # also clears a no-folder flash still up
+        return True
+
+    def _jump_previous(self) -> None:
+        """'': back to the folder the active panel left last, on its photo.
+        That sets the one left now as the way back, so '' again toggles."""
+        if not self._may_open():
+            return
+        back = self._jumps.previous(self.active_panel)
+        if back is None:
+            self._flash("No last folder", 2000)
+        elif back == (self.state.directory, self.state.recursive):
+            self._flash(f"Already in {back[0].name}/", 2000)
+        elif not back[0].is_dir():
+            self._flash(f"{back[0].name}/ is gone", 2500)
+        else:
+            self._open_spot(back)
+
+    def _jump_mark(self, ch: str) -> None:
+        """'{c}: the folder a browser marked with m{c}, opened the way it was
+        last opened. One never opened opens plain when it has photos of its
+        own, else in the browser, never as a tree, which could walk all of home."""
+        if not self._may_open():
+            return
+        target = folder_marks().get(ch)
+        if target is None:
+            self._flash(f"No mark {ch}", 2000)
+        elif not target.is_dir():
+            self._flash(f"Mark {ch}: {target.name}/ is gone", 2500)
+        elif target == self.state.directory:
+            self._flash(f"Already in {target.name}/", 2000)
+        else:
+            tree = self._jumps.tree(target)
+            if tree is None and not has_images(target):
+                self._open_overlay("open", self.active_panel if self._split() else None)
+                self._embedded_browser.set_directory(target)
+            else:
+                self._open_spot((target, bool(tree)))
 
     def _exit_all_modes(self) -> None:
         if self._browser_slot is not None:
@@ -4031,6 +4122,8 @@ class MainWindow(QMainWindow):
             self.panel_imgs[1] = base
             self.panel_imgs[2] = None
             self.panel_imgs[3] = None
+            if self._split_return is None:
+                self._carry_jumps(2)   # a split it hides gives its own back
             self.mode = 2
             self._apply_mode()
         else:
@@ -4329,6 +4422,8 @@ class MainWindow(QMainWindow):
             self._set_split_mode(mode, keep)
             return
         base = self.panel_imgs[self.active_panel] or 0
+        if self._split_return is None and not self.state.focused:
+            self._carry_jumps(mode)   # a focus gives its layout back as it was
 
         if mode == 1:
             self.panel_imgs = [base, None, None, None]
@@ -4356,6 +4451,12 @@ class MainWindow(QMainWindow):
         self._apply_mode()
         self._refresh_all()
         self._update_status()
+
+    def _carry_jumps(self, mode: int) -> None:
+        """Going to `mode` panels with no folder hidden: a new panel's '' goes
+        where the active one's does, a panel dropped takes its '' along."""
+        grown = [self.active_panel] * (mode - self.mode)
+        self._jumps.rebind([*range(min(mode, self.mode)), *grown])
 
     def _hidden_by(self, mode: int) -> bool:
         """Whether going to `mode` panels would hide a folder shown now."""
@@ -4413,6 +4514,7 @@ class MainWindow(QMainWindow):
         act = self.active_panel
         main = self.state_for(0)
         if mode > self.mode:
+            self._carry_jumps(mode)
             st, idx = self.state, self.panel_imgs[act]
             for slot in range(self.mode, mode):
                 self._rebind(slot, st, idx)
@@ -4420,6 +4522,7 @@ class MainWindow(QMainWindow):
                 self._stacks[slot].setCurrentIndex(0)
                 self._grid_panels[slot]._sel = self._grid_panels[act].selection
         elif not self._hidden_by(mode):
+            self._carry_jumps(mode)
             self.active_panel = min(act, mode - 1)
         elif self._ops_busy:
             # It may be on a folder this closes, whose saved marks it then misses
@@ -4437,8 +4540,10 @@ class MainWindow(QMainWindow):
                     self._rebind(slot, st, idx)
                     self._slot_mode[slot] = "image"
                     self._stacks[slot].setCurrentIndex(0)
+            self._jumps.rebind(sources)   # each panel's '' goes with its folder
             if self.state_for(0) is not main:
                 settings.set_last_dir(self.state_for(0).directory, self.state_for(0).recursive)
+                self._jumps.left(0, (main.directory, main.recursive))
             if keep == "side" and mode > 1:
                 self.active_panel = min(act, mode - 1)
             else:
@@ -4493,6 +4598,7 @@ class MainWindow(QMainWindow):
                     self._load_into(slot, Path(entry["dir"]), entry["tree"])
         finally:
             self._flash_notes = None
+        self._jumps.rebind([])   # the panels put back have left no folder yet
         for slot, entry in enumerate(plan):
             st = self.state_for(slot)
             op = self._opens.get(Path(entry["dir"]), entry["tree"]) if entry else None
@@ -4841,6 +4947,25 @@ class MainWindow(QMainWindow):
                 self._toggle_hidden()
             return
 
+        # ' chords, ahead of z so 'z reaches mark z
+        if self._chord_prefix == "'":
+            if key in MODIFIER_KEYS:
+                return   # Shift on its way to a capital mark
+            self._chord_timer.stop()
+            self._chord_prefix = None
+            self._chord_menu.hide()
+            text = event.text()
+            if key == Qt.Key.Key_Escape:
+                return
+            if key == Qt.Key.Key_Apostrophe and not ctrl:
+                self._jump_previous()
+            elif not ctrl and len(text) == 1 and (text.isalpha() or text.isdigit()):
+                self._jump_mark(text)
+            else:
+                self._flash("chord canceled", 1500)
+                self._redispatch(event)
+            return
+
         if key == Qt.Key.Key_H and ctrl and not shift and (
                 self._browser_active or self._sidebar_has_focus()):
             self._toggle_hidden()   # over the panels Ctrl+H moves focus left
@@ -4918,6 +5043,15 @@ class MainWindow(QMainWindow):
             self._chord_prefix = "z"
             self._chord_timer.start()
             self._show_chord_menu()
+            return
+
+        # Past the browser forward, so the browsers keep their own '
+        if key == Qt.Key.Key_Apostrophe and not ctrl:
+            self._last_grid_key = None   # g ' Esc j is no gj
+            self._last_image_key = None
+            self._chord_prefix = "'"
+            self._chord_timer.start()
+            self._show_jump_menu()
             return
 
         if ctrl and not shift and key in (Qt.Key.Key_H, Qt.Key.Key_J,

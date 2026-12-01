@@ -1,10 +1,12 @@
 """Where each folder was left: the photo last viewed in it and whether it
-was opened with its subfolders. Kept across runs in places.json, apart from
-sessions.json, which only holds marks and only while `zm` keeps them."""
+was opened with its subfolders, kept across runs in places.json, apart from
+sessions.json, which only holds marks and only while `zm` keeps them. And
+per panel, the folder it left last, where '' goes back to."""
 
 import json
 import os
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import paths
@@ -20,6 +22,7 @@ class Jumps:
     def __init__(self) -> None:
         self._photos: dict[Path, tuple[bool, Path | None]] = {}   # oldest first
         self._saved: list = []   # the rows places.json holds
+        self._previous: dict[int, Spot] = {}   # panel -> the folder it left last
 
     def remember(self, spot: Spot, photo: Path | None) -> None:
         directory, tree = spot
@@ -34,6 +37,19 @@ class Jumps:
     def tree(self, directory: Path) -> bool | None:
         """How the folder was last opened, None when it never was."""
         return self._photos.get(directory, (None, None))[0]
+
+    def left(self, slot: int, spot: Spot) -> None:
+        self._previous[slot] = spot
+
+    def previous(self, slot: int) -> Spot | None:
+        """The folder panel `slot` left last, None when it left none."""
+        return self._previous.get(slot)
+
+    def rebind(self, sources: Iterable[int]) -> None:
+        """Panel i now shows what panel sources[i] did, and goes back where
+        that one went back to. Panels past the list have left no folder."""
+        old = self._previous
+        self._previous = {slot: old[src] for slot, src in enumerate(sources) if src in old}
 
     def _rows(self) -> list:
         return [(str(directory), [tree, photo and str(photo)])
