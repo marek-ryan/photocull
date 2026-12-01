@@ -77,6 +77,11 @@ def _load_marks() -> None:
         pass
 
 
+def marks() -> dict[str, Path]:
+    """The folder marks the browsers set with m, by key."""
+    return _MARKS
+
+
 def _save_marks() -> None:
     try:
         _MARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -325,7 +330,7 @@ _SORT_NAMES = {   # header text; the default, newest first, shows none
 }
 
 # A keyboard sends Shift on its own before a capital, so a pending chord skips these
-_MODIFIER_KEYS = {
+MODIFIER_KEYS = {
     Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr,
     Qt.Key.Key_Meta, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
 }
@@ -711,7 +716,7 @@ class KeyPopup(QWidget):
         self._cells: list[_Cell] = []
 
     def show_marks(self, title: str, marks: list[tuple[str, str, bool]], empty: str,
-                   area: QRect, min_w: int) -> None:
+                   area: QRect, min_w: int = 0) -> None:
         """Marks are (key, path, is current dir). The popup sits on area's bottom-left."""
         fm = _metrics(self._PX)
         self._title, self._cells, self._more = title, [], ""
@@ -1794,7 +1799,7 @@ class _BrowserBase(QWidget):
                 and not self._naming and not self._finding):
             win.keyPressEvent(event)
         elif self._pending_key is not None:
-            if key not in _MODIFIER_KEYS:
+            if key not in MODIFIER_KEYS:
                 self._resolve_pending(key, event.text())
         elif self._naming:
             self._naming_key(key, event.text())

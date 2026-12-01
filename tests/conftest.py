@@ -113,6 +113,16 @@ def saved_settings(monkeypatch):
             qs.setValue(key, value)
 
 
+@pytest.fixture(autouse=True)
+def no_places():
+    """A test's windows open each folder on the photo it left there, never on
+    one a test before it left."""
+    from photocull import jumps
+    jumps._FILE.unlink(missing_ok=True)
+    yield
+    jumps._FILE.unlink(missing_ok=True)
+
+
 @pytest.fixture(scope="session")
 def qapp():
     from PyQt6.QtWidgets import QApplication

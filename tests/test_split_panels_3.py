@@ -12,13 +12,16 @@ from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from photocull import cli, session, settings, state, window as window_module
+from photocull import browser as browser_module, cli, session, settings, state
+from photocull import window as window_module
+from photocull.jumps import Jumps
+from photocull.paths import tilde
 from photocull.state import AppState, Mark
 
 import test_split_panels
 from conftest import save_photo, scene
 from test_split_panels import (
-    BASE, CTRL, _Box, flashed, open_in, press, prompt_text, shots, split, wait_for,
+    BASE, CTRL, NONE, SHIFT, _Box, flashed, open_in, press, prompt_text, shots, split, wait_for,
 )
 from test_split_panels_2 import pick_dest
 
@@ -296,8 +299,8 @@ def run_main(monkeypatch, argv: list[str]) -> list:
         def exec(self): return 0
 
     class Window:
-        def __init__(self, st, _loader, initial_idx=0):
-            calls.append(("window", st.directory))
+        def __init__(self, st, _loader, initial_idx=None):
+            calls.append(("window", st.directory, initial_idx))
 
         def restore_layout(self, plan, active, gone):
             calls.append(("restore", len(plan), active))
@@ -330,14 +333,305 @@ def run_main(monkeypatch, argv: list[str]) -> list:
 def test_a_plain_start_puts_the_panels_back_once_the_socket_is_up(folders, monkeypatch):
     a, b = folders
     save_layout((2, 1), panel(a), panel(b))
-    assert run_main(monkeypatch, []) == [("window", a), ("socket",), ("restore", 2, 1), ("show",)]
+    assert run_main(monkeypatch, []) == [("window", a, None), ("socket",), ("restore", 2, 1),
+                                         ("show",)]
 
 
 def test_a_path_launch_clears_the_layout(folders, monkeypatch):
     a, b = folders
     save_layout((2, 1), panel(a), panel(b))
-    assert run_main(monkeypatch, [str(a)]) == [("window", a), ("socket",), ("show",)]
+    assert run_main(monkeypatch, [str(a)]) == [("window", a, None), ("socket",), ("show",)]
     assert settings.layout is None and stored() is None
+
+
+# ── the photo each folder was left on ─────────────────────────────────────────
+
+def test_a_panel_reopening_a_folder_lands_on_its_photo(win, folders):
+    a, b = folders
+    split(win, b)
+    win._jump_panel(1, 1)
+    open_in(win, 1, a)   # B closes
+    open_in(win, 1, b)
+    assert win._current_path(1) == b / "b_1.jpg" and win._current_path(0) == a / "a_0.jpg"
+
+
+def test_a_panel_opening_a_folder_another_shows_lands_on_that_ones_photo(win, folders):
+    a, b = folders
+    win._jump_panel(0, 2)
+    split(win, b)
+    win._set_active(0)
+    win._jump_panel(0, 4)
+    open_in(win, 1, a)
+    assert win._current_path(1) == win._current_path(0) == a / "a_4.jpg"
+
+
+def test_a_panel_closed_by_a_layout_change_comes_back_at_its_photo(win, folders):
+    a, b = folders
+    win._jump_panel(0, 2)
+    split(win, b)
+    win._jump_panel(1, 1)
+    win._set_active(0)
+    win._set_split_mode(1, "main")
+    assert win.mode == 1 and [op.state.directory for op in win._held()] == [a]
+    win._set_mode(2)
+    open_in(win, 1, b)
+    assert win._current_path(1) == b / "b_1.jpg" and win._current_path(0) == a / "a_2.jpg"
+
+
+def test_a_folder_a_preview_hides_comes_back_at_its_photo(win, folders, tmp_path):
+    a, b = folders
+    c = tmp_path / "C"
+    shots(c, "c", 2)
+    split(win, b)
+    win._set_active(0)
+    win._jump_panel(0, 3)
+    win._set_active(1)
+    press(win, Qt.Key.Key_P, text="p")
+    assert win._preview_mode and win._split_return is not None
+    win.load_path(c)   # closes A, parked behind the preview
+    win.load_path(a)
+    assert win._current_path(0) == a / "a_3.jpg"
+
+
+def test_a_plain_start_lands_on_the_last_photo(win, folders, open_window, monkeypatch):
+    _, b = folders
+    win.load_path(b)
+    win._jump_panel(0, 1)
+    assert close(win).isAccepted()
+    w, plan = started(open_window, monkeypatch)
+    assert plan is None and w._current_path(0) == b / "b_1.jpg"
+
+
+def test_a_restored_layout_keeps_each_panels_photo_and_the_memory(open_window, three,
+                                                                    monkeypatch):
+    a, b, c = three
+    memory = Jumps()
+    memory.remember((a, False), a / "a_4.jpg")
+    memory.remember((c, True), c / "sub" / "c_2.jpg")
+    memory.save()
+    save_layout((2, 1), panel(a, a / "a_3.jpg"), panel(b, b / "b_1.jpg"))
+    w, _ = started(open_window, monkeypatch)
+    assert [w._current_path(s) for s in range(2)] == [a / "a_3.jpg", b / "b_1.jpg"]
+    w.load_path(c, recursive=True)
+    assert w._current_path(0) == c / "sub" / "c_2.jpg"
+
+
+# ── '' and '{c} in one panel ──────────────────────────────────────────────────
+
+def jump(win, ch: str) -> None:
+    """' then `ch`, typed: Shift first for a capital."""
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    if ch.isupper():
+        press(win, Qt.Key.Key_Shift, SHIFT)
+    press(win, Qt.Key(ord(ch.upper())), SHIFT if ch.isupper() else NONE, ch)
+
+
+def back(win) -> None:
+    press(win, Qt.Key.Key_O, CTRL)
+
+
+def forward(win) -> None:
+    press(win, Qt.Key.Key_I, CTRL)
+
+
+def test_a_jump_moves_only_the_active_panel(win, three, monkeypatch):
+    a, b, c = three
+    monkeypatch.setattr(browser_module, "_MARKS", {"c": c / "sub"})
+    win._jump_panel(0, 3)
+    split(win, b)
+    jump(win, "c")
+    assert win.state_for(1).directory == c / "sub" and flashed(win) == "sub/"
+    jump(win, "'")
+    assert win.state_for(1).directory == b and win.mode == 2 and win.active_panel == 1
+    assert win._current_path(0) == a / "a_3.jpg"
+
+
+def test_each_panel_has_its_own_quote_quote(win, three):
+    a, b, c = three
+    split(win, b)
+    open_in(win, 1, c, recursive=True)   # panel 2 left B
+    open_in(win, 0, b)                   # panel 1 left A
+    jump(win, "'")
+    assert [win.state_for(s).directory for s in range(2)] == [a, c]
+    win._set_active(1)
+    jump(win, "'")
+    assert [win.state_for(s).directory for s in range(2)] == [a, b]
+
+
+def test_quote_quote_follows_each_panel_from_three_to_two(win, three, tmp_path):
+    a, b, c = three
+    d = tmp_path / "D"
+    shots(d, "d", 2)
+    win._set_mode(3)
+    open_in(win, 0, b)
+    open_in(win, 0, a)                   # panel 1 left B
+    open_in(win, 2, d)
+    open_in(win, 2, c, recursive=True)   # panel 3 left D
+    open_in(win, 1, b)
+    win._set_active(2)
+    win._set_split_mode(2, "side")
+    assert [win.state_for(s).directory for s in range(2)] == [a, c] and win.active_panel == 1
+    jump(win, "'")
+    assert win.state_for(1).directory == d
+    win._set_active(0)
+    jump(win, "'")
+    assert [win.state_for(s).directory for s in range(2)] == [b, d]
+
+
+def test_a_new_panel_goes_back_where_the_active_one_does(win, folders):
+    a, b = folders
+    split(win, b)
+    win._set_mode(3)
+    win._set_active(2)
+    jump(win, "'")
+    assert [win.state_for(s).directory for s in range(3)] == [a, b, a]
+    win._set_mode(2)
+    assert win._jumps.previous(2) is None   # a panel dropped takes its '' along
+
+
+def test_a_whole_window_open_goes_on_from_the_active_panel(win, three):
+    _, b, c = three
+    split(win, b)
+    win.load_path(c, recursive=True)
+    assert win.mode == 1
+    jump(win, "'")
+    assert win.state.directory == b
+    jump(win, "'")
+    assert win.state.directory == c and win.state.recursive
+
+
+def test_one_panel_keeping_this_folder_goes_back_to_the_left_one(win, folders):
+    a, b = folders
+    split(win, b)
+    win._set_split_mode(1, "this")
+    assert win.state.directory == b
+    jump(win, "'")
+    assert win.state.directory == a
+
+
+def test_a_jump_from_a_preview_gives_the_split_back_first(win, folders):
+    a, b = folders
+    split(win, b)
+    press(win, Qt.Key.Key_P, text="p")
+    assert win._preview_mode and win._split_return is not None
+    press(win, Qt.Key.Key_Apostrophe, text="'")   # names the way back of the panel it moves
+    assert [(c.key, c.text) for c in win._chord_menu._cells][:1] == [("'", tilde(a))]
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    assert not win._preview_mode and win.mode == 2 and win.active_panel == 1
+    assert [win.state_for(s).directory for s in range(2)] == [a, a]
+
+
+def test_a_split_focus_refuses_a_jump(win, folders):
+    a, b = folders
+    split(win, b)
+    win.state.toggle_select(b / "b_0.jpg", Mark.SELECT_A)
+    press(win, Qt.Key.Key_V, text="v")
+    jump(win, "'")
+    assert flashed(win) == "Leave the focus first: v"
+    assert win.state.focused and [op.state.directory for op in win._held()] == [b, a]
+
+
+def test_number_keys_in_a_split_focus_keep_each_panels_quote_quote(win, folders):
+    a, b = folders
+    split(win, b)
+    for photo in (b / "b_0.jpg", b / "b_1.jpg"):
+        win.state.toggle_select(photo, Mark.SELECT_A)
+    press(win, Qt.Key.Key_V, text="v")
+    press(win, Qt.Key.Key_1, text="1")
+    press(win, Qt.Key.Key_V, text="v")
+    assert win._split() and win.active_panel == 1
+    jump(win, "'")
+    assert [win.state_for(s).directory for s in range(2)] == [a, a]
+
+
+def test_a_mark_with_no_photos_opens_the_browser_in_the_panel(win, folders, tmp_path,
+                                                              monkeypatch):
+    a, b = folders
+    c = tmp_path / "C"
+    shots(c / "sub", "c", 2)
+    monkeypatch.setattr(browser_module, "_MARKS", {"c": c})
+    win.resize(1366, 768)
+    win.show()
+    split(win, b)
+    QApplication.processEvents()
+    jump(win, "c")
+    assert win._browser_target == 1 and win._browser_slot == 1
+    assert win._embedded_browser._current == c
+    assert [win.state_for(s).directory for s in range(2)] == [a, b]
+
+
+def test_a_restored_layout_starts_with_no_last_folders(open_window, folders, monkeypatch):
+    a, b = folders
+    save_layout((2, 1), panel(a), panel(b))
+    w, _ = started(open_window, monkeypatch)
+    assert w._split() and [w._jumps.previous(s) for s in range(4)] == [None] * 4
+    assert w._jumps.spots == []
+    jump(w, "'")
+    assert flashed(w) == "No last folder" and w.state_for(1).directory == b
+    back(w)
+    assert flashed(w) == "No older folder in the jump list" and w.state_for(1).directory == b
+
+
+def test_ctrl_o_on_one_panel_steps_back_from_its_own_folder(win, three, tmp_path):
+    a, b, c = three
+    d, e = tmp_path / "D", tmp_path / "E"
+    shots(d, "d", 2)
+    shots(e, "e", 2)
+    win.load_path(e)
+    win.load_path(a)
+    split(win, b)
+    open_in(win, 1, c, recursive=True)
+    open_in(win, 1, d)
+    back(win)
+    assert win.state_for(1).directory == c and win.state_for(1).recursive
+    win._set_active(0)
+    back(win)   # from A, not from where panel 2 left the list
+    assert [win.state_for(s).directory for s in range(2)] == [e, c]
+    win._set_active(1)
+    back(win)
+    assert [win.state_for(s).directory for s in range(2)] == [e, b]
+    forward(win)
+    assert win.state_for(1).directory == c and win.state_for(0).directory == e
+
+
+def test_a_file_operation_holds_ctrl_o_back_in_its_place(win, folders, tmp_path):
+    a, b = folders
+    c, d = tmp_path / "C", tmp_path / "D"
+    shots(c, "c", 2)
+    shots(d, "d", 2)
+    split(win, b)
+    open_in(win, 1, c)
+    win._ops_busy = True
+    back(win)
+    assert flashed(win) == "A file operation is still running."
+    win._ops_busy = False
+    open_in(win, 1, d)   # B stays behind C on the list
+    back(win)
+    back(win)
+    assert [win.state_for(s).directory for s in range(2)] == [a, b]
+
+
+def test_ctrl_o_past_a_folder_under_another_path_goes_on_the_next_press(open_window, tree,
+                                                                         folders, tmp_path,
+                                                                         monkeypatch):
+    a, b = folders
+    (tmp_path / "L").symlink_to(tree)
+    w = open_window(tree, recursive=True)
+    monkeypatch.setattr(w, "_ask", lambda *_: True)
+    w.load_path(a)
+    split(w, tmp_path / "L" / "sub")
+    open_in(w, 1, b)
+    back(w)
+    forward(w)
+    w._set_active(0)
+    back(w)
+    assert w.state_for(0).directory == tree and w.state_for(0).recursive
+    w._set_active(1)
+    back(w)   # L/sub, inside the tree panel 1 shows now under another path
+    assert flashed(w) == "sub/ is panel 1's folder under another path"
+    assert w.state_for(1).directory == b
+    back(w)
+    assert w.state_for(1).directory == a
 
 
 # ── rename across records ─────────────────────────────────────────────────────
