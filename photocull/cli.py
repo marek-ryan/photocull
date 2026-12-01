@@ -123,9 +123,9 @@ def main():
         # A folder with no photos of its own opens in the browser, as a
         # reopen does, so a subfolder or the whole tree can be opened there.
         state = AppState.from_directory(directory, recursive)
-        initial_idx = 0
-        if focus_file and focus_file in state.images:
-            initial_idx = state.images.index(focus_file)
+        initial_idx = None   # the window lands on the photo last viewed there
+        if focus_file:
+            initial_idx = state.images.index(focus_file) if focus_file in state.images else 0
         _settings.set_last_dir(directory, recursive)
         _settings.set_layout(None)
         plan, active, gone = None, 0, []
@@ -134,7 +134,7 @@ def main():
         # when it holds no images, at its parent when it has gone, or at home
         # on a first run.
         state, plan, active, gone = _last_layout(recursive)
-        initial_idx = 0
+        initial_idx = None
 
     loader = ImageLoader()
     window = MainWindow(state, loader, initial_idx=initial_idx)

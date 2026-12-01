@@ -37,6 +37,7 @@ from . import settings, theme
 from .paths import tilde
 from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
+from .jumps import Jumps
 from .grid_panel import GridPanel, next_section, section_of, section_title
 from .image_panel import ImagePanel, name_band
 from .loader import ImageLoader
@@ -1170,15 +1171,18 @@ def _landing(before: list, kept: set, i: int) -> int:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, state: AppState, loader: ImageLoader, initial_idx: int = 0):
+    def __init__(self, state: AppState, loader: ImageLoader, initial_idx: int | None = None):
         super().__init__()
         self.loader = loader
         self._opens = Opens()
         first = self._opens.add(state, folder_mtime(state.directory))
+        self._jumps = Jumps.load()
 
         self.mode = 1
         self.active_panel = 0
         n = len(state.images)
+        if initial_idx is None:   # no photo asked for: the one last viewed there
+            initial_idx = _spot(state.images, self._jumps.photo(state.directory), 0)
         self.panel_imgs: list[int | None] = [
             initial_idx if n else None,
             1 if n > 1 else None,
@@ -1266,6 +1270,8 @@ class MainWindow(QMainWindow):
         self._restore_session(first)
         self._prefetch_visible()
         self._watch_folder()
+        if initial_idx:
+            QTimer.singleShot(0, self._scroll_strip_to_active)   # once shown: no width yet
         if not state.images:
             QTimer.singleShot(150, self._open_overlay)   # bound: dropped if the window goes first
 
@@ -1355,6 +1361,8 @@ class MainWindow(QMainWindow):
             self._save_open(op)   # still shared: it saves only the photos it lists
             self._opens.drop(op)
             op.state.unshare()
+        if gone:
+            self._jumps.save()   # the photo each was left on
         self._opens.regroup(held)
         return gone
 
@@ -1825,6 +1833,29 @@ class MainWindow(QMainWindow):
     def _is_open(self, directory: Path, recursive: bool) -> bool:
         return directory == self.state.directory and recursive == self.state.recursive
 
+    def _remember(self, slot: int) -> None:
+        st = self.state_for(slot)
+        self._jumps.remember((st.directory, st.recursive), self._current_path(slot))
+
+    def _remember_shown(self) -> None:
+        """Note the photo every open folder was left on: the split a focus
+        or preview hides first, then the panels in view, the active one last
+        so its photo wins in a folder two panels show."""
+        back = self._split_return
+        for op, _, photo, view, _, grid_photo in (back.panels if back else []):
+            st = op.state
+            self._jumps.remember((st.directory, st.recursive),
+                                 grid_photo if view == "grid" else photo)
+        for slot in sorted(range(self.mode), key=lambda s: s == self.active_panel):
+            self._remember(slot)
+
+    def _remember_past(self, st: AppState, before: list, gone: set) -> None:
+        """A folder left on a photo that went is remembered on the next one kept."""
+        photo = self._jumps.photo(st.directory)
+        if photo in gone and photo in before:
+            i = _landing(before, set(st.images), before.index(photo))
+            self._jumps.remember((st.directory, st.recursive), st.images[i] if st.images else None)
+
     def _load(self, path: Path, recursive: bool = False, slot: int | None = None) -> None:
         if slot is None:
             self.load_path(path, recursive)
@@ -1917,14 +1948,12 @@ class MainWindow(QMainWindow):
         closed = self._release()
 
         n = len(st.images)
-        initial_idx = 0
-        if focus_file and focus_file in st.images:
-            initial_idx = st.images.index(focus_file)
+        initial_idx = _spot(st.images, focus_file or self._jumps.photo(directory), 0)
 
         self.mode = 1
         self.active_panel = 0
         self.panel_imgs = [
-            initial_idx if n else None,
+            initial_idx,
             1 if n > 1 else None,
             2 if n > 2 else None,
             3 if n > 3 else None,
@@ -1932,6 +1961,8 @@ class MainWindow(QMainWindow):
         self._ensure_exif(st)
         self._apply_mode()
         self.thumb_bar.rebuild()
+        if initial_idx:
+            self.thumb_bar.scroll_to(initial_idx)
         self._refresh_all()
         self._update_status()
         self._carry_sidebar(tracked)   # a new open, gj / gk too, takes it along
@@ -1971,6 +2002,7 @@ class MainWindow(QMainWindow):
                 self._flash(f"{directory.name}/ is panel {other + 1}'s folder under another path",
                             4000)
                 return
+        self._remember_shown()   # a panel sharing the folder notes where it is
 
         tracked = slot == self.active_panel and self._sidebar_tracks()
         op = self._opens.get(directory, recursive)
@@ -1984,7 +2016,7 @@ class MainWindow(QMainWindow):
         elif st is old:
             idx = self.panel_imgs[slot]
         else:
-            idx = 0 if st.images else None
+            idx = _spot(st.images, self._jumps.photo(directory), 0)
         self._rebind(slot, st, idx)
         self._slot_mode[slot] = "image"
         self._stacks[slot].setCurrentIndex(0)
@@ -3367,9 +3399,12 @@ class MainWindow(QMainWindow):
             self._session_timer.start()
 
     def _save_session(self) -> None:
-        """Save the marks of every open folder that changed since its last save."""
+        """Save the marks of every open folder that changed since its last
+        save, and the photo each folder was left on."""
         for op in self._held():
             self._save_open(op)
+        self._remember_shown()
+        self._jumps.save()
 
     def _save_open(self, op: Open, dropped: set | None = None) -> None:
         if not settings.persist_marks:
@@ -4394,6 +4429,7 @@ class MainWindow(QMainWindow):
             self._ask_layout(mode)
             return
         else:
+            self._remember_shown()   # a panel this closes comes back on its photo
             sources = self._layout_sources(mode, keep)
             picks = [(self.state_for(s), self.panel_imgs[s]) for s in sources]
             for slot, (src, (st, idx)) in enumerate(zip(sources, picks)):
@@ -5267,9 +5303,11 @@ class MainWindow(QMainWindow):
                 saved, before = self._save_panel_paths(st), list(st.images)
                 st.remove_images(mine)
                 self._save_open(op, dropped={st.rel(p) for p in mine})
+                self._remember_past(st, before, mine)
                 if not failed.isdisjoint(listed):
                     # Staying open means the view has to match the disk again.
                     self._rebuild_after_removal(saved, before, st)
+            self._jumps.save()
             if failed:
                 self._flash(f"{len(failed)} could not be trashed — still marked.", 6000)
                 event.ignore()

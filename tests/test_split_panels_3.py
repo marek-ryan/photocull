@@ -13,6 +13,7 @@ from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from photocull import cli, session, settings, state, window as window_module
+from photocull.jumps import Jumps
 from photocull.state import AppState, Mark
 
 import test_split_panels
@@ -296,8 +297,8 @@ def run_main(monkeypatch, argv: list[str]) -> list:
         def exec(self): return 0
 
     class Window:
-        def __init__(self, st, _loader, initial_idx=0):
-            calls.append(("window", st.directory))
+        def __init__(self, st, _loader, initial_idx=None):
+            calls.append(("window", st.directory, initial_idx))
 
         def restore_layout(self, plan, active, gone):
             calls.append(("restore", len(plan), active))
@@ -330,14 +331,87 @@ def run_main(monkeypatch, argv: list[str]) -> list:
 def test_a_plain_start_puts_the_panels_back_once_the_socket_is_up(folders, monkeypatch):
     a, b = folders
     save_layout((2, 1), panel(a), panel(b))
-    assert run_main(monkeypatch, []) == [("window", a), ("socket",), ("restore", 2, 1), ("show",)]
+    assert run_main(monkeypatch, []) == [("window", a, None), ("socket",), ("restore", 2, 1),
+                                         ("show",)]
 
 
 def test_a_path_launch_clears_the_layout(folders, monkeypatch):
     a, b = folders
     save_layout((2, 1), panel(a), panel(b))
-    assert run_main(monkeypatch, [str(a)]) == [("window", a), ("socket",), ("show",)]
+    assert run_main(monkeypatch, [str(a)]) == [("window", a, None), ("socket",), ("show",)]
     assert settings.layout is None and stored() is None
+
+
+# ── the photo each folder was left on ─────────────────────────────────────────
+
+def test_a_panel_reopening_a_folder_lands_on_its_photo(win, folders):
+    a, b = folders
+    split(win, b)
+    win._jump_panel(1, 1)
+    open_in(win, 1, a)   # B closes
+    open_in(win, 1, b)
+    assert win._current_path(1) == b / "b_1.jpg" and win._current_path(0) == a / "a_0.jpg"
+
+
+def test_a_panel_opening_a_folder_another_shows_lands_on_that_ones_photo(win, folders):
+    a, b = folders
+    win._jump_panel(0, 2)
+    split(win, b)
+    win._set_active(0)
+    win._jump_panel(0, 4)
+    open_in(win, 1, a)
+    assert win._current_path(1) == win._current_path(0) == a / "a_4.jpg"
+
+
+def test_a_panel_closed_by_a_layout_change_comes_back_at_its_photo(win, folders):
+    a, b = folders
+    win._jump_panel(0, 2)
+    split(win, b)
+    win._jump_panel(1, 1)
+    win._set_active(0)
+    win._set_split_mode(1, "main")
+    assert win.mode == 1 and [op.state.directory for op in win._held()] == [a]
+    win._set_mode(2)
+    open_in(win, 1, b)
+    assert win._current_path(1) == b / "b_1.jpg" and win._current_path(0) == a / "a_2.jpg"
+
+
+def test_a_folder_a_preview_hides_comes_back_at_its_photo(win, folders, tmp_path):
+    a, b = folders
+    c = tmp_path / "C"
+    shots(c, "c", 2)
+    split(win, b)
+    win._set_active(0)
+    win._jump_panel(0, 3)
+    win._set_active(1)
+    press(win, Qt.Key.Key_P, text="p")
+    assert win._preview_mode and win._split_return is not None
+    win.load_path(c)   # closes A, parked behind the preview
+    win.load_path(a)
+    assert win._current_path(0) == a / "a_3.jpg"
+
+
+def test_a_plain_start_lands_on_the_last_photo(win, folders, open_window, monkeypatch):
+    _, b = folders
+    win.load_path(b)
+    win._jump_panel(0, 1)
+    assert close(win).isAccepted()
+    w, plan = started(open_window, monkeypatch)
+    assert plan is None and w._current_path(0) == b / "b_1.jpg"
+
+
+def test_a_restored_layout_keeps_each_panels_photo_and_the_memory(open_window, three,
+                                                                    monkeypatch):
+    a, b, c = three
+    memory = Jumps()
+    memory.remember((a, False), a / "a_4.jpg")
+    memory.remember((c, True), c / "sub" / "c_2.jpg")
+    memory.save()
+    save_layout((2, 1), panel(a, a / "a_3.jpg"), panel(b, b / "b_1.jpg"))
+    w, _ = started(open_window, monkeypatch)
+    assert [w._current_path(s) for s in range(2)] == [a / "a_3.jpg", b / "b_1.jpg"]
+    w.load_path(c, recursive=True)
+    assert w._current_path(0) == c / "sub" / "c_2.jpg"
 
 
 # ── rename across records ─────────────────────────────────────────────────────
