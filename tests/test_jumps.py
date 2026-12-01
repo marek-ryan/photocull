@@ -1,8 +1,10 @@
 """The photo each folder was left on: kept per folder, across restarts, and
 landed on whenever the folder opens again without a photo asked for. And
-'' and '{c} over the photos: the folder this panel left, or a browser mark."""
+'' and '{c} over the photos: the folder this panel left, or a browser mark,
+and Ctrl+O / Ctrl+I through the folders the window left."""
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from photocull.state import Mark
 import test_split_panels
 from test_sibling_folders import g
 from test_split_panels import CTRL, NONE, SHIFT, _Box, flashed, open_in, press, shots, split
-from test_split_panels_3 import close, jump, run_main
+from test_split_panels_3 import back, close, forward, jump, run_main
 
 folders, win = test_split_panels.folders, test_split_panels.win
 
@@ -255,8 +257,8 @@ def test_a_launch_lands_on_the_last_photo_unless_it_names_one(folders, monkeypat
 def test_each_panel_keeps_its_last_folder_through_a_layout_change():
     a, b = (Path("/photos/a"), False), (Path("/photos/b"), True)
     memory = Jumps()
-    memory.left(0, a)
-    memory.left(1, b)
+    memory.left(0, a, False)
+    memory.left(1, b, False)
     memory.rebind([0, 1, 1])   # a third panel copying the second
     assert [memory.previous(s) for s in range(4)] == [a, b, b, None]
     memory.rebind([2])
@@ -500,6 +502,9 @@ def test_a_focus_refuses_a_jump(win, folders, marked):
         assert flashed(win) == "Leave the focus first: v"
     g(win, "j")
     assert flashed(win) == "Leave the focus first: v"
+    win._flash_until = None
+    back(win)
+    assert flashed(win) == "Leave the focus first: v"
     assert win.state.focused and win.state.directory == a
 
 
@@ -524,3 +529,262 @@ def test_in_the_browser_and_sidebar_quote_keeps_its_meaning(win, folders, where)
     if where == "overlay":
         press(win, Qt.Key.Key_Apostrophe, text="'")   # forwarded to the browser it covers
         assert browser._pending_key == "'" and win._chord_prefix is None
+
+
+# ── the jump list ─────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def spots(tmp_path) -> list:
+    """Five folders on disk, as the jump list holds them."""
+    made = []
+    for name in "abcde":
+        (tmp_path / name).mkdir()
+        made.append((tmp_path / name, False))
+    return made
+
+
+def visit(memory: Jumps, *trail) -> None:
+    """One panel goes from each folder to the next."""
+    for spot in trail[:-1]:
+        memory.left(0, spot, True)
+
+
+def test_a_visit_after_going_back_drops_the_way_forward(spots):
+    a, b, c, d, e = spots
+    memory = Jumps()
+    visit(memory, a, b, c, d)
+    assert memory.step(d, -1) == c and memory.step(c, -1) == b
+    memory.left(0, b, True)   # on to E
+    assert memory.spots == [a, b] and memory.pos == 2
+    assert memory.step(e, 1) is None and memory.step(e, -1) == b
+
+
+def test_a_folder_left_twice_is_listed_once(spots):
+    a, b, c, _, _ = spots
+    memory = Jumps()
+    visit(memory, a, b, a, c)
+    assert memory.spots == [b, a]
+
+
+def test_the_jump_list_keeps_the_last_hundred(tmp_path):
+    memory = Jumps()
+    trail = [(tmp_path / str(i), False) for i in range(Jumps.CAP + 1)]
+    for spot in trail:
+        memory.left(0, spot, True)
+    assert memory.spots == trail[1:] and memory.pos == Jumps.CAP
+
+
+def test_a_step_skips_the_folder_in_view_and_folders_gone(spots):
+    a, b, c, d, _ = spots
+    memory = Jumps()
+    visit(memory, a, b, c, d)
+    c[0].rmdir()
+    assert memory.step(d, -1) == b and memory.step(b, -1) == a
+    assert memory.step(a, -1) is None and memory.pos == 0
+    assert memory.step(a, 1) == b and memory.step(b, 1) == d
+    assert memory.step(d, 1) is None
+    memory = Jumps()
+    visit(memory, a, b, d)
+    assert memory.step(d, -1) == b
+    memory.refused(d)
+    assert memory.step(d, 1) is None   # D itself is next
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_step_skips_a_folder_it_cannot_read(spots):
+    a, b, c, _, _ = spots
+    memory = Jumps()
+    visit(memory, a, b, c)
+    b[0].chmod(0)
+    try:
+        assert memory.step(c, -1) == a
+    finally:
+        b[0].chmod(0o755)
+
+
+def test_nothing_is_newer_than_the_end_of_the_list(spots):
+    a, b, _, _, _ = spots
+    memory = Jumps()
+    visit(memory, a, b, a)   # '' back to A
+    assert memory.spots == [a, b] and memory.step(a, 1) is None
+    assert memory.step(a, -1) == b
+
+
+def test_clearing_forgets_the_ways_back_and_keeps_the_photos(spots):
+    a, b, c, _, _ = spots
+    memory = Jumps()
+    memory.remember(a, a[0] / "a_2.jpg")
+    visit(memory, a, b, c)
+    memory.clear()
+    assert memory.spots == [] and memory.pos == 0 and memory.previous(0) is None
+    assert memory.photo(a[0]) == a[0] / "a_2.jpg"
+
+
+def test_a_step_starts_from_where_here_is_on_the_list(spots):
+    a, b, c, d, e = spots
+    memory = Jumps()
+    visit(memory, a, b, c, d)
+    assert memory.step(d, -1) == c and memory.step(c, -1) == b
+    assert memory.step(d, -1) == c   # another panel, still on D
+    assert memory.step(e, -1) == b   # one on no folder listed goes from the position
+
+
+def test_a_step_that_did_not_open_goes_on_past_it_next_time(spots):
+    a, b, c, _, _ = spots
+    memory = Jumps()
+    visit(memory, a, b, c)
+    assert memory.step(c, -1) == b
+    memory.refused(c)
+    assert memory.step(c, -1) == a
+    assert memory.step(a, 1) == b
+    memory.refused(a)
+    assert memory.step(a, 1) == c
+
+
+def test_ctrl_o_with_nothing_older_lists_only_here(spots):
+    a, b, c, _, _ = spots
+    memory = Jumps()
+    assert memory.step(a, -1) is None
+    assert memory.spots == [a] and memory.pos == 1
+    visit(memory, a, b, c)
+    assert memory.spots == [a, b]
+    assert memory.step(c, -1) == b and memory.step(b, -1) == a
+    memory.left(0, a, True)   # on to D: B and C go
+    assert memory.spots == [a] and memory.pos == 1
+
+
+def test_ctrl_o_and_ctrl_i_walk_the_folders_each_at_its_photo(win, folders, tmp_path):
+    a, b = folders
+    c = tmp_path / "C"
+    shots(c, "c", 3)
+    win._jump_panel(0, 3)
+    win.load_path(b)
+    win._jump_panel(0, 1)
+    win.load_path(c)
+    win._jump_panel(0, 2)
+    back(win)
+    assert win._current_path(0) == b / "b_1.jpg" and flashed(win) == "B/"
+    assert win._jumps.spots == [(a, False), (b, False), (c, False)]   # nothing new listed
+    assert win._jumps.previous(0) == (c, False)
+    win._jump_panel(0, 0)
+    back(win)
+    assert win._current_path(0) == a / "a_3.jpg"
+    back(win)
+    assert flashed(win) == "No older folder in the jump list" and win.state.directory == a
+    forward(win)
+    assert win._current_path(0) == b / "b_0.jpg"
+    forward(win)
+    assert win._current_path(0) == c / "c_2.jpg"
+    forward(win)
+    assert flashed(win) == "No newer folder in the jump list" and win.state.directory == c
+
+
+@pytest.mark.parametrize("view", ["image", "grid"])
+def test_ctrl_o_opens_no_browser_and_ctrl_i_no_info(win, folders, view):
+    a, b = folders
+    win.load_path(b)
+    if view == "grid":
+        win._enter_grid(0)
+        win._grid_panels[0].set_selection(1)
+    else:
+        win._jump_panel(0, 1)
+    back(win)
+    assert win.state.directory == a and win._slot_mode[0] == "image"
+    assert not win._browser_active
+    if view == "grid":
+        win._enter_grid(0)
+    forward(win)
+    assert win._current_path(0) == b / "b_1.jpg" and win._slot_mode[0] == "image"
+    assert win._info_overlays[0].isHidden()
+
+
+def test_a_new_open_after_ctrl_o_ends_the_way_forward(win, folders, tmp_path):
+    a, b = folders
+    c = tmp_path / "C"
+    shots(c, "c", 2)
+    win.load_path(b)
+    back(win)
+    win.load_path(c)
+    forward(win)
+    assert flashed(win) == "No newer folder in the jump list" and win.state.directory == c
+    back(win)
+    assert win.state.directory == a
+    back(win)
+    assert flashed(win) == "No older folder in the jump list"
+    forward(win)
+    assert win.state.directory == c
+    win.load_path(a)   # onto a folder the list holds from before
+    forward(win)
+    assert flashed(win) == "No newer folder in the jump list" and win.state.directory == a
+
+
+def test_ctrl_i_after_quote_quote_finds_nothing_newer(win, folders):
+    a, b = folders
+    win.load_path(b)
+    jump(win, "'")
+    assert win.state.directory == a
+    forward(win)
+    assert flashed(win) == "No newer folder in the jump list" and win.state.directory == a
+    back(win)
+    assert win.state.directory == b
+
+
+def test_a_tree_comes_back_as_a_tree_at_its_photo(win, folders):
+    a, b = folders
+    shots(a / "sub", "s", 2)
+    win.load_path(a, recursive=True)
+    win._jump_panel(0, win.state.images.index(a / "sub" / "s_1.jpg"))
+    win.load_path(b)
+    back(win)
+    assert win.state.directory == a and win.state.recursive
+    assert win._current_path(0) == a / "sub" / "s_1.jpg"
+    back(win)   # the plain open before it is its own entry
+    assert win.state.directory == a and not win.state.recursive
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_ctrl_o_steps_past_an_unreadable_folder(win, folders, tmp_path):
+    a, b = folders
+    c = tmp_path / "C"
+    shots(c, "c", 2)
+    win.load_path(b)
+    win.load_path(c)
+    b.chmod(0)
+    try:
+        back(win)
+        assert win.state.directory == a and flashed(win) == "A/"
+    finally:
+        b.chmod(0o755)
+
+
+def test_ctrl_o_with_the_quote_armed_cancels_it_and_runs(win, folders):
+    a, b = folders
+    win.load_path(b)
+    press(win, Qt.Key.Key_Apostrophe, text="'")
+    back(win)
+    assert win._chord_prefix is None and win._chord_menu.isHidden()
+    assert win.state.directory == a
+
+
+def test_g_then_ctrl_o_then_j_is_no_gj(win, folders, monkeypatch):
+    a, _ = folders
+    monkeypatch.setattr(settings, "browser_sort", "name")
+    monkeypatch.setattr(settings, "browser_sort_reverse", False)
+    win._jump_panel(0, 2)
+    press(win, Qt.Key.Key_G, text="g")
+    back(win)   # nothing older, so nothing reopens to clear the g
+    press(win, Qt.Key.Key_J, text="j")
+    assert win.state.directory == a and win.panel_imgs[0] == 1
+
+
+def test_ctrl_i_in_a_focused_sidebar_still_shows_the_info(win, folders):
+    _, b = folders
+    win.load_path(b)
+    win.show()
+    win.activateWindow()
+    win._open_sidebar()
+    win._sidebar.setFocus()
+    QApplication.processEvents()
+    assert win._sidebar_has_focus()
+    QApplication.sendEvent(win._sidebar, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_I, CTRL))
+    assert win.state.directory == b and win._info_overlays[0].isVisible()

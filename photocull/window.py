@@ -505,6 +505,7 @@ class HelpOverlay(_BaseOverlay):
             ("⇧ ↵ / E",      "here / hovered, with subfolders"),
             ("l · ↵ (image)", "open its folder at it"),
             ("\'\'",           "back to the last folder"),
+            ("Ctrl+O / Ctrl+I", "back / fwd through folders"),
             ("gh · gj / gk", "home dir · next / prev sibling"),
             ("Esc / q (in browser)", "close browser"),
         ]),
@@ -1177,6 +1178,7 @@ class MainWindow(QMainWindow):
         self._opens = Opens()
         first = self._opens.add(state, folder_mtime(state.directory))
         self._jumps = Jumps.load()
+        self._replaying = False   # a Ctrl+O / Ctrl+I open, which adds nothing to the jump list
 
         self.mode = 1
         self.active_panel = 0
@@ -1873,7 +1875,7 @@ class MainWindow(QMainWindow):
         st = self.state_for(slot)
         here = (st.directory, st.recursive)
         if here != target:
-            self._jumps.left(slot if into is None else into, here)
+            self._jumps.left(slot if into is None else into, here, record=not self._replaying)
 
     def _leave_for_window(self, target: Spot) -> None:
         """A whole-window open: panel 0 goes on from the active panel and
@@ -2166,6 +2168,31 @@ class MainWindow(QMainWindow):
                 self._embedded_browser.set_directory(target)
             else:
                 self._open_spot((target, bool(tree)))
+
+    def _step_jumps(self, step: int) -> None:
+        """Ctrl+O / Ctrl+I: back or forward through the folders left, in the
+        active panel, each on its photo. A refusal that may pass, a file
+        operation or a held open, keeps the place in the list; any other
+        leaves it moved, so the next press steps past that folder."""
+        if not self._may_open():
+            return
+        here = (self.state.directory, self.state.recursive)
+        pos = self._jumps.pos
+        spot = self._jumps.step(here, step)
+        if spot is None:
+            self._flash(f"No {'older' if step < 0 else 'newer'} folder in the jump list", 2000)
+            return
+        self._replaying = True
+        try:
+            opened = self._open_spot(spot)
+        finally:
+            self._replaying = False
+        if opened:
+            return
+        if self._ops_busy or self._ipc_pending is not None:
+            self._jumps.pos = pos
+        else:
+            self._jumps.refused(here)
 
     def _exit_all_modes(self) -> None:
         if self._browser_slot is not None:
@@ -4543,7 +4570,7 @@ class MainWindow(QMainWindow):
             self._jumps.rebind(sources)   # each panel's '' goes with its folder
             if self.state_for(0) is not main:
                 settings.set_last_dir(self.state_for(0).directory, self.state_for(0).recursive)
-                self._jumps.left(0, (main.directory, main.recursive))
+                self._jumps.left(0, (main.directory, main.recursive), record=False)   # no visit
             if keep == "side" and mode > 1:
                 self.active_panel = min(act, mode - 1)
             else:
@@ -4598,7 +4625,7 @@ class MainWindow(QMainWindow):
                     self._load_into(slot, Path(entry["dir"]), entry["tree"])
         finally:
             self._flash_notes = None
-        self._jumps.rebind([])   # the panels put back have left no folder yet
+        self._jumps.clear()   # the panels put back have left no folder yet
         for slot, entry in enumerate(plan):
             st = self.state_for(slot)
             op = self._opens.get(Path(entry["dir"]), entry["tree"]) if entry else None
@@ -5052,6 +5079,14 @@ class MainWindow(QMainWindow):
             self._chord_prefix = "'"
             self._chord_timer.start()
             self._show_jump_menu()
+            return
+
+        # Ahead of the views' o and i; Ctrl+I in a focused sidebar stays the info
+        if ctrl and not shift and key in (Qt.Key.Key_O, Qt.Key.Key_I) and (
+                not self._sidebar_has_focus()):
+            self._last_grid_key = None
+            self._last_image_key = None
+            self._step_jumps(-1 if key == Qt.Key.Key_O else 1)
             return
 
         if ctrl and not shift and key in (Qt.Key.Key_H, Qt.Key.Key_J,

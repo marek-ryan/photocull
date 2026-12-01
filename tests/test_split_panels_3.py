@@ -426,6 +426,14 @@ def jump(win, ch: str) -> None:
     press(win, Qt.Key(ord(ch.upper())), SHIFT if ch.isupper() else NONE, ch)
 
 
+def back(win) -> None:
+    press(win, Qt.Key.Key_O, CTRL)
+
+
+def forward(win) -> None:
+    press(win, Qt.Key.Key_I, CTRL)
+
+
 def test_a_jump_moves_only_the_active_panel(win, three, monkeypatch):
     a, b, c = three
     monkeypatch.setattr(browser_module, "_MARKS", {"c": c / "sub"})
@@ -557,8 +565,73 @@ def test_a_restored_layout_starts_with_no_last_folders(open_window, folders, mon
     save_layout((2, 1), panel(a), panel(b))
     w, _ = started(open_window, monkeypatch)
     assert w._split() and [w._jumps.previous(s) for s in range(4)] == [None] * 4
+    assert w._jumps.spots == []
     jump(w, "'")
     assert flashed(w) == "No last folder" and w.state_for(1).directory == b
+    back(w)
+    assert flashed(w) == "No older folder in the jump list" and w.state_for(1).directory == b
+
+
+def test_ctrl_o_on_one_panel_steps_back_from_its_own_folder(win, three, tmp_path):
+    a, b, c = three
+    d, e = tmp_path / "D", tmp_path / "E"
+    shots(d, "d", 2)
+    shots(e, "e", 2)
+    win.load_path(e)
+    win.load_path(a)
+    split(win, b)
+    open_in(win, 1, c, recursive=True)
+    open_in(win, 1, d)
+    back(win)
+    assert win.state_for(1).directory == c and win.state_for(1).recursive
+    win._set_active(0)
+    back(win)   # from A, not from where panel 2 left the list
+    assert [win.state_for(s).directory for s in range(2)] == [e, c]
+    win._set_active(1)
+    back(win)
+    assert [win.state_for(s).directory for s in range(2)] == [e, b]
+    forward(win)
+    assert win.state_for(1).directory == c and win.state_for(0).directory == e
+
+
+def test_a_file_operation_holds_ctrl_o_back_in_its_place(win, folders, tmp_path):
+    a, b = folders
+    c, d = tmp_path / "C", tmp_path / "D"
+    shots(c, "c", 2)
+    shots(d, "d", 2)
+    split(win, b)
+    open_in(win, 1, c)
+    win._ops_busy = True
+    back(win)
+    assert flashed(win) == "A file operation is still running."
+    win._ops_busy = False
+    open_in(win, 1, d)   # B stays behind C on the list
+    back(win)
+    back(win)
+    assert [win.state_for(s).directory for s in range(2)] == [a, b]
+
+
+def test_ctrl_o_past_a_folder_under_another_path_goes_on_the_next_press(open_window, tree,
+                                                                         folders, tmp_path,
+                                                                         monkeypatch):
+    a, b = folders
+    (tmp_path / "L").symlink_to(tree)
+    w = open_window(tree, recursive=True)
+    monkeypatch.setattr(w, "_ask", lambda *_: True)
+    w.load_path(a)
+    split(w, tmp_path / "L" / "sub")
+    open_in(w, 1, b)
+    back(w)
+    forward(w)
+    w._set_active(0)
+    back(w)
+    assert w.state_for(0).directory == tree and w.state_for(0).recursive
+    w._set_active(1)
+    back(w)   # L/sub, inside the tree panel 1 shows now under another path
+    assert flashed(w) == "sub/ is panel 1's folder under another path"
+    assert w.state_for(1).directory == b
+    back(w)
+    assert w.state_for(1).directory == a
 
 
 # ── rename across records ─────────────────────────────────────────────────────
