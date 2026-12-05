@@ -224,9 +224,9 @@ class InfoOverlay(QWidget):
     No focus — keyboard events fall through; press i again to dismiss.
     Folder and File wrap at the width cap; the other rows keep one line.
     Short of height it goes wider, then a size smaller, then drops its last rows."""
-    _KEY    = "#74748a"
-    _VAL    = "#d0d0e0"
-    _HINT   = "#5c5c70"
+    _KEY    = theme.ref("fg_key_hex")
+    _VAL    = theme.ref("fg_value_hex")
+    _HINT   = theme.ref("fg_hint_hex")
     _MAX_W  = 520
     _MAX_SHARE = 0.45   # of the parent panel's width
     _SIZES  = ((13, 5, 10), (12, 3, 8), (11, 0, 6))   # row px, row gap, pad
@@ -246,13 +246,14 @@ class InfoOverlay(QWidget):
 
         self._hdr = QWidget()
         self._hdr.setFixedHeight(30)
-        self._hdr.setStyleSheet("background:#090909;border-bottom:1px solid #2c2c2c;")
+        theme.style(self._hdr, lambda: (
+            f"background:{theme.bg_info_header};border-bottom:1px solid {theme.border_hex};"))
         hl = QHBoxLayout(self._hdr)
         hl.setContentsMargins(12, 0, 12, 0)
         self._title_lbl = QLabel("IMAGE INFO")
         self.restyle()
         hint = QLabel("i  close")
-        hint.setStyleSheet(f"color:{self._HINT};font:11px monospace;background:transparent;")
+        theme.style(hint, lambda: f"color:{self._HINT};font:11px monospace;background:transparent;")
         hl.addWidget(self._title_lbl)
         hl.addStretch()
         hl.addWidget(hint)
@@ -415,15 +416,15 @@ class HelpOverlay(_BaseOverlay):
     typing narrows it to the matching bindings."""
 
     _DISMISS    = (Qt.Key.Key_Escape, Qt.Key.Key_Space, Qt.Key.Key_Question)
-    _BG         = theme.bg_browser
-    _HEADER_BG  = theme.bg_header
-    _SECTION_BG = "#1e1e1e"
-    _BORDER     = theme.border_hex
-    _KEY_BG     = "#121212"
-    _KEY_BORDER = "#363636"
-    _KEY_FG     = "#78bce0"
-    _DESC_FG    = "#6a6a7a"
-    _CLOSE_FG   = "#484858"
+    _BG         = theme.ref("bg_browser")
+    _HEADER_BG  = theme.ref("bg_header")
+    _SECTION_BG = theme.ref("bg_section_hex")
+    _BORDER     = theme.ref("border_hex")
+    _KEY_BG     = theme.ref("bg_hex")
+    _KEY_BORDER = theme.ref("border_key_hex")
+    _KEY_FG     = theme.ref("fg_help_key_hex")
+    _DESC_FG    = theme.ref("fg_help_desc_hex")
+    _CLOSE_FG   = theme.ref("fg_help_close_hex")
     _COLS       = 4
 
     _SECTIONS = [
@@ -608,11 +609,11 @@ class HelpOverlay(_BaseOverlay):
         """)
         self._input = QLineEdit()
         self._input.setPlaceholderText("press / to search — key or word, e.g. r, ctrl, rotate")
-        self._input.setStyleSheet("""
-            QLineEdit {
-                background:transparent;border:none;color:#d8d8e0;
+        self._input.setStyleSheet(f"""
+            QLineEdit {{
+                background:transparent;border:none;color:{theme.fg_help_search_hex};
                 font-family:monospace;font-size:13px;
-            }
+            }}
         """)
         self._input.textChanged.connect(self._populate)
         self._count = QLabel("")
@@ -647,8 +648,8 @@ class HelpOverlay(_BaseOverlay):
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setStyleSheet(f"""
             QScrollArea{{border:none;background:{self._BG};}}
-            QScrollBar:vertical{{background:#181818;width:6px;border:none;}}
-            QScrollBar::handle:vertical{{background:#333;border-radius:3px;min-height:20px;}}
+            QScrollBar:vertical{{background:{theme.bg_thumb_hex};width:6px;border:none;}}
+            QScrollBar::handle:vertical{{background:{theme.scroll_handle_hex};border-radius:3px;min-height:20px;}}
             QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}
         """)
 
@@ -849,7 +850,7 @@ class _KeyMenu(_BaseOverlay):
         )
         self._wraps = [label]
         self._vbox.addWidget(label)
-        self._vbox.addWidget(_gap(1, "#3a3a4a"))
+        self._vbox.addWidget(_gap(1, theme.rule_hex))
         self._vbox.addWidget(_gap(12))
 
     def _add_row(self, key_text: str, text: str, color: str | None = None) -> None:
@@ -862,13 +863,13 @@ class _KeyMenu(_BaseOverlay):
         key_lbl = QLabel(key_text)
         fg, border = (color, color) if color else (theme.fg_dim_hex, theme.border_hex)
         key_lbl.setStyleSheet(
-            f"color:{fg};background:#1a1a2a;border:2px solid {border};"
+            f"color:{fg};background:{theme.bg_chip_hex};border:2px solid {border};"
             "border-radius:4px;font:700 13px monospace;padding:4px 10px;"
         )
         key_lbl.setMinimumWidth(70)
         key_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         desc_lbl = QLabel(text)
-        desc_lbl.setStyleSheet("color:#e0e0e0;font:13px monospace;background:transparent;")
+        desc_lbl.setStyleSheet(f"color:{theme.text_hex};font:13px monospace;background:transparent;")
         self._wraps.append(desc_lbl)
         rl.addWidget(key_lbl, 0, Qt.AlignmentFlag.AlignTop)
         rl.addWidget(desc_lbl, 1)
@@ -876,10 +877,10 @@ class _KeyMenu(_BaseOverlay):
 
     def _end(self, hint: str) -> None:
         self._vbox.addWidget(_gap(10))
-        self._vbox.addWidget(_gap(1, "#2a2a3a"))
+        self._vbox.addWidget(_gap(1, theme.rule_dim_hex))
         self._vbox.addWidget(_gap(8))
         label = QLabel(hint)
-        label.setStyleSheet("color:#555565;font:10px monospace;background:transparent;")
+        label.setStyleSheet(f"color:{theme.fg_prompt_hint_hex};font:10px monospace;background:transparent;")
         self._wraps.append(label)
         self._vbox.addWidget(label)
         self._fit()
@@ -910,7 +911,7 @@ class _KeyMenu(_BaseOverlay):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0d0d16"))
+        p.fillRect(self.rect(), QColor(theme.bg_prompt_hex))
         p.setPen(QPen(theme.accent, 2))
         p.drawRect(self.rect().adjusted(1, 1, -2, -2))
         p.end()
@@ -1067,10 +1068,12 @@ class RenameOverlay(_BaseOverlay):
         self._edit = _NameField()
         self._note = QLabel("")
         self._note.setWordWrap(True)   # a narrow window wraps the reason rather than cut it
-        self._note.setStyleSheet("color:#d05c5c;font:12px monospace;background:transparent;")
+        theme.style(self._note, lambda: (
+            f"color:{theme.error_hex};font:12px monospace;background:transparent;"))
         self._note.hide()
         hint = QLabel("Enter  rename    Esc  cancel")
-        hint.setStyleSheet("color:#555565;font:10px monospace;background:transparent;")
+        theme.style(hint, lambda: (
+            f"color:{theme.fg_prompt_hint_hex};font:10px monospace;background:transparent;"))
         lay.addWidget(self._title)
         lay.addWidget(self._edit)
         lay.addWidget(self._note)
@@ -1083,9 +1086,10 @@ class RenameOverlay(_BaseOverlay):
             "background:transparent;"
         )
         self._edit.setStyleSheet(
-            "QLineEdit { background:#121212;color:#e0e0e0;border:1px solid #363636;"
+            f"QLineEdit {{ background:{theme.bg_hex};color:{theme.text_hex};"
+            f"border:1px solid {theme.border_key_hex};"
             "border-radius:3px;padding:4px 6px;font:13px monospace;"
-            f"selection-background-color:{theme.accent_hex};selection-color:#0d0d16; }}"
+            f"selection-background-color:{theme.accent_hex};selection-color:{theme.on_accent_hex}; }}"
         )
         self.update()
 
@@ -1129,7 +1133,7 @@ class RenameOverlay(_BaseOverlay):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#0d0d16"))
+        p.fillRect(self.rect(), QColor(theme.bg_prompt_hex))
         p.setPen(QPen(theme.accent, 2))
         p.drawRect(self.rect().adjusted(1, 1, -2, -2))
         p.end()
@@ -1245,6 +1249,12 @@ class MainWindow(QMainWindow):
         self._session_timer.setSingleShot(True)
         self._session_timer.setInterval(1200)
         self._session_timer.timeout.connect(self._save_session)
+
+        # the desktop theme switcher flips a symlink; a stat every 2 s follows it
+        self._theme_timer = QTimer(self)
+        self._theme_timer.setInterval(2000)
+        self._theme_timer.timeout.connect(self._follow_desktop_theme)
+        self._theme_timer.start()
 
         self.setWindowTitle("photocull")
         self.resize(1400, 900)
@@ -1422,20 +1432,21 @@ class MainWindow(QMainWindow):
 
     def _dark_style(self):
         self.setStyleSheet(f"""
-            QMainWindow, QWidget {{ background: {theme.bg_hex}; color: #e0e0e0; }}
-            QStatusBar {{ background: {theme.bg_thumb_hex}; color: #909090; font-size: 11px; padding: 2px 8px; }}
-            QMessageBox {{ background: #1e1e1e; color: #e0e0e0; }}
-            QPushButton {{ background: #2a2a2a; color: #e0e0e0; border: 1px solid #444; padding: 4px 12px; }}
-            QPushButton:hover {{ background: #3a3a3a; }}
+            QMainWindow, QWidget {{ background: {theme.bg_hex}; color: {theme.text_hex}; }}
+            QStatusBar {{ background: {theme.bg_thumb_hex}; color: {theme.fg_status_hex}; font-size: 11px; padding: 2px 8px; }}
+            QMessageBox {{ background: {theme.bg_section_hex}; color: {theme.text_hex}; }}
+            QPushButton {{ background: {theme.bg_button_hex}; color: {theme.text_hex}; border: 1px solid {theme.border_button_hex}; padding: 4px 12px; }}
+            QPushButton:hover {{ background: {theme.bg_button_hover_hex}; }}
             QScrollBar:horizontal {{ background: {theme.bg_thumb_hex}; height: 14px; }}
-            QScrollBar::handle:horizontal {{ background: #3a3a3a; min-width: 30px; border-radius: 3px; }}
+            QScrollBar::handle:horizontal {{ background: {theme.scroll_handle_h_hex}; min-width: 30px; border-radius: 3px; }}
             QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
         """)
 
     def _cycle_theme(self) -> None:
         names = list(theme.PRESETS.keys())
         current_name = theme.current().name
-        next_name = names[(names.index(current_name) + 1) % len(names)]
+        at = names.index(current_name) if current_name in names else -1   # -1: the desktop theme
+        next_name = names[(at + 1) % len(names)]
         theme.set_current(next_name)
         self._apply_theme()
         self._flash(f"Theme: {next_name}", 2000)
@@ -1588,8 +1599,13 @@ class MainWindow(QMainWindow):
                     self.panel_imgs[slot] = n - 1
         self._clamp_grid_selections(st)
 
+    def _follow_desktop_theme(self) -> None:
+        if theme.follow_desktop():
+            self._apply_theme()
+
     def _apply_theme(self) -> None:
         self._dark_style()
+        theme.restyle_widgets()
         for panel in self._img_panels:
             panel.update()
         for panel in self._grid_panels:
@@ -1652,7 +1668,7 @@ class MainWindow(QMainWindow):
 
         self._sidebar_sep = QWidget()
         self._sidebar_sep.setFixedWidth(1)
-        self._sidebar_sep.setStyleSheet(f"background:{theme.border_hex};")
+        theme.style(self._sidebar_sep, lambda: f"background:{theme.border_hex};")
         self._sidebar_sep.hide()
 
         self._comp_wrapper = QWidget()

@@ -24,9 +24,7 @@ FEED = 6          # decodes kept queued for the rest of the list, about the pool
 FEED_MS = 30
 FEED_SCAN = 64    # photos one feed looks at, so a long cached or failed stretch never holds up a frame
 
-_CELL_BG     = QColor(42, 42, 42)
 _DEL_OVERLAY = QColor(0, 0, 0, 165)
-_NAME_FG     = QColor(148, 148, 148)
 _DEL_LABEL   = theme.delete_label
 
 # Fixed selection border colors — mark_b and mark_c are invariant.
@@ -86,7 +84,7 @@ class _Strip(QWidget):
                 p.setPen(_DEL_LABEL)
                 p.drawText(dx + 3, dy + 11, "DEL")
         else:
-            p.fillRect(img_x, img_y, THUMB_W, THUMB_H, _CELL_BG)
+            p.fillRect(img_x, img_y, THUMB_W, THUMB_H, theme.bg_thumb_cell)
 
         mark = bar._marks.get(path)
         if mark == Mark.SELECT_A:
@@ -108,7 +106,7 @@ class _Strip(QWidget):
             name = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideLeft, THUMB_W)
         elif len(name) > 18:
             name = name[:15] + "…"
-        p.setPen(_NAME_FG)
+        p.setPen(QColor(theme.fg_thumb_hex))
         # text sits below the image, within the remaining cell height
         p.drawText(img_x, img_y + THUMB_H + 13, name)
 
@@ -190,9 +188,10 @@ class ThumbBar(QScrollArea):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFixedHeight(STRIP_H)
         self.setWidgetResizable(False)
-        self.setStyleSheet(
-            f"background:{theme.bg_thumb_hex};border:none;border-top:1px solid #2a2a2a;"
-        )
+        theme.style(self, lambda: (
+            f"background:{theme.bg_thumb_hex};border:none;"
+            f"border-top:1px solid {theme.border_thumb_hex};"
+        ))
         # Never take keyboard focus — arrow keys must reach the main window
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.viewport().setFocusPolicy(Qt.FocusPolicy.NoFocus)

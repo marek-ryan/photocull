@@ -8,13 +8,8 @@ from .state import AppState, Mark
 from . import theme
 
 _DELETE_TINT    = theme.delete_tint
-_BG             = theme.bg
-_PLACEHOLDER_FG = theme.fg_dim
 _ZOOM_FG        = QColor(220, 220, 220, 200)
 _ZOOM_BG        = QColor(0, 0, 0, 120)
-_NAME_FG        = QColor(226, 226, 232)
-_FOLDER_FG      = QColor(165, 165, 178)
-_NAME_BG        = QColor(40, 40, 44)   # opaque, so it keeps one tone across a letterbox edge
 
 # Fixed selection badge colors — mark_b and mark_c are invariant across themes.
 # mark_a tracks the accent; read from theme at paint time.
@@ -177,7 +172,7 @@ class ImagePanel(QWidget):
         rect = self.rect()
         w, h = rect.width(), rect.height()
 
-        p.fillRect(rect, _BG)
+        p.fillRect(rect, theme.bg)
 
         if self._pixmap and not self._pixmap.isNull():
             iw, ih = self._pixmap.width(), self._pixmap.height()
@@ -221,7 +216,7 @@ class ImagePanel(QWidget):
                 p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, zoom_text)
 
         else:
-            p.setPen(_PLACEHOLDER_FG)
+            p.setPen(theme.fg_dim)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "—")
 
         if self._active:
@@ -265,16 +260,16 @@ class ImagePanel(QWidget):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_NAME_BG)
+        p.setBrush(theme.bg_panel_name)
         p.drawRoundedRect(pill, 5, 5)
         p.restore()
         text = pill.adjusted(_NAME_PAD_X, 0, -_NAME_PAD_X, 0)
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         if folder:
-            p.setPen(_FOLDER_FG)
+            p.setPen(theme.fg_panel_folder)
             p.drawText(text, align, folder)
             text.setLeft(text.left() + folder_w)
-        p.setPen(_NAME_FG)
+        p.setPen(theme.fg_panel_name)
         p.drawText(text, align, name)
 
     # ── interaction ───────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ for var, sub in (
 ):
     os.environ[var] = str(_ROOT / sub)
 os.environ["QT_QPA_PLATFORM"] = "offscreen"   # widget tests never open a window
+os.environ["THEME_CURRENT"] = str(_ROOT / "theme")   # photocull's own palette, whatever the desktop theme
 
 from photocull import loader  # noqa: E402
 

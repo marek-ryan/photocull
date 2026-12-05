@@ -17,14 +17,9 @@ PAD = 6
 HEADER_H = 34     # folder or date band when grouping is on
 DAY_GAP  = 10     # extra breathing room before a new day
 
-_BG          = theme.bg
-_CELL_BG     = theme.bg_cell
 _DEL_OVERLAY = QColor(0, 0, 0, 145)
 _DEL_FG      = theme.delete_label
-_NAME_FG     = theme.fg_label
 _NAME_DEL_FG = QColor(110, 55, 55)
-_HINT_FG     = QColor(65, 65, 65)
-_HEADER_FG   = theme.fg_dim
 _DAY_TINT    = QColor(255, 255, 255, 8)    # alternating band behind a day
 _GROUP_TINT  = QColor(120, 170, 255, 26)   # run of near-identical shots
 _GROUP_EDGE  = QColor(120, 170, 255, 120)
@@ -313,11 +308,11 @@ class GridPanel(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.fillRect(self.rect(), _BG)
+        p.fillRect(self.rect(), theme.bg)
 
         n = len(self.state.images)
         if not n:
-            p.setPen(_HINT_FG)
+            p.setPen(theme.fg_grid_hint)
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No images")
             p.end()
             return
@@ -345,7 +340,7 @@ class GridPanel(QWidget):
                 p.setPen(QColor(theme.accent_hex))
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                            section_title(self.state, payload))
-                p.setPen(_HEADER_FG)
+                p.setPen(theme.fg_dim)
                 count = self._day_count(row)
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                            f"{count} photo{'s' if count != 1 else ''}")
@@ -374,7 +369,7 @@ class GridPanel(QWidget):
         cell_rect = QRect(cx, cy, CELL_W, FULL_H)
         img_rect = QRect(cx, cy, CELL_W, CELL_H)
 
-        p.fillRect(cell_rect, _CELL_BG)
+        p.fillRect(cell_rect, theme.bg_cell)
 
         group = self._groups.get(idx)
         if group:
@@ -402,7 +397,7 @@ class GridPanel(QWidget):
             dx = img_rect.x() + (img_rect.width() - scaled.width()) // 2
             dy = img_rect.y() + (img_rect.height() - scaled.height()) // 2
             p.drawPixmap(dx, dy, scaled)
-        # else: placeholder remains _CELL_BG
+        # else: placeholder remains theme.bg_cell
 
         if self.state.is_delete(path):
             p.fillRect(img_rect, _DEL_OVERLAY)
@@ -451,7 +446,7 @@ class GridPanel(QWidget):
         font = QFont()
         font.setPointSize(8)
         p.setFont(font)
-        fg = _NAME_DEL_FG if self.state.is_delete(path) else _NAME_FG
+        fg = _NAME_DEL_FG if self.state.is_delete(path) else theme.fg_label
         p.setPen(fg)
         label_rect = QRect(cx + 3, cy + CELL_H + 2, CELL_W - 6, TEXT_H - 2)
         # A folder band already names the folder.
@@ -480,7 +475,7 @@ class GridPanel(QWidget):
         w, h = fm.horizontalAdvance(hint) + 12, fm.height() + 4
         box = QRect(self.width() - w - 6, self.height() - h - 4, w, h)
         p.fillRect(box, QColor(10, 10, 10, 215))
-        p.setPen(_HINT_FG)
+        p.setPen(theme.fg_grid_hint)
         p.drawText(box, Qt.AlignmentFlag.AlignCenter, hint)
 
     # ── events ────────────────────────────────────────────────────────────────

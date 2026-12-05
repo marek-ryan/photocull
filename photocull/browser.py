@@ -436,7 +436,7 @@ class _FolderList(QAbstractScrollArea):
     _TOP = 2        # gap above the first row
     _MARGIN = 50    # context kept around the cursor, as QScrollArea.ensureWidgetVisible
 
-    def __init__(self, gap: int, line: str, bar: tuple[int, int], cursor=None, dates=None):
+    def __init__(self, gap: int, line, bar: tuple[int, int], cursor=None, dates=None):
         super().__init__()
         self._gap = gap
         self._line = line
@@ -455,10 +455,10 @@ class _FolderList(QAbstractScrollArea):
         self.verticalScrollBar().setSingleStep(20)
         self.verticalScrollBar().actionTriggered.connect(self._scrolled_by_hand)
         width, radius = bar
-        self.setStyleSheet(f"""
+        theme.style(self, lambda: f"""
             QAbstractScrollArea{{border:none;background:{theme.bg_browser};}}
-            QScrollBar:vertical{{background:#181818;width:{width}px;border:none;}}
-            QScrollBar::handle:vertical{{background:#333;border-radius:{radius}px;min-height:20px;}}
+            QScrollBar:vertical{{background:{theme.bg_thumb_hex};width:{width}px;border:none;}}
+            QScrollBar::handle:vertical{{background:{theme.scroll_handle_hex};border-radius:{radius}px;min-height:20px;}}
             QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}
         """)
 
@@ -577,7 +577,7 @@ class _FolderList(QAbstractScrollArea):
         else:
             bg = theme.bg_browser
         p.fillRect(0, y, width, self.ROW_H, QColor(bg))
-        p.fillRect(0, y + self.ROW_H - 1, width, 1, QColor(self._line))
+        p.fillRect(0, y + self.ROW_H - 1, width, 1, QColor(self._line()))
 
         if row.kind == "summary":
             self._text(p, QRect(0, y, width, self.ROW_H), 13, theme.accent_hex, row.text)
@@ -593,7 +593,7 @@ class _FolderList(QAbstractScrollArea):
         if row.kind == "up":
             glyph, glyph_c, text_c, x = "↑", theme.fg_dim_hex, theme.fg_dim_hex, 6
         elif row.kind == "here":
-            glyph, glyph_c, text_c, x = "▶", theme.accent_hex, "#ffffff", 10
+            glyph, glyph_c, text_c, x = "▶", theme.accent_hex, theme.text_bright_hex, 10
         else:
             glyph, x = "▶", 10
             glyph_c = theme.accent_hex if lit else theme.fg_dim_hex
@@ -741,7 +741,7 @@ class _Preview(QWidget):
             y = img.bottom() + 1 + self._GAP
         width = self.width() - 2 * self._PAD
         center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
-        for text, px, color in ((self._name, 14, "#e0e0e0"), (self._info, 12, theme.fg_dim_hex)):
+        for text, px, color in ((self._name, 14, theme.text_hex), (self._info, 12, theme.fg_dim_hex)):
             p.setFont(_font(px))
             p.setPen(QColor(color))
             line = _metrics(px).elidedText(text, Qt.TextElideMode.ElideMiddle, width)
@@ -897,7 +897,7 @@ class KeyPopup(QWidget):
         for cell in self._cells:
             if cell.current:
                 p.fillRect(cell.rect.adjusted(-self._PAD // 2, 0, self._PAD // 2, 0),
-                           QColor("#12122a"))
+                           QColor(theme.bg_marks_cursor_hex))
             key_c = theme.pick_color_hex if cell.current else theme.accent_hex
             bold = QFont(_font(self._PX))
             bold.setBold(True)
@@ -906,7 +906,7 @@ class KeyPopup(QWidget):
             p.drawText(QRect(cell.rect.x(), cell.rect.y(), self._KEY_W, self._ROW_H),
                        _ALIGN, cell.key)
             p.setFont(_font(self._PX))
-            p.setPen(QColor("#ffffff" if cell.current else theme.fg_dir_hex))
+            p.setPen(QColor(theme.text_bright_hex if cell.current else theme.fg_dir_hex))
             x = cell.rect.x() + self._KEY_W + self._GAP
             p.drawText(QRect(x, cell.rect.y(), cell.rect.right() + 1 - x, self._ROW_H),
                        _ALIGN, cell.text)
@@ -1053,9 +1053,9 @@ class FindPanel(QWidget):
     picked = pyqtSignal(int)   # a click on a match, or a wheel step
     opened = pyqtSignal(int)   # a double click
 
-    IMAGE = "#b4b4c4"        # an image's name; a folder's is the browsers' folder color
-    _DIR_PART = "#6c6c88"    # the folders a match sits in
-    _RULE = "#33334a"
+    IMAGE = theme.ref("fg_find_image_hex")  # an image's name; a folder's is the folder color
+    _DIR_PART = theme.ref("fg_find_dir_hex")  # the folders a match sits in
+    _RULE = theme.ref("rule_find_hex")
     _HDR_H = 36
     _ROW_H = 26
     _INFO_H = 24
@@ -1283,7 +1283,7 @@ class FindPanel(QWidget):
         p.drawText(rect, _ALIGN, "FIND")
         x = 12 + QFontMetrics(title).horizontalAdvance("FIND") + 12
         what = "folders below" if self._dirs_only else "folders and photos below"
-        for text, color in ((paths.tilde(self._root), theme.fg_dim_hex), (what, "#3c3c4c")):
+        for text, color in ((paths.tilde(self._root), theme.fg_dim_hex), (what, theme.fg_find_what_hex)):
             p.setFont(_font(13))
             p.setPen(QColor(color))
             text = _metrics(13).elidedText(text, Qt.TextElideMode.ElideLeft, self.width() - 12 - x)
@@ -1344,7 +1344,7 @@ class FindPanel(QWidget):
         room = self.width() - 30 - 24
         query = fm.elidedText(self._query, Qt.TextElideMode.ElideLeft, room)
         p.setFont(_font(13))
-        p.setPen(QColor("#e0e0e0"))
+        p.setPen(QColor(theme.text_hex))
         p.drawText(QRect(30, y + 1, room, self._LINE_H - 1), _ALIGN, query)
         x = 30 + fm.horizontalAdvance(query) + 1
         p.fillRect(x, y + 5, fm.horizontalAdvance("x"), self._LINE_H - 9, theme.accent)
@@ -1405,12 +1405,12 @@ class _BrowserBase(QWidget):
     image_hovered = pyqtSignal(Path)        # the cursor landed on it: a key, a relist or a find
     rename_requested = pyqtSignal(Path)     # Shift+A or F2 on the hovered entry
 
-    _BG   = theme.bg_browser
-    _HDR  = theme.bg_header
-    _BORD = theme.border_hex
-    _PICK = theme.pick_color_hex
-    _DIR  = theme.fg_dir_hex
-    _DIM  = theme.fg_dim_hex
+    _BG   = theme.ref("bg_browser")
+    _HDR  = theme.ref("bg_header")
+    _BORD = theme.ref("border_hex")
+    _PICK = theme.ref("pick_color_hex")
+    _DIR  = theme.ref("fg_dir_hex")
+    _DIM  = theme.ref("fg_dim_hex")
 
     _PAD = 10       # side margin of the header, the bottom line and the popup
     _HDR_GAP = 8
@@ -1492,7 +1492,7 @@ class _BrowserBase(QWidget):
             Qt.Key.Key_A: self._ask_rename,
         }
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setStyleSheet(f"background:{self._BG};")
+        theme.style(self, lambda: f"background:{self._BG};")
         self._build_ui()
         self._navigate(Path.home())
 
@@ -1628,10 +1628,10 @@ class _BrowserBase(QWidget):
 
     # ── UI construction ───────────────────────────────────────────────────────
 
-    def _bar(self, height: int, bg: str) -> tuple[QWidget, QHBoxLayout]:
+    def _bar(self, height: int) -> tuple[QWidget, QHBoxLayout]:
         bar = QWidget()
         bar.setFixedHeight(height)
-        bar.setStyleSheet(f"background:{bg};border-bottom:1px solid {self._BORD};")
+        theme.style(bar, lambda: f"background:{self._HDR};border-bottom:1px solid {self._BORD};")
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(self._PAD, 0, self._PAD, 0)
         return bar, lay
@@ -1641,11 +1641,11 @@ class _BrowserBase(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        hdr, hl = self._bar(36, self._HDR)
+        hdr, hl = self._bar(36)
         hl.setSpacing(self._HDR_GAP)
         self._mode_lbl = QLabel()
         self._path_lbl = _PathLabel()
-        self._path_lbl.setStyleSheet(f"color:{self._DIM};font:13px 'JetBrains Mono';")
+        theme.style(self._path_lbl, lambda: f"color:{self._DIM};font:13px 'JetBrains Mono';")
         self._sort_lbl = QLabel()
         hl.addWidget(self._mode_lbl)
         hl.addWidget(self._path_lbl, 1)
@@ -1657,13 +1657,14 @@ class _BrowserBase(QWidget):
         # The bottom line shows the key hints, or a prompt being typed, as
         # ranger's console does. One height for both, so the list never moves.
         self._hints = _Elided(self._HINTS)
-        self._hints.setStyleSheet(
-            f"color:#303040;font:10px 'JetBrains Mono';padding:0 {self._PAD}px;"
+        theme.style(self._hints, lambda: (
+            f"color:{theme.fg_console_hint_hex};font:10px 'JetBrains Mono';padding:0 {self._PAD}px;"
             f"background:{self._HDR};border-top:1px solid {self._BORD};"
-        )
+        ))
         self._fbar, self._ftxt, _ = self._console(":filter")
         self._nbar, self._ntxt, self._nerr = self._console(":mkdir")
-        self._nerr.setStyleSheet("color:#d05c5c;font:12px 'JetBrains Mono';background:transparent;")
+        theme.style(self._nerr, lambda: (
+            f"color:{theme.error_hex};font:12px 'JetBrains Mono';background:transparent;"))
         self._foot = QStackedWidget()
         self._foot.setFixedHeight(self._FOOT_H)
         for line in (self._hints, self._fbar, self._nbar):
@@ -1679,16 +1680,17 @@ class _BrowserBase(QWidget):
         """A bottom line to type into: the prompt, the text, a note on the right."""
         line = QWidget()
         line.setObjectName("console")
-        line.setStyleSheet(
-            f"#console {{ background:{self._HDR}; border-top:1px solid {self._BORD}; }}")
+        theme.style(line, lambda: (
+            f"#console {{ background:{self._HDR}; border-top:1px solid {self._BORD}; }}"))
         lay = QHBoxLayout(line)
         lay.setContentsMargins(self._PAD, 1, self._PAD, 0)
         lay.setSpacing(8)
         label = QLabel(prompt)
-        label.setStyleSheet(
-            f"color:{theme.accent_hex};font:bold 13px 'JetBrains Mono';background:transparent;")
+        theme.style(label, lambda: (
+            f"color:{theme.accent_hex};font:bold 13px 'JetBrains Mono';background:transparent;"))
         text = _Elided(mode=Qt.TextElideMode.ElideLeft)
-        text.setStyleSheet("color:#e0e0e0;font:13px 'JetBrains Mono';background:transparent;")
+        theme.style(text, lambda: (
+            f"color:{theme.text_hex};font:13px 'JetBrains Mono';background:transparent;"))
         note = QLabel("")
         note.setStyleSheet("background:transparent;")
         lay.addWidget(label)
@@ -2283,7 +2285,7 @@ class FileBrowserWidget(_BrowserBase):
               "Esc/q close")
 
     def _build_body(self) -> QWidget:
-        self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
+        self._list = _FolderList(gap=5, line=lambda: theme.rule_sidebar_hex, bar=(6, 3),
                                  cursor=lambda: theme.bg_cursor, dates=_age_text)
         return self._list
 
@@ -2315,7 +2317,7 @@ class ThreePaneBrowser(_BrowserBase):
     Right pane:  the hovered folder's contents, or the hovered image.
     """
 
-    _SEP = theme.sep_hex
+    _SEP = theme.ref("sep_hex")
     _PAD = 12
     _HDR_GAP = 10
     _HINTS = ("h/l parent/child  H/L back/fwd  j/k cursor  gg/G first/last  ↵ as l  "
@@ -2356,7 +2358,7 @@ class ThreePaneBrowser(_BrowserBase):
 
     def _build_body(self) -> QWidget:
         cols = QWidget()
-        cols.setStyleSheet(f"background:{self._BG};")
+        theme.style(cols, lambda: f"background:{self._BG};")
         cols_lay = QHBoxLayout(cols)
         cols_lay.setContentsMargins(0, 0, 0, 0)
         cols_lay.setSpacing(0)
@@ -2385,12 +2387,12 @@ class ThreePaneBrowser(_BrowserBase):
 
     @staticmethod
     def _pane(cursor=None, dates=None) -> _FolderList:
-        return _FolderList(gap=6, line="#1a1a1a", bar=(5, 2), cursor=cursor, dates=dates)
+        return _FolderList(gap=6, line=lambda: theme.rule_pane_hex, bar=(5, 2), cursor=cursor, dates=dates)
 
     def _make_sep(self) -> QWidget:
         w = QWidget()
         w.setFixedWidth(1)
-        w.setStyleSheet(f"background:{self._SEP};")
+        theme.style(w, lambda: f"background:{self._SEP};")
         return w
 
     # ── pane rebuilding ───────────────────────────────────────────────────────

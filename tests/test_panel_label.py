@@ -60,12 +60,12 @@ def painted(panel, monkeypatch) -> list[tuple[str, QColor]]:
 
 
 def test_label_colors_read_on_the_pill_and_it_stays_quiet_over_a_dark_shot():
-    pill = image_panel._NAME_BG
+    pill = theme.bg_panel_name
     assert pill.alpha() == 255
-    assert contrast(image_panel._NAME_FG, pill) >= 4.5
-    assert contrast(image_panel._FOLDER_FG, pill) >= 3
-    assert luminance(image_panel._FOLDER_FG) < luminance(image_panel._NAME_FG)
-    assert image_panel._NAME_FG != QColor(255, 255, 255)
+    assert contrast(theme.fg_panel_name, pill) >= 4.5
+    assert contrast(theme.fg_panel_folder, pill) >= 3
+    assert luminance(theme.fg_panel_folder) < luminance(theme.fg_panel_name)
+    assert theme.fg_panel_name != QColor(255, 255, 255)
     assert contrast(pill, QColor(0, 0, 0)) < 1.5
     assert contrast(pill, theme.bg) < 1.5
 
