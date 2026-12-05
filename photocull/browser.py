@@ -4,6 +4,7 @@ File browser for directory navigation and move/copy destination picking.
 import json
 import os
 import shutil
+from datetime import datetime
 from pathlib import Path
 from functools import lru_cache
 from typing import NamedTuple
@@ -224,7 +225,7 @@ def _pixel_size(path: Path, mtime_ns: int, size: int) -> str:
         return ""
 
 
-def _in_sort(dirs: list[Path], times: dict[Path, float] | None = None) -> list[Path]:
+def _in_sort(dirs: list[Path], times: dict[Path, float | None] | None = None) -> list[Path]:
     """Folders in the browser sort. Counts cost a scan each, so only a size sort
     reads them. `times` stands in for the mtime sort's time of the folders it names."""
     return [e.path for e in _sorted(_counted(dirs, settings.browser_sort == "size"), times)]
@@ -266,29 +267,30 @@ def sibling(path: Path, step: int, recursive: bool = False,
 
 # ── Sorting (ranger's o chord) ────────────────────────────────────────────────
 
-def _mtime(path: Path) -> float:
+def _entry_time(entry: Entry) -> float | None:
+    """A file's mtime; a folder's newest photo's, else its own. None when the stat fails."""
     try:
-        return path.stat().st_mtime
+        st = entry.path.stat()
     except OSError:
-        return 0.0
+        return None
+    if not entry.is_dir:
+        return st.st_mtime
+    newest = _newest_photo(entry.path, st.st_mtime_ns, settings.show_hidden)
+    return st.st_mtime if newest is None else newest
 
 
 def folder_mtime(path: Path) -> float:
     """A folder's time for the mtime sort: its newest photo's, else its own.
     Its own moves on every trash or move out of it, which would lift the
     folder being culled to the top."""
-    try:
-        st = path.stat()
-    except OSError:
-        return 0.0
-    newest = _newest_photo(path, st.st_mtime_ns, settings.show_hidden)
-    return st.st_mtime if newest is None else newest
+    return _entry_time(Entry(path, 0)) or 0.0
 
 
 @lru_cache(maxsize=4096)
 def _newest_photo(path: Path, mtime_ns: int, show_hidden: bool) -> float | None:
     """mtime of the newest photo directly in path. The folder's own mtime and
-    the hidden files setting key out stale entries."""
+    the hidden files setting key out stale entries; a photo rewritten in place
+    moves neither, so its folder keeps the old time until an entry comes or goes."""
     newest = None
     try:
         with os.scandir(path) as it:
@@ -316,7 +318,7 @@ def _size(entry: Entry) -> int:
 
 # Each in its natural order: newest first, largest first, extension A-Z
 _SORT_KEYS = {
-    "mtime": lambda e: -(folder_mtime(e.path) if e.is_dir else _mtime(e.path)),
+    "mtime": lambda e: -(_entry_time(e) or 0.0),
     "size": lambda e: -_size(e),
     "ext": lambda e: e.path.suffix.lower(),
 }
@@ -336,22 +338,24 @@ MODIFIER_KEYS = {
 }
 
 
-def _sorted(group: list[Entry], times: dict[Path, float] | None = None) -> list[Entry]:
+def _sorted(group: list[Entry], times: dict[Path, float | None] | None = None) -> list[Entry]:
     by, rev = settings.browser_sort, settings.browser_sort_reverse
     out = sorted(group, key=lambda e: _by_name(e.path), reverse=rev and by == "name")
     key = _SORT_KEYS.get(by)
     if key and by == "mtime" and times:
-        key = lambda e, own=key: -times[e.path] if e.path in times else own(e)
+        key = lambda e, own=key: -(times[e.path] or 0.0) if e.path in times else own(e)
     if key:
         out.sort(key=key, reverse=rev)   # stable, so ties stay A-Z
     return out
 
 
-def _sort_entries(entries: list[Entry]) -> list[Entry]:
-    """Entries in the browser sort: the ../ row on top, then folders, then files."""
+def _sort_entries(entries: list[Entry],
+                  times: dict[Path, float | None] | None = None) -> list[Entry]:
+    """Entries in the browser sort: the ../ row on top, then folders, then files.
+    `times` holds the entries' times already read, for the mtime sort."""
     up = [e for e in entries if e.count == -1]
-    dirs = _sorted([e for e in entries if e.is_dir and e.count != -1])
-    files = _sorted([e for e in entries if not e.is_dir])
+    dirs = _sorted([e for e in entries if e.is_dir and e.count != -1], times)
+    files = _sorted([e for e in entries if not e.is_dir], times)
     return up + dirs + files
 
 
@@ -361,6 +365,7 @@ class _Row(NamedTuple):
     text: str
     count: int = 0      # image count, drawn as a badge when > 0
     kind: str = "dir"   # dir | file | up (../) | here (current dir) | summary
+    time: float | None = None   # mtime, shown as a date by a list that dates its rows
 
 
 _ALIGN = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -382,6 +387,44 @@ def _width(px: int, text: str) -> int:
     return _metrics(px).boundingRect(0, 0, 2000, 2000, int(_ALIGN), text).width()
 
 
+def _badge_width(text: str) -> int:
+    """A count badge's width, as _paint_badge frames it."""
+    return _width(10, text) + _metrics(10).horizontalAdvance("x") + 10
+
+
+def _date_text(t: float, now: datetime) -> str:
+    """t as ranger's humanreadablemtime: 10:14 today, Thu this week, 9 Nov within
+    the year, 20 Aug 2025 before that. A later day shows its date."""
+    d = datetime.fromtimestamp(t)
+    days = (now.date() - d.date()).days
+    if days == 0:
+        return f"{d:%H:%M}"
+    if 0 < days < 7:
+        return f"{d:%a}"
+    if days >= 365 or (days < 0 and d.year != now.year):
+        return f"{d.day} {d:%b %Y}"
+    return f"{d.day} {d:%b}"
+
+
+def _age_text(t: float, now: datetime) -> str:
+    """How long ago t was: now, 5h, 3d, 3w, 5mo, 2y. More than an hour ahead shows its date."""
+    s = now.timestamp() - t
+    if s < -3600:
+        return _date_text(t, now)
+    if s < 3600:
+        return "now"
+    if s < 86400:
+        return f"{int(s // 3600)}h"
+    days = int(s // 86400)
+    if days < 14:
+        return f"{days}d"
+    if days < 60:
+        return f"{days // 7}w"
+    if days < 365:
+        return f"{days // 30}mo"
+    return f"{days // 365}y"
+
+
 class _FolderList(QAbstractScrollArea):
     """
     Folder rows painted straight onto the viewport, so a folder with thousands
@@ -393,12 +436,16 @@ class _FolderList(QAbstractScrollArea):
     _TOP = 2        # gap above the first row
     _MARGIN = 50    # context kept around the cursor, as QScrollArea.ensureWidgetVisible
 
-    def __init__(self, gap: int, line: str, bar: tuple[int, int], cursor=None):
+    def __init__(self, gap: int, line: str, bar: tuple[int, int], cursor=None, dates=None):
         super().__init__()
         self._gap = gap
         self._line = line
         self._cursor_bg = cursor   # () -> color of the cursor row, read at paint time
+        self._date_text = dates    # (time, now) -> a row's date; None paints no dates
         self._rows: list[_Row] = []
+        self._now = datetime.now()   # one for the whole listing
+        self._dates: dict[int, tuple[str, int] | None] = {}   # row -> date and its width
+        self._badge_w = 0   # widest count badge, which the dates line up beside
         self._cursor = -1
         self._shown = -1    # row kept in view, scrolled to again on a resize
         self._note: tuple[str, int, int] | None = None   # text, px, padding
@@ -422,8 +469,31 @@ class _FolderList(QAbstractScrollArea):
         self._cursor = cursor
         self._shown = -1
         self._note = note
+        self._date_rows()
         self._update_range()
         self.viewport().update()
+
+    def _date_rows(self) -> None:
+        """One now for the listing; each row's date is formatted on its first paint."""
+        self._dates = {}
+        if self._date_text is None:
+            return
+        self._now = datetime.now()
+        counts = {str(r.count) for r in self._rows if r.count > 0}
+        self._badge_w = max(map(_badge_width, counts), default=0)
+
+    def _date(self, i: int) -> tuple[str, int] | None:
+        """Row i's date and its width, None for a row without one."""
+        t = self._rows[i].time
+        if self._date_text is None or t is None:
+            return None
+        if i not in self._dates:
+            try:
+                text = self._date_text(t, self._now)
+                self._dates[i] = text, _width(11, text)
+            except (ValueError, OverflowError, OSError):   # a time past what datetime holds
+                self._dates[i] = None
+        return self._dates[i]
 
     def set_cursor(self, index: int) -> None:
         self._cursor = index
@@ -496,9 +566,10 @@ class _FolderList(QAbstractScrollArea):
         last = min(len(self._rows) - 1, (area.bottom() + scroll - self._TOP) // self.ROW_H)
         for i in range(first, last + 1):
             y = self._TOP + i * self.ROW_H - scroll
-            self._paint_row(p, self._rows[i], y, width, i == self._cursor)
+            self._paint_row(p, self._rows[i], self._date(i), y, width, i == self._cursor)
 
-    def _paint_row(self, p: QPainter, row: _Row, y: int, width: int, under_cursor: bool) -> None:
+    def _paint_row(self, p: QPainter, row: _Row, date: tuple[str, int] | None,
+                   y: int, width: int, under_cursor: bool) -> None:
         if row.kind == "here":
             bg = theme.bg_parent_sel
         elif under_cursor and self._cursor_bg:
@@ -516,7 +587,8 @@ class _FolderList(QAbstractScrollArea):
         if row.kind == "file":
             # No glyph, but the name lines up with the folder names above it
             x = 10 + _width(10, "▶") + self._gap
-            self._text(p, QRect(x, y, width - 8 - x, self.ROW_H), 14, theme.fg_file_hex, row.text)
+            right = self._paint_date(p, y, width, date, theme.fg_date_hex) if date else width - 8
+            self._text(p, QRect(x, y, right - x, self.ROW_H), 14, theme.fg_file_hex, row.text)
             return
         if row.kind == "up":
             glyph, glyph_c, text_c, x = "↑", theme.fg_dim_hex, theme.fg_dim_hex, 6
@@ -532,13 +604,25 @@ class _FolderList(QAbstractScrollArea):
         right = width - 8
         if lit:
             right = self._paint_badge(p, right, y, str(row.count)) - self._gap
+        if date:
+            date_c = theme.fg_date_hex if lit else theme.fg_date_dim_hex
+            right = self._paint_date(p, y, width, date, date_c)
         self._text(p, QRect(x, y, right - x, self.ROW_H), 14, text_c, row.text)
+
+    def _paint_date(self, p: QPainter, y: int, width: int, date: tuple[str, int],
+                    color: str) -> int:
+        """Right-aligns the date left of the widest badge, so the dates line up
+        badge or not, and returns where the name stops."""
+        text, w = date
+        right = width - 8 - (self._badge_w + self._gap if self._badge_w else 0)
+        self._text(p, QRect(right - w, y, w, self.ROW_H), 11, color, text)
+        return right - w - 12
 
     def _paint_badge(self, p: QPainter, right: int, y: int, text: str) -> int:
         # QLabel's framed-text box: an x-width of indent in the size, half of
         # it drawn before the text, then 1 px border and 4 px padding a side.
         indent = _metrics(10).horizontalAdvance("x")
-        w = _width(10, text) + indent + 10
+        w = _badge_width(text)
         x = right - w
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1351,6 +1435,7 @@ class _BrowserBase(QWidget):
         self._panel: int | None = None   # the one panel an open goes to, shown in the header
         self._current = Path.home()
         self._entries: list[Entry] = []
+        self._times: dict[Path, float | None] = {}   # read once a scan, for the sort and the dates
         self._filtered: list[int] = []
         self._cursor = 0
         self._filter_text = ""
@@ -1507,7 +1592,7 @@ class _BrowserBase(QWidget):
     def resort(self) -> None:
         """Re-order the list in the current sort, the cursor kept on its entry."""
         entry = self._entries[self._filtered[self._cursor]] if self._filtered else None
-        self._entries = _sort_entries(self._entries)
+        self._entries = _sort_entries(self._entries, self._times)
         self._apply_filter()
         if entry:
             self._hover(entry.path)
@@ -1739,7 +1824,8 @@ class _BrowserBase(QWidget):
         entries += [Entry(d, _image_count(d)) for d in dirs]
         if self._mode == "open":
             entries += [Entry(f, 0, is_dir=False) for f in images]
-        self._entries = _sort_entries(entries)
+        self._times = {e.path: _entry_time(e) for e in entries if e.count != -1}
+        self._entries = _sort_entries(entries, self._times)
         self._apply_filter()
 
     def _apply_filter(self) -> None:
@@ -1775,12 +1861,17 @@ class _BrowserBase(QWidget):
             self.image_hovered.emit(path)
 
     @staticmethod
-    def _row(entry: Entry) -> _Row:
+    def _row(entry: Entry, time: float | None = None) -> _Row:
         if not entry.is_dir:
-            return _Row(entry.path.name, kind="file")
+            return _Row(entry.path.name, kind="file", time=time)
         if entry.count == -1:
             return _Row("../", kind="up")
-        return _Row(entry.path.name + "/", entry.count)
+        return _Row(entry.path.name + "/", entry.count, time=time)
+
+    def _dated_rows(self) -> list[_Row]:
+        """The filtered rows, dated by the times the scan read."""
+        entries = [self._entries[i] for i in self._filtered]
+        return [self._row(e, self._times.get(e.path)) for e in entries]
 
     # ── key handling ──────────────────────────────────────────────────────────
 
@@ -2193,7 +2284,7 @@ class FileBrowserWidget(_BrowserBase):
 
     def _build_body(self) -> QWidget:
         self._list = _FolderList(gap=5, line="#1e1e1e", bar=(6, 3),
-                                 cursor=lambda: theme.bg_cursor)
+                                 cursor=lambda: theme.bg_cursor, dates=_age_text)
         return self._list
 
     def _leading_entries(self) -> list[Entry]:
@@ -2202,8 +2293,7 @@ class FileBrowserWidget(_BrowserBase):
         return []
 
     def _render(self) -> None:
-        rows = [self._row(self._entries[i]) for i in self._filtered]
-        self._list.set_rows(rows, self._cursor)
+        self._list.set_rows(self._dated_rows(), self._cursor)
         self._list.scroll_to(self._cursor)
 
     def _cursor_moved(self) -> None:
@@ -2272,7 +2362,7 @@ class ThreePaneBrowser(_BrowserBase):
         cols_lay.setSpacing(0)
 
         self._left = self._pane()
-        self._center = self._pane(cursor=lambda: theme.bg_cursor_3p)
+        self._center = self._pane(cursor=lambda: theme.bg_cursor_3p, dates=_date_text)
         self._right = self._pane()
         self._preview = _Preview()
         self._side = QStackedWidget()
@@ -2294,8 +2384,8 @@ class ThreePaneBrowser(_BrowserBase):
         return super().eventFilter(obj, event)
 
     @staticmethod
-    def _pane(cursor=None) -> _FolderList:
-        return _FolderList(gap=6, line="#1a1a1a", bar=(5, 2), cursor=cursor)
+    def _pane(cursor=None, dates=None) -> _FolderList:
+        return _FolderList(gap=6, line="#1a1a1a", bar=(5, 2), cursor=cursor, dates=dates)
 
     def _make_sep(self) -> QWidget:
         w = QWidget()
@@ -2311,8 +2401,7 @@ class ThreePaneBrowser(_BrowserBase):
         self._rebuild_right()
 
     def _render_list(self) -> None:
-        rows = [self._row(self._entries[i]) for i in self._filtered]
-        self._center.set_rows(rows, self._cursor)
+        self._center.set_rows(self._dated_rows(), self._cursor)
         self._center.scroll_to(self._cursor)
 
     def _cursor_moved(self) -> None:
