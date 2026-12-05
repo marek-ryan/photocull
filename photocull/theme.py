@@ -173,6 +173,8 @@ def restyle_widgets() -> None:
 
 bg              = QColor(18, 18, 18)
 bg_hex          = "#121212"
+# Behind photos and thumbnails: neutral under every theme, so colors judge true
+bg_photo        = QColor(18, 18, 18)
 
 bg_browser      = "#161616"
 bg_header       = "#111111"

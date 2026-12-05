@@ -308,7 +308,7 @@ class GridPanel(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.fillRect(self.rect(), theme.bg)
+        p.fillRect(self.rect(), theme.bg_photo)
 
         n = len(self.state.images)
         if not n:

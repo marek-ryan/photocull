@@ -172,7 +172,7 @@ class ImagePanel(QWidget):
         rect = self.rect()
         w, h = rect.width(), rect.height()
 
-        p.fillRect(rect, theme.bg)
+        p.fillRect(rect, theme.bg_photo)
 
         if self._pixmap and not self._pixmap.isNull():
             iw, ih = self._pixmap.width(), self._pixmap.height()
