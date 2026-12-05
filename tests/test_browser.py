@@ -2,6 +2,7 @@ import json
 import os
 import string
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -121,27 +122,38 @@ def backgrounds(folders) -> dict[int, str]:
             for i, top in tops.items() if top >= 0 and top + folders.ROW_H <= img.height()}
 
 
-def drawn(folders) -> dict[int, list[tuple[str, str]]]:
-    """Strings painted on screen as (text, color) per row, left to right, glyphs left out."""
+def painted(folders) -> list[tuple[QRect, int, str, str]]:
+    """Every string a repaint of the list draws, as (rect, px, text, color)."""
     calls = []
     real = browser_module._FolderList._text
 
     def record(p, rect, px, color, text):
-        calls.append((rect, text, hex_color(color)))
+        calls.append((rect, px, text, hex_color(color)))
         real(p, rect, px, color, text)
 
     settle()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(browser_module._FolderList, "_text", staticmethod(record))
         folders.viewport().grab()
+    return calls
+
+
+def drawn(folders) -> dict[int, list[tuple[str, str]]]:
+    """Strings painted on screen as (text, color) per row, left to right, glyphs left out."""
+    calls = painted(folders)
     view = folders.viewport().rect()
     scroll = folders.verticalScrollBar().value()
     rows = {}
-    for rect, text, color in sorted(calls, key=lambda c: (c[0].y(), c[0].x())):
+    for rect, _, text, color in sorted(calls, key=lambda c: (c[0].y(), c[0].x())):
         if text not in ("▶", "↑") and rect.intersects(view):
             row = (rect.center().y() + scroll - folders._TOP) // folders.ROW_H
             rows.setdefault(row, []).append((text, color))
     return rows
+
+
+def dates(folders) -> list[str]:
+    """The dates the rows paint, top to bottom; a row without one is skipped."""
+    return [date[0] for date in map(folders._date, range(len(folders._rows))) if date]
 
 
 def cursor_on_screen(browser) -> bool:
@@ -1304,9 +1316,12 @@ def test_hidden_images_list_only_with_show_hidden(browser, tree, monkeypatch, sh
 
 def test_image_rows_paint_dimmer_than_folders_and_without_a_badge(browser, tree):
     lit, dim, image = map(hex_color, (theme.fg_dir_hex, theme.fg_dim_hex, theme.fg_file_hex))
+    date = hex_color(theme.fg_date_hex)
     (tree / "gamma" / "inner" / "IMG_0.jpg").touch()
     browser.set_directory(tree / "gamma")
-    rows = [[("inner/", lit), ("1", hex_color(theme.accent_hex))], [("IMG_0.jpg", image)]]
+    inner, photo = dates(pane(browser))
+    rows = [[("inner/", lit), (inner, date), ("1", hex_color(theme.accent_hex))],
+            [("IMG_0.jpg", image), (photo, date)]]
     if isinstance(browser, FileBrowserWidget):
         rows.insert(0, [("../", dim)])
     assert drawn(pane(browser)) == dict(enumerate(rows))
@@ -1342,7 +1357,9 @@ def test_pick_mode_lists_folders_only(browser, tree):
     assert listed(browser) == ["IMG_0.jpg", "IMG_1.jpg"]
 
 
-def test_a_folder_of_3000_images_lists_without_a_stat_per_file(browser, tree, monkeypatch):
+@pytest.mark.parametrize("sort", ["name", "mtime"])
+def test_a_folder_of_3000_images_lists_with_one_stat_per_file(browser, tree, monkeypatch, sort):
+    monkeypatch.setattr(settings, "browser_sort", sort)
     big = tree / "big"
     big.mkdir()
     for i in range(3000):
@@ -1351,7 +1368,7 @@ def test_a_folder_of_3000_images_lists_without_a_stat_per_file(browser, tree, mo
     real = os.stat
     monkeypatch.setattr(os, "stat", lambda *a, **k: stats.append(a) or real(*a, **k))
     browser.set_directory(big)
-    assert len(listed(browser)) == 3000 and len(stats) < 50
+    assert len(listed(browser)) == 3000 and len(stats) < 3000 + 50   # one for sort and date
 
 
 def test_set_directory_ignores_files(browser, tree):
@@ -1527,11 +1544,13 @@ def test_a_big_folder_does_not_cost_a_widget_per_row(browser, tree):
     assert len(browser.findChildren(QWidget)) < 100
 
 
-def test_rows_paint_their_names_counts_and_the_cursor(browser, tree):
+def test_rows_paint_their_names_dates_counts_and_the_cursor(browser, tree):
     hover(browser, tree / "beta")
     lit, dim, accent = map(hex_color, (theme.fg_dir_hex, theme.fg_dim_hex, theme.accent_hex))
-    rows = [[("alpha/", lit), ("2", accent)], [("beta/", dim)],
-            [("gamma/", lit), ("1", accent)]]
+    date, dim_date = map(hex_color, (theme.fg_date_hex, theme.fg_date_dim_hex))
+    alpha, beta, gamma = dates(pane(browser))
+    rows = [[("alpha/", lit), (alpha, date), ("2", accent)], [("beta/", dim), (beta, dim_date)],
+            [("gamma/", lit), (gamma, date), ("1", accent)]]
     if isinstance(browser, FileBrowserWidget):
         rows.insert(0, [("../", dim)])
     assert drawn(pane(browser)) == dict(enumerate(rows))
@@ -1542,6 +1561,120 @@ def test_restyle_paints_the_cursor_in_the_new_accent(browser, monkeypatch):
     monkeypatch.setattr(theme, "_active", theme.PRESETS["orange"])
     browser.restyle()
     assert cursor_on_screen(browser)
+
+
+NOW = datetime(2026, 12, 5, 12, 0)   # a Saturday
+
+
+@pytest.mark.parametrize("when, text", [
+    (datetime(2026, 12, 5, 10, 14), "10:14"),
+    (datetime(2026, 12, 5, 0, 0), "00:00"),
+    (datetime(2026, 12, 5, 23, 5), "23:05"),        # later today: a clock running ahead
+    (datetime(2026, 12, 4, 23, 59), "Fri"),
+    (datetime(2026, 11, 29, 0, 0), "Sun"),          # 6 days back
+    (datetime(2026, 11, 28, 23, 59), "28 Nov"),     # 7
+    (datetime(2026, 11, 9, 8, 0), "9 Nov"),
+    (datetime(2025, 12, 6, 8, 0), "6 Dec"),         # 364, in the year before
+    (datetime(2025, 12, 5, 23, 59), "5 Dec 2025"),  # 365
+    (datetime(2025, 8, 20, 22, 31), "20 Aug 2025"),
+    (datetime(2026, 12, 6, 0, 30), "6 Dec"),        # a later day
+    (datetime(2027, 1, 2, 9, 0), "2 Jan 2027"),
+])
+def test_the_overlay_dates_read_as_in_ranger(when, text):
+    assert browser_module._date_text(when.timestamp(), NOW) == text
+
+
+@pytest.mark.parametrize("ago, text", [
+    (0, "now"), (59 * 60, "now"), (-3600, "now"),
+    (3600, "1h"), (5 * 3600, "5h"), (86399, "23h"),
+    (86400, "1d"), (14 * 86400 - 1, "13d"), (14 * 86400, "2w"),
+    (60 * 86400 - 1, "8w"), (60 * 86400, "2mo"),
+    (365 * 86400 - 1, "12mo"), (365 * 86400, "1y"), (800 * 86400, "2y"),
+])
+def test_the_sidebar_dates_rows_by_age(ago, text):
+    assert browser_module._age_text(NOW.timestamp() - ago, NOW) == text
+
+
+@pytest.mark.parametrize("when, text", [
+    (datetime(2026, 12, 5, 13, 1), "13:01"),
+    (datetime(2026, 12, 9, 8, 0), "9 Dec"),
+    (datetime(2027, 3, 1, 8, 0), "1 Mar 2027"),
+])
+def test_an_age_over_an_hour_ahead_shows_the_date(when, text):
+    assert browser_module._age_text(when.timestamp(), NOW) == text
+
+
+def test_rows_carry_their_times_a_folder_its_newest_photo_s(browser, tree):
+    (tree / "top.jpg").touch()
+    for path, stamp in (("alpha/IMG_0.jpg", 1000), ("alpha/IMG_1.jpg", 2000), ("alpha", 9000),
+                        ("beta", 3000), ("gamma/IMG_0.jpg", 4000), ("gamma", 500),
+                        ("top.jpg", 6000)):
+        os.utime(tree / path, (stamp, stamp))
+    browser.set_directory(tree)
+    up = {"../": None} if isinstance(browser, FileBrowserWidget) else {}
+    assert {r.text: r.time for r in pane(browser)._rows} == up | {
+        "alpha/": 2000, "beta/": 3000, "gamma/": 4000, "top.jpg": 6000}
+    assert len(dates(pane(browser))) == 4   # none on the ../ row
+
+
+def test_the_sidebar_shows_an_age_and_the_overlay_a_day(browser, tree):
+    stamp = time.time() - 3 * 86400 - 600
+    os.utime(tree / "gamma" / "IMG_0.jpg", (stamp, stamp))
+    browser.set_directory(tree / "gamma")
+    day = f"{datetime.fromtimestamp(stamp):%a}"
+    assert dates(pane(browser))[-1] == ("3d" if isinstance(browser, FileBrowserWidget) else day)
+
+
+def test_dates_line_up_badge_or_not_and_sit_at_the_edge_with_none(browser, tree):
+    calls = painted(pane(browser))
+    edges = {r.x() + r.width() for r, px, *_ in calls if px == 11}
+    badges = [r for r, px, text, _ in calls if px == 10 and text.isdigit()]
+    assert len(edges) == 1 and len(badges) == 2 and edges.pop() < min(r.x() for r in badges)
+    browser.set_directory(tree / "alpha")
+    edges = {r.x() + r.width() for r, px, *_ in painted(pane(browser)) if px == 11}
+    assert edges == {pane(browser).viewport().width() - 8}
+
+
+def test_a_row_whose_stat_fails_shows_no_date(browser, tree, monkeypatch):
+    real = browser_module._listing
+
+    def vanishing(path):   # each went between the listing and its stat
+        dirs, images = real(path)
+        return dirs + [path / "gone"], images + [path / "gone.jpg"]
+
+    monkeypatch.setattr(browser_module, "_listing", vanishing)
+    browser.set_directory(tree)
+    times = {r.text: r.time for r in pane(browser)._rows}
+    assert times["gone/"] is None and times["gone.jpg"] is None
+    assert len(dates(pane(browser))) == 3   # alpha, beta and gamma only
+
+
+@pytest.mark.parametrize("stamp", [253402300800, 1e20])   # the year 10000, past time_t
+def test_a_time_out_of_the_calendar_shows_no_date(browser, tree, monkeypatch, stamp):
+    monkeypatch.setattr(browser_module, "_entry_time", lambda entry: stamp)
+    browser.set_directory(tree / "alpha")
+    assert listed(browser) == ["IMG_0.jpg", "IMG_1.jpg"] and dates(pane(browser)) == []
+    assert all(px != 11 for _, px, *_ in painted(pane(browser)))
+
+
+def test_a_filter_key_reads_no_times_again(browser, tree, monkeypatch):
+    (tree / "top.jpg").touch()
+    browser.set_directory(tree)
+    stats = []
+    real = os.stat
+    monkeypatch.setattr(os, "stat", lambda *a, **k: stats.append(a) or real(*a, **k))
+    filter_by(browser, "a")
+    assert listed(browser) == ["alpha", "beta", "gamma"] and len(dates(pane(browser))) == 3
+    assert stats == []
+
+
+@overlay_only
+def test_the_overlay_side_panes_list_no_dates(browser, tree):
+    (tree / "gamma" / "inner" / "IMG_0.jpg").touch()
+    browser.set_directory(tree / "gamma")
+    hover(browser, tree / "gamma" / "inner")
+    for side in (browser._left, browser._right):
+        assert side._rows and all(r.time is None for r in side._rows) and not side._dates
 
 
 @sidebar_only
