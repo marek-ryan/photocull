@@ -5,3 +5,5 @@ build/
 dist/
 .venv/
 demo/
+.pytest_cache/
+.ruff_cache/
