@@ -6,6 +6,34 @@ Keyboard-driven photo culler. Open a folder straight off a camera or phone, reje
 
 No catalog and no import step. It works on the folder as it is, and nothing leaves the folder until I confirm it.
 
+## Run it
+
+Python 3.11+. Developed on Linux under Wayland.
+
+```sh
+pipx install git+https://github.com/marek-ryan/photocull
+photocull ~/Pictures/some-folder
+```
+
+To try it on the demo folder from the screenshots, run this from a clone. The script only writes into a new or empty folder and never deletes anything:
+
+```sh
+python -m venv .venv && .venv/bin/pip install pillow
+.venv/bin/python scripts/build_demo.py demo     # downloads 30 Unsplash photos
+photocull "demo/Pictures/Trip 2025"
+```
+
+Tests: `pip install -e '.[test]'`, then `pytest`. The tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, panel keys, the 3-up layout, both folder browsers, the fuzzy finder, subfolder opens, live refresh, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
+
+Optional:
+
+- `jpegtran` (libjpeg-turbo) for lossless JPEG rotation. Without it JPEG rotation re-encodes at quality 95.
+- `./scripts/install-desktop.sh` adds a `.desktop` entry and icon so photocull shows up in app launchers. To make it the default image viewer:
+
+```sh
+xdg-mime default photocull.desktop image/jpeg image/heic image/heif image/png image/webp
+```
+
 ## The culling workflow
 
 ### 1. Open a folder
@@ -70,15 +98,15 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - `yy` puts the photo on the clipboard as file bytes, file URL and path, so it pastes into a chat app, a file picker or a terminal. `yn` / `yp` copy the name or the full path.
 - Drag a photo from the grid, the strip or the image panel into a browser upload, Thunar or a terminal. A photo in a selection brings the whole selection in display order, and Ctrl+drag takes just that one. Drags copy; Shift+drag lets Thunar move the files, and the ones that leave drop out of the view. Hold Shift or Ctrl before pressing the button: on Wayland a key pressed mid-gesture can stop the drag from starting. Zoomed in, a quick drag pans, so press and hold for a moment first.
 
-`?` shows all 87 bindings and `/` searches them.
+`?` shows all 88 bindings and `/` searches them.
 
 ![Keyboard shortcut sheet](images/help.png)
 
 ## How it works
 
-- 12,454 lines of Python over 22 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers, rename and panel prompts, key popups, find panel and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
+- About 13,000 lines of Python over 23 modules. The grid, image panels and thumbnail strip are painted with QPainter. Grid and panel keys go through one dispatcher in `window.py`, with `y` and `z` as chord prefixes. The help sheet, pickers, rename and panel prompts, key popups, find panel and info panel are child widgets rather than dialogs, so on Wayland they never become a separate window.
 - Images decode with Pillow on two thread pools, 4 threads for thumbnails and 3 for full images, so a slow full-size decode never holds up the thumbnails. JPEGs use `draft()` to decode at reduced size, and full images are capped at 2560 px.
-- Thumbnails are cached on disk keyed by path and mtime, 600 of them in memory, plus the last 12 full images. The strip keeps a cell-sized copy of each thumbnail in the list and loads the ones in view first, then the rest a few at a time. An edited file invalidates its own cache entries.
+- Thumbnails are cached on disk keyed by path, mtime and size, 600 of them in memory, plus the last 12 full images. The strip keeps a cell-sized copy of each thumbnail in the list and loads the ones in view first, then the rest a few at a time. An edited file invalidates its own cache entries.
 - Capture times come from EXIF DateTimeOriginal, read once per folder and cached on disk against each file's mtime and size.
 - Lookalike runs use a dHash in both directions: the cached thumbnail shrunk to 9x8 grayscale with each pixel compared to its right neighbor, then to 8x9 with each pixel compared to the one below. Adjacent shots within 12 bits in both halves form a run, and near-flat frames (a blank wall, a black frame) are never compared. No model and no network, just arithmetic on a thumbnail.
 - The second direction is there because one is not enough. Smooth, vignetted shots share the same left-right shading, and across the 435 pairs of unrelated photos in the demo folder the horizontal hash alone put 15 inside the cutoff. With both directions none pass, while burst frames still sit 1 to 3 bits apart.
@@ -89,32 +117,9 @@ No catalog and no import step. It works on the folder as it is, and nothing leav
 - Live refresh is a `QFileSystemWatcher` on the open folder, and in a subfolder open on every folder the walk looks in, empty ones too, so a folder made for a new round is picked up as well, and on every listed photo, since a write in place reaches only a watch on the file itself. It lists the folder again once changes go quiet for 400 ms, or every 2 s while they keep coming. A new file waits until its size and mtime hold still between two looks and it decodes, so a half-written PNG never shows up broken. A listed photo whose size or mtime moved waits the same way, then drops its cached thumbnail, full image, capture time and fingerprint, and every view showing it loads it again. A confirm, a file operation, a drag or the folder browser holds the refresh until it closes, and by then the app's own trashes and moves are already out of the list, so nothing is removed twice. An open browser has a watcher of its own on the folder it shows and the folders listed in it, and in the overlay also the parent and the hovered folder or photo, so a screenshot shot again under its own name shows anew in the preview; it lists again 300 ms after a change, and 300 ms after the last write to the hovered photo. `live_refresh=false` under `[General]` in `~/.config/photocull/photocull.conf` turns it off.
 - Trash, move, copy, undo and quit all go through a y/n prompt that defaults to no. A stray Enter or Esc does nothing.
 
-## Run it
+## Theme
 
-Python 3.11+. Developed on Linux under Wayland.
-
-```sh
-pipx install git+https://github.com/marek-ryan/photocull
-photocull ~/Pictures/some-folder
-```
-
-To try it on the demo folder from the screenshots, run this from a clone. The script only writes into a new or empty folder and never deletes anything:
-
-```sh
-python scripts/build_demo.py demo     # downloads 30 Unsplash photos
-photocull "demo/Pictures/Trip 2025"
-```
-
-Tests: `pip install -e '.[test]'`, then `pytest`. The tests cover the folder state, saved sessions, the last-folder reopen, EXIF dates, lookalike runs, duplicate finding, rotation, lookalike-run focus, the grid cursor through a delete or move, panel keys, the 3-up layout, both folder browsers, the fuzzy finder, subfolder opens, live refresh, the drag payload and the refresh after a drag moves files out, with every cache pointed at a temp dir. CI runs them on Python 3.11 and 3.14.
-
-Optional:
-
-- `jpegtran` (libjpeg-turbo) for lossless JPEG rotation. Without it JPEG rotation re-encodes at quality 95.
-- `./scripts/install-desktop.sh` adds a `.desktop` entry and icon so photocull shows up in app launchers. To make it the default image viewer:
-
-```sh
-xdg-mime default photocull.desktop image/jpeg image/heic image/heif image/png image/webp
-```
+It follows a desktop theme file when there is one: `colors.json` in the folder `$THEME_CURRENT` names, else in `~/.local/state/theme/current/`. Its color roles set the backgrounds, borders, text and accent, and selection A takes the accent. The gray behind photos and thumbnails, the delete mark, selections B and C and the burst tint stay fixed, so colors judge true and marks keep their meaning. The file is checked every 2 s, and a change shows in the open window without a restart. Without the file, or with one it cannot read, the built-in look stays.
 
 ## Limits
 
