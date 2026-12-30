@@ -1,14 +1,18 @@
 import hashlib
 import os
 from collections import OrderedDict
+from heapq import heappop, heappush
+from itertools import count
+from threading import Lock
 import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, QTimer, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 
-from . import paths
+from . import paths, video
+from .media import is_video_name
 
 try:
     from pillow_heif import register_heif_opener
@@ -21,8 +25,10 @@ THUMB_CACHE_MAX = 600           # ~80 MB of decoded thumbs; folders can be huge
 FULL_MAX_SIZE  = (2560, 2560)   # sufficient for culling + zoom; avoids 12MP in RAM
 FULL_CACHE_MAX = 12
 RETRY_MS       = 250            # a file still being copied fails every read; look again at this pace
+POSTERS_MAX    = 2              # videos read at a time, one ffmpeg each
+STILL_FIRST    = 1 << 30        # a video's still for a panel goes ahead of any thumbnail
 
-# Persistent thumbnail cache — keyed by path+mtime, auto-invalidates on edit
+# Persistent thumbnail cache — keyed by path, mtime and size, auto-invalidates on edit
 _DISK_CACHE = paths.CACHE / "thumbs"
 
 
@@ -57,13 +63,52 @@ class _Signals(QObject):
     failed = pyqtSignal(object, object)         # Path, stamp
 
 
+class _PosterTurns:
+    """Keeps videos to POSTERS_MAX threads across both pools. A worker that
+    finds them taken leaves its job here and gives its thread back to the
+    photos; those at work do it next, the highest priority first."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._running = 0
+        self._waiting: list[tuple] = []
+        self._order = count()
+
+    def run(self, priority: int, job) -> None:
+        with self._lock:
+            if self._running == POSTERS_MAX:
+                heappush(self._waiting, (-priority, next(self._order), job))
+                return
+            self._running += 1
+        while job is not None:
+            job()
+            with self._lock:
+                if self._waiting:
+                    job = heappop(self._waiting)[2]
+                else:
+                    job = None
+                    self._running -= 1
+
+    def drop_waiting(self) -> None:
+        with self._lock:
+            self._waiting.clear()
+
+
 class _ThumbWorker(QRunnable):
-    def __init__(self, path: Path, signals: _Signals):
+    def __init__(self, path: Path, signals: _Signals, turns: _PosterTurns, priority: int = 0):
         super().__init__()
         self.path = path
         self.signals = signals
+        self.turns = turns
+        self.priority = priority
 
     def run(self):
+        if is_video_name(self.path.name) and not _disk_key(self.path).exists():
+            self.turns.run(self.priority, self._load)
+        else:
+            self._load()
+
+    def _load(self):
         stamp = _stamp(self.path)
         try:
             _DISK_CACHE.mkdir(parents=True, exist_ok=True)
@@ -77,10 +122,13 @@ class _ThumbWorker(QRunnable):
                     cached.unlink(missing_ok=True)   # truncated write, redo it
                     img = None
             if img is None:
-                img = Image.open(self.path)
-                img.draft("RGB", THUMB_SIZE)   # decode JPEG at reduced res (4–8× faster)
-                img = ImageOps.exif_transpose(img)
-                img.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
+                if is_video_name(self.path.name):
+                    img = video.poster(self.path, THUMB_SIZE)
+                else:
+                    img = Image.open(self.path)
+                    img.draft("RGB", THUMB_SIZE)   # decode JPEG at reduced res (4–8× faster)
+                    img = ImageOps.exif_transpose(img)
+                    img.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
                 fd, tmp = tempfile.mkstemp(dir=str(_DISK_CACHE), suffix=".jpg")
                 os.close(fd)
                 img.convert("RGB").save(tmp, "JPEG", quality=82, optimize=True)
@@ -91,19 +139,30 @@ class _ThumbWorker(QRunnable):
 
 
 class _FullWorker(QRunnable):
-    def __init__(self, path: Path, signals: _Signals):
+    def __init__(self, path: Path, signals: _Signals, turns: _PosterTurns, priority: int = 0):
         super().__init__()
         self.path = path
         self.signals = signals
+        self.turns = turns
+        self.priority = priority
 
     def run(self):
+        if is_video_name(self.path.name):
+            self.turns.run(self.priority, self._load)
+        else:
+            self._load()
+
+    def _load(self):
         stamp = _stamp(self.path)
         try:
-            img = Image.open(self.path)
-            img.draft("RGB", FULL_MAX_SIZE)    # decode JPEG at reduced res
-            img = ImageOps.exif_transpose(img)
-            if img.width > FULL_MAX_SIZE[0] or img.height > FULL_MAX_SIZE[1]:
-                img.thumbnail(FULL_MAX_SIZE, Image.Resampling.LANCZOS)
+            if is_video_name(self.path.name):
+                img = video.poster(self.path, FULL_MAX_SIZE)
+            else:
+                img = Image.open(self.path)
+                img.draft("RGB", FULL_MAX_SIZE)    # decode JPEG at reduced res
+                img = ImageOps.exif_transpose(img)
+                if img.width > FULL_MAX_SIZE[0] or img.height > FULL_MAX_SIZE[1]:
+                    img.thumbnail(FULL_MAX_SIZE, Image.Resampling.LANCZOS)
             self.signals.done.emit(self.path, _pil_to_qimage(img), stamp)
         except Exception:
             self.signals.failed.emit(self.path, stamp)
@@ -143,6 +202,12 @@ class ImageLoader(QObject):
         self._full_pool = QThreadPool()
         self._full_pool.setMaxThreadCount(3)
 
+        self._turns = _PosterTurns()
+        self._stills = count(STILL_FIRST)   # the video landed on last goes first
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._turns.drop_waiting)   # quitting waits for the workers
+
     # ── thumbnails ────────────────────────────────────────────────────────────
 
     def get_thumbnail(self, path: Path) -> QPixmap | None:
@@ -159,15 +224,18 @@ class ImageLoader(QObject):
         if self.thumb_failed(path):
             return   # same bytes failed already; a rewrite changes the stamp
         self._pending_thumbs.add(path)
-        self._thumb_pool.start(_ThumbWorker(path, self._thumb_signals), priority)
+        self._thumb_pool.start(_ThumbWorker(path, self._thumb_signals, self._turns, priority), priority)
 
     def thumb_failed(self, path: Path) -> bool:
         """The bytes now in the file already failed to decode."""
         failed = self._thumb_failed.get(path)
         return failed is not None and failed == _stamp(path)
 
-    def thumbs_in_flight(self) -> int:
-        return len(self._pending_thumbs)
+    def thumbs_in_flight(self, videos: bool | None = None) -> int:
+        """All of them, or only the videos or only the photos."""
+        if videos is None:
+            return len(self._pending_thumbs)
+        return sum(is_video_name(p.name) is videos for p in self._pending_thumbs)
 
     def _on_thumb_failed(self, path: Path, stamp) -> None:
         self._pending_thumbs.discard(path)
@@ -215,7 +283,7 @@ class ImageLoader(QObject):
         if self._full_failed.get(path) == _stamp(path):
             return
         self._pending_full.add(path)
-        self._full_pool.start(_FullWorker(path, self._full_signals))
+        self._full_pool.start(_FullWorker(path, self._full_signals, self._turns, next(self._stills)))
 
     def _on_full(self, path: Path, qimage: QImage, stamp) -> None:
         self._pending_full.discard(path)
@@ -237,8 +305,11 @@ class ImageLoader(QObject):
         self.full_ready.emit(path, pixmap)
 
     def prefetch(self, paths: list[Path]) -> None:
+        """Photos only: a video's still costs a process, and would push photos
+        out of the cache."""
         for path in paths:
-            self.request_full(path)
+            if not is_video_name(path.name):
+                self.request_full(path)
 
     # ── invalidation ──────────────────────────────────────────────────────────
 

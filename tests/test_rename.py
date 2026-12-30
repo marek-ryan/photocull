@@ -14,7 +14,7 @@ from photocull import exif, loader, session, settings, similar, window as window
 from photocull.state import AppState, Mark, SortKey, name_taken
 from photocull.window import _FocusReturn
 
-from conftest import cache_thumb, save_photo, scene
+from conftest import cache_thumb, save_clip, save_photo, scene
 
 NONE = Qt.KeyboardModifier.NoModifier
 SHIFT = Qt.KeyboardModifier.ShiftModifier
@@ -176,6 +176,7 @@ def test_esc_and_an_unchanged_name_leave_the_disk_alone(win, photos, end):
     (".IMG_0.jpg", "hidden"),
     ("IMG_0.txt", "photo extension"),
     ("IMG_0.jpg ", "photo extension"),
+    ("IMG_0.mp4", "photo extension"),
 ])
 def test_a_refused_name_leaves_the_disk_alone_and_the_prompt_up(win, photos, name, why):
     before = on_disk(photos)
@@ -186,6 +187,14 @@ def test_a_refused_name_leaves_the_disk_alone_and_the_prompt_up(win, photos, nam
     assert win._history.peek_undo() is None
     press(win, Qt.Key.Key_Escape)
     assert not win._rename_prompt.is_up()
+
+
+def test_a_video_is_renamed_to_a_video_only(win, photos):
+    path = save_clip(photos / "clip.mp4")
+    for name in ("clip.jpg", "clip.txt", "clip"):
+        assert win._rename_refusal(path, name) == "not a video extension"
+    win._rename_photo(path, "beach.MOV")
+    assert (photos / "beach.MOV").exists() and not path.exists()
 
 
 def test_a_photo_gone_since_the_prompt_opened_is_refused(win, photos):
@@ -541,7 +550,7 @@ def test_a_hovered_folder_is_not_renamed(win, photos):
     browser._hover(photos / "day2")
     browser.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_F2, NONE))
     assert not win._rename_prompt.is_up() and (photos / "day2").is_dir()
-    assert "Only photos" in win._status.currentMessage()
+    assert "Only files" in win._status.currentMessage()
 
 
 def test_picking_a_destination_renames_nothing(win, photos):

@@ -1,9 +1,10 @@
-"""Hand images to another app, through the clipboard or a drag.
+"""Hand photos and videos to another app, through the clipboard or a drag.
 
 A clipboard entry carries three flavors: the original file bytes, a file URL
 and the plain path. Chat apps take the bytes and send the photo untouched;
-file pickers take the URL; a terminal takes the text. A drag carries only the
-URL and the path: a browser offered the bytes may upload a nameless image.png.
+file pickers take the URL; a terminal takes the text. A video goes as a file
+only, without its bytes. So does a drag: a browser offered the bytes may upload
+a nameless image.png.
 """
 
 import io
@@ -12,6 +13,8 @@ from pathlib import Path
 from PIL import Image
 from PyQt6.QtCore import QMimeData, QUrl
 from PyQt6.QtGui import QGuiApplication
+
+from . import media
 
 # Types a messaging app will accept straight from the clipboard.
 _DIRECT = {
@@ -56,6 +59,7 @@ def build_mime(paths: list[Path]) -> QMimeData:
 def to_clipboard(paths: list[Path]) -> str:
     """Copy paths to the clipboard. Returns a message for the status bar."""
     asked = len(paths)
+    videos = any(media.is_video_name(p.name) for p in paths)
     paths = [p for p in paths if p.exists()]
     if not paths:
         return "Nothing to copy — the file is no longer there."
@@ -63,7 +67,7 @@ def to_clipboard(paths: list[Path]) -> str:
 
     mime = build_mime(paths)
 
-    if asked == 1:
+    if asked == 1 and not videos:
         payload, why = _image_payload(paths[0])
         if payload:
             mime.setData(payload[0], payload[1])
@@ -73,6 +77,11 @@ def to_clipboard(paths: list[Path]) -> str:
         return f"Copied {paths[0].name} as a file link only — {why}"
 
     QGuiApplication.clipboard().setMimeData(mime)
+    if asked == 1:
+        return f"Copied {paths[0].name} as a file"
     if lost:
-        return f"Copied {len(paths)} of {asked} images as files — {lost} no longer there"
+        kind = "files" if videos else "images as files"
+        return f"Copied {len(paths)} of {asked} {kind} — {lost} no longer there"
+    if videos:
+        return f"Copied {len(paths)} files"
     return f"Copied {len(paths)} images — as files, not as one picture"

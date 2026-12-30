@@ -5,9 +5,10 @@ from PyQt6.QtCore import Qt, QRect, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QApplication, QSizePolicy, QWidget
 
+from .clip_badge import paint_badge
 from .loader import ImageLoader
 from .state import AppState, Mark
-from . import exif, settings, similar, theme
+from . import exif, media, settings, similar, theme
 
 CELL_W = 180
 CELL_H = 140      # image portion
@@ -44,6 +45,14 @@ def section_title(state: AppState, key) -> str:
         return key.strftime("%a %-d %b %Y")
     rel = state.rel(key)
     return (state.directory.name if rel == "." else rel) + "/"
+
+
+def tally(paths) -> str:
+    """"10 photos, 2 videos", naming only the kinds there are."""
+    videos = sum(media.is_video_name(p.name) for p in paths)
+    photos = len(paths) - videos
+    return ", ".join(f"{n} {word}{'' if n == 1 else 's'}"
+                     for n, word in ((photos, "photo"), (videos, "video")) if n)
 
 
 def next_section(state: AppState, idx: int, forward: bool) -> int | None:
@@ -86,6 +95,7 @@ class GridPanel(QWidget):
         self._groups: dict[int, tuple[int, int, int]] = {}  # idx -> (gid, size, rank)
         self._group_sig = None
         self._day_band: dict[int, int] = {}          # row -> 0/1 for the tint
+        self._tallies: dict[int, str] = {}           # header row -> what its band holds
         self._thumbs_seen = 0
         self._regroup_queued = False
         self.setMinimumSize(100, 100)
@@ -173,20 +183,25 @@ class GridPanel(QWidget):
         self._sig = sig
 
         rows: list[tuple] = []
+        self._tallies = {}
         if mode != "off":
             section = None
             run: list[int] = []
+
+            def close_band() -> None:
+                if run:
+                    self._tallies[len(rows) - 1] = tally([images[i] for i in run])
+                    rows.extend(("i", run[i:i + cols]) for i in range(0, len(run), cols))
+
             for idx in range(n):
                 key = section_of(self.state, images[idx])
                 if key != section:
-                    if run:
-                        rows.extend(("i", run[i:i + cols]) for i in range(0, len(run), cols))
-                        run = []
+                    close_band()
+                    run = []
                     section = key
                     rows.append(("h", key))
                 run.append(idx)
-            if run:
-                rows.extend(("i", run[i:i + cols]) for i in range(0, len(run), cols))
+            close_band()
         else:
             rows = [("i", list(range(i, min(i + cols, n)))) for i in range(0, n, cols)]
 
@@ -313,7 +328,8 @@ class GridPanel(QWidget):
         n = len(self.state.images)
         if not n:
             p.setPen(theme.fg_grid_hint)
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No images")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       "No photos or videos" if settings.show_videos else "No photos")
             p.end()
             return
 
@@ -341,9 +357,8 @@ class GridPanel(QWidget):
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                            section_title(self.state, payload))
                 p.setPen(theme.fg_dim)
-                count = self._day_count(row)
                 p.drawText(band, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                           f"{count} photo{'s' if count != 1 else ''}")
+                           self._tallies[row])
                 p.setPen(QPen(QColor(theme.accent), 2))
                 p.drawLine(PAD + 2, band.bottom(), self.width() - PAD - 2, band.bottom())
                 cy += height + PAD
@@ -356,14 +371,6 @@ class GridPanel(QWidget):
 
         self._paint_chrome(p, n)
         p.end()
-
-    def _day_count(self, header_row: int) -> int:
-        total = 0
-        for kind, payload in self._rows[header_row + 1:]:
-            if kind == "h":
-                break
-            total += len(payload)
-        return total
 
     def _paint_cell(self, p: QPainter, idx: int, cx: int, cy: int) -> None:
         cell_rect = QRect(cx, cy, CELL_W, FULL_H)
@@ -436,6 +443,9 @@ class GridPanel(QWidget):
             p.fillRect(cx + 2, cy + 2, width, 15, QColor(30, 60, 110, 220))
             p.setPen(QColor(170, 205, 255))
             p.drawText(cx + 2, cy + 2, width, 15, Qt.AlignmentFlag.AlignCenter, badge)
+
+        if media.is_video_name(path.name):
+            paint_badge(p, img_rect, media.duration(path))
 
         if idx == self._sel:
             pen = QPen(theme.accent, 3)

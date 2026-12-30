@@ -222,6 +222,9 @@ fg_grid_hint         = QColor(65, 65, 65)
 error_hex            = "#d05c5c"
 
 bg_panel_name        = QColor(40, 40, 44)   # opaque, so it keeps one tone across a letterbox edge
+bg_play              = QColor(0, 0, 0, 150)       # the play glyph sits on the picture itself
+fg_play              = QColor(255, 255, 255, 235)
+bg_seek              = QColor(84, 84, 92)         # the seek bar's line, on bg_panel_name
 bg_thumb_cell        = QColor(42, 42, 42)
 bg_info_header       = "#090909"
 bg_section_hex       = "#1e1e1e"
@@ -274,7 +277,7 @@ _ROLES = {
     "surface_alt":     ("bg_cell", "bg_thumb_cell", "bg_panel_name", "bg_button_hex"),
     "hover":           ("bg_button_hover_hex",),
     "selection":       ("bg_marks_cursor_hex",),
-    "frame":           ("border_button_hex", "scroll_handle_hex", "scroll_handle_h_hex"),
+    "frame":           ("bg_seek", "border_button_hex", "scroll_handle_hex", "scroll_handle_h_hex"),
     "border":          ("border", "border_hex", "border_key_hex", "rule_hex", "rule_find_hex"),
     "border_inactive": ("sep_hex", "border_thumb_hex", "rule_dim_hex", "rule_sidebar_hex",
                         "rule_pane_hex"),

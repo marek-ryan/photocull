@@ -2,7 +2,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from photocull import similar
+from photocull import loader, similar
 
 from conftest import burst, cache_thumb, next_frame, save_photo, scene
 
@@ -94,3 +94,24 @@ def test_a_run_never_crosses_into_another_folder(folder):
     similar.load_dir(paths)
     assert all(similar.hash_of(p) is not None for p in paths)
     assert similar.runs(paths) == [(0, 1), (2, 3)]
+
+
+def test_a_clip_never_joins_a_run(folder, clip):
+    paths = fingerprinted(folder, {f"{i}.jpg": img for i, img in enumerate(burst(7, 4))})
+    video = clip("1b.mp4")
+    target = loader._disk_key(video)
+    target.write_bytes(loader._disk_key(paths[1]).read_bytes())   # the same still
+    listed = [*paths[:2], video, *paths[2:]]
+    similar.load_dir(listed)
+    assert similar.hash_of(video) is None
+    assert similar.runs(listed) == [(0, 1), (3, 4)]
+
+
+def test_a_clip_is_settled_once_without_a_thumbnail(folder, clip, monkeypatch):
+    video = clip()
+    similar.load_dir([video])
+    monkeypatch.setattr(similar, "_fingerprint", lambda path: (_ for _ in ()).throw(AssertionError))
+    similar.load_dir([video])
+    similar.forget(folder)   # a later session
+    similar.load_dir([video])
+    assert similar.hash_of(video) is None

@@ -6,6 +6,8 @@ from pathlib import Path
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QPainter, QPixmap
 
+from .clip_badge import paint_badge
+from .media import duration, is_video_name
 from .state import Mark
 from . import theme
 
@@ -24,9 +26,12 @@ def _badge_colors(mark: Mark | None):
     return theme.accent, theme.mark_a_fg
 
 
-def drag_pixmap(thumbs: list, count: int, mark: Mark | None, dpr: float) -> QPixmap:
+def drag_pixmap(thumbs: list, count: int, mark: Mark | None, dpr: float,
+                front: Path | None = None) -> QPixmap:
     """One photo's thumbnail, or up to three fanned out with the count on a
-    badge in the selection's color. A thumb not decoded yet is None."""
+    badge in the selection's color. A thumb not decoded yet is None. `front`
+    is the first card's file, which wears the video badge if it is one: the
+    cards behind it have that corner covered."""
     cards = thumbs[:3] or [None]
     fan = FAN * (len(cards) - 1)
     pad = BADGE_H // 2 if count > 1 else 0   # room for the badge to overhang
@@ -50,6 +55,8 @@ def drag_pixmap(thumbs: list, count: int, mark: Mark | None, dpr: float) -> QPix
             p.drawPixmap(target, thumb, QRectF(thumb.rect()))
         p.setPen(theme.border)
         p.drawRect(card.adjusted(0.5, 0.5, -0.5, -0.5))
+        if i == 0 and front is not None and is_video_name(front.name):
+            paint_badge(p, card, duration(front))
 
     if count > 1:
         bg, fg = _badge_colors(mark)

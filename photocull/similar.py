@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import paths
+from . import media, paths
 from .paths import per_folder
 from .loader import _disk_key
 
@@ -40,6 +40,8 @@ def _stat(path: Path) -> tuple[int, int]:
 
 
 def _fingerprint(path: Path) -> tuple[bool, int | None]:
+    if media.is_video_name(path.name):
+        return True, None   # a clip ends a run: its still may match the photos around it
     # Hash the cached thumbnail, never the original: it is ~100x cheaper and
     # the fingerprint is the same. No thumbnail yet means no grouping yet —
     # it fills in as the grid decodes what is on screen.

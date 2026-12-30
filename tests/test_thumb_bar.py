@@ -2,7 +2,9 @@
 and the rest of the list in the background."""
 
 import itertools
+import os
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -11,9 +13,11 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QHelpEvent, QKeyEvent, QMouseEvent, QPainter
 from PyQt6.QtWidgets import QApplication, QToolTip, QWidget
 
-from photocull import loader, session
+from photocull import loader, session, thumb_bar, video
 from photocull.state import Mark
 from photocull.thumb_bar import CELL_W, FEED, MARGIN_X, PITCH
+
+from conftest import cache_thumb, save_clip, scene
 
 LEFT = Qt.MouseButton.LeftButton
 NONE = Qt.KeyboardModifier.NoModifier
@@ -135,8 +139,9 @@ def test_the_view_loads_first_and_the_rest_follows(open_window, folder, monkeypa
     bar.rebuild()
     view = in_view(bar)
     assert 5 < len(view) < 20 and win.state.images.index(view[0]) > 50
-    assert wait_for(lambda: len(asked) >= len(view))
-    assert set(asked[:len(view)]) == set(view)
+    first = lambda: list(dict.fromkeys(asked))[:len(view)]   # a slow first paint has the feeder ask too
+    assert wait_for(lambda: len(first()) == len(view))
+    assert set(first()) == set(view)
     assert wait_for(lambda: all_loaded(win), 30)
 
 
@@ -259,3 +264,37 @@ def test_a_photo_rewritten_into_bytes_that_never_decode_goes_blank(open_window, 
     strip.repaint()
     assert bar.thumb(path) is None
     assert all(bar.thumb(p) is not None for p in win.state.images if p != path)
+
+
+def test_slow_videos_do_not_hold_up_the_photos(open_window, folder, monkeypatch):
+    go = threading.Event()
+
+    def poster(_path, _box):
+        go.wait(20)
+        return scene(0, (64, 48))
+
+    monkeypatch.setattr(video, "poster", poster)
+    shots(folder, 20)
+    clips = [save_clip(folder / f"A_{i:02d}.mp4") for i in range(12)]   # more than the feeder keeps queued
+    for path in clips:
+        os.utime(path, (4e9, 4e9))   # newest, so listed first
+    try:
+        win = open_window(folder)   # never shown: the background walk alone loads it
+        bar = win.thumb_bar
+        assert set(win.state.images[:12]) == set(clips)
+        photos = win.state.images[12:]
+        assert wait_for(lambda: all(bar.thumb(p) is not None for p in photos), 20)
+        assert not any(bar.thumb(p) for p in clips)
+    finally:
+        go.set()
+    assert wait_for(lambda: all_loaded(win), 20)
+
+
+def test_the_strip_badges_its_videos(open_window, folder, monkeypatch):
+    drawn = []
+    monkeypatch.setattr(thumb_bar, "paint_badge", lambda _p, _rect, seconds: drawn.append(seconds))
+    shots(folder, 2)
+    cache_thumb(save_clip(folder / "a.mp4", "turned"))
+    win = open_window(folder)
+    win.thumb_bar.widget().grab()
+    assert drawn == [2.0]

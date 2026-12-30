@@ -9,7 +9,8 @@ from photocull import settings as _settings
 from photocull import theme as _theme
 from photocull.ipc import IPCServer, try_send
 from photocull.loader import ImageLoader
-from photocull.state import AppState, has_images, is_image_name
+from photocull.media import is_media_name, is_video_name
+from photocull.state import AppState, has_images
 from photocull.window import MainWindow
 
 
@@ -24,7 +25,7 @@ def _resolve(args: list[str]) -> tuple[Path, Path | None]:
         return paths[0].parent, paths[0]
 
     # Multiple paths — use parent of the first file as the directory
-    files = [p for p in paths if p.is_file() and is_image_name(p.name)]
+    files = [p for p in paths if p.is_file() and is_media_name(p.name)]
     if files:
         return files[0].parent, files[0]
 
@@ -118,6 +119,8 @@ def main():
     app.setApplicationName("photocull")
     _theme.load_persisted()
     _settings.load_persisted()
+    if focus_file and is_video_name(focus_file.name) and not _settings.show_videos:
+        _settings.set_show_videos(True)   # asked for by name
 
     if directory is not None:
         # A folder with no photos of its own opens in the browser, as a

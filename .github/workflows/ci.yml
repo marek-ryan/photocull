@@ -16,8 +16,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - name: Qt and jpegtran system libraries
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libjpeg-turbo-progs
+      - name: Qt system libraries, jpegtran and ffmpeg
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libegl1 libgl1 libxkbcommon0 libjpeg-turbo-progs ffmpeg
+          libpulse0 libva2 libva-drm2 libdrm2 libxrandr2 libxext6
+          libgssapi-krb5-2 libbrotli1
       - run: pip install -e ".[test]"
       - run: pytest
         env:

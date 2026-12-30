@@ -9,8 +9,8 @@ from pathlib import Path
 from PIL import Image
 from PIL.ExifTags import TAGS
 from PyQt6.QtCore import (
-    Qt, QEvent, QFileSystemWatcher, QPoint, QRect, QSize, QThreadPool, QTime, QTimer,
-    pyqtSignal,
+    Qt, QEvent, QFileSystemWatcher, QObject, QPoint, QRect, QRunnable, QSize, QThreadPool,
+    QTime, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QDrag, QFontMetrics, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
 
 from .browser import (
     MODIFIER_KEYS, FileBrowserWidget, FileOpWorker, KeyPopup, ThreePaneBrowser, TrashWorker,
-    folder_mtime, marks as folder_marks, sibling,
+    _size_text, folder_mtime, marks as folder_marks, sibling,
 )
 from . import settings, theme
 from .paths import tilde
@@ -39,14 +39,15 @@ from .drag import LeaveWatch, drag_pixmap
 from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
 from .jumps import Jumps, Spot
 from .grid_panel import GridPanel, next_section, section_of, section_title
-from .image_panel import ImagePanel, name_band
+from .image_panel import ImagePanel
 from .loader import ImageLoader
-from . import dupes, exif, session, similar
+from . import dupes, exif, media, session, similar, video
 from .opens import Open, Opens, sharing
+from .player import ClipPlayer
 from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
 from .state import (
-    DEFAULT_SORT, AppState, Mark, SortKey, has_images, in_tree, is_image_name, list_folders,
+    DEFAULT_SORT, AppState, Mark, SortKey, has_images, in_tree, list_folders,
     list_images, name_taken, trash,
 )
 from .thumb_bar import ThumbBar
@@ -54,6 +55,22 @@ from .thumb_bar import ThumbBar
 
 _BANDS = {"folder": "by folder", "date": "by date", "off": "off"}
 _PANEL_BROWSER_MIN = QSize(600, 280)   # a panel this size holds the browser, a full name in view
+_CLIP_REST_MS = 250   # a landing on a video this long opens it, so holding j or k opens none
+
+
+# ── wording ───────────────────────────────────────────────────────────────────
+
+def _counted(paths) -> str:
+    """media.counted, for the texts that say "image(s)" when it is all photos."""
+    return media.counted(paths) if _any_video(paths) else f"{len(paths)} image(s)"
+
+
+def _any_video(paths) -> bool:
+    return any(media.is_video_name(p.name) for p in paths)
+
+
+def _noun(path: Path) -> str:
+    return "video" if media.is_video_name(path.name) else "photo"
 
 
 # ── metadata helper ───────────────────────────────────────────────────────────
@@ -72,11 +89,11 @@ def _read_metadata(path: Path) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
 
     try:
-        st = path.stat()
-        kb = st.st_size / 1024
-        rows.append(("Size", f"{kb/1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"))
+        rows.append(("Size", _size_text(path.stat().st_size)))
     except OSError:
         pass
+    if media.is_video_name(path.name):
+        return rows   # _ClipRowsWorker reads the rest
 
     try:
         tag_ids = {name: tid for tid, name in TAGS.items()}
@@ -137,6 +154,26 @@ def _read_metadata(path: Path) -> list[tuple[str, str]]:
     return rows
 
 
+class _ClipRowsSignals(QObject):
+    done = pyqtSignal(object, object, object)   # path, the key it was read under, its rows
+
+
+class _ClipRowsWorker(QRunnable):
+    """Reads a video's info rows, which takes a process."""
+
+    def __init__(self, path: Path, key: tuple):
+        super().__init__()
+        self.signals = _ClipRowsSignals()
+        self._path, self._key = path, key
+
+    def run(self) -> None:
+        try:
+            rows = video.describe(self._path)
+        except Exception:
+            rows = []   # an odd file shows its size alone
+        self.signals.done.emit(self._path, self._key, rows)
+
+
 # ── live refresh ──────────────────────────────────────────────────────────────
 
 RELIST_MS = 400          # quiet time before a changed folder is listed again
@@ -162,6 +199,9 @@ def _dir_id(path: str) -> tuple | None:
 
 
 def _decodes(path: Path) -> bool:
+    if media.is_video_name(path.name):
+        head = media.head(path)   # None for an mkv, which shows up once its time is up
+        return head is not None and head.complete
     try:
         with Image.open(path) as img:
             img.verify()   # walks a PNG to its end; a JPEG only gets its header read
@@ -234,8 +274,9 @@ class InfoOverlay(QWidget):
     _WRAPS  = 2         # the Folder and File rows
     _MIN_WRAP = 180     # px a wrapped Folder or File line gets, room allowing
 
-    def __init__(self, parent: QWidget):
+    def __init__(self, parent: QWidget, panel: ImagePanel):
         super().__init__(parent)
+        self._panel = panel
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.hide()
         parent.installEventFilter(self)   # refit as the panel resizes
@@ -271,8 +312,9 @@ class InfoOverlay(QWidget):
             "letter-spacing:2px;background:transparent;"
         )
 
-    def show_for(self, path: Path, folder: str) -> None:
-        self._populate([("Folder", folder), ("File", path.name), *_read_metadata(path)])
+    def show_for(self, path: Path, folder: str, clip_rows: list | tuple = ()) -> None:
+        self._title_lbl.setText("VIDEO INFO" if media.is_video_name(path.name) else "IMAGE INFO")
+        self._populate([("Folder", folder), ("File", path.name), *_read_metadata(path), *clip_rows])
         self._fit()
         if not self.isVisible():
             self.move(8, 8)
@@ -302,7 +344,7 @@ class InfoOverlay(QWidget):
     def _fit(self) -> None:
         parent = self.parentWidget()
         room_w = parent.width() - 16
-        room_h = parent.height() - 12 - name_band()   # clear of the panel's name pill
+        room_h = parent.height() - 12 - self._panel.bottom_band()   # clear of the name pill and seek bar
         cap = min(self._MAX_W, int(parent.width() * self._MAX_SHARE))
         for size, limit in product(self._SIZES, (cap, room_w)):
             width, elided = self._set_size(*size, limit, room_w)
@@ -484,15 +526,15 @@ class HelpOverlay(_BaseOverlay):
             ("⇧ drag",       "allow a move (Thunar)"),
             ("hold, drag",   "drag the file when zoomed in"),
         ]),
-        ("UNDO", [
-            ("Ctrl+U",       "undo move / copy / rotate / rename"),
-            ("Ctrl+R",       "redo"),
-        ]),
         ("ZOOM & PAN", [
             ("+ / =",        "zoom in"),
             ("-",            "zoom out"),
             ("0",            "reset zoom"),
             ("↑ ↓ ← →",     "pan when zoomed"),
+        ]),
+        ("UNDO", [
+            ("Ctrl+U",       "undo move / copy / rotate / rename"),
+            ("Ctrl+R",       "redo"),
         ]),
         ("BROWSE", [
             ("o",            "overlay browser"),
@@ -528,6 +570,7 @@ class HelpOverlay(_BaseOverlay):
             ("i",            "image info (per panel)"),
             ("t",            "cycle theme"),
             ("z",            "menu of the z options"),
+            ("zv",           "show / hide videos"),
             ("zs",           "date sort: file / shot time"),
             ("zm",           "toggle mark persistence"),
             ("zg",           "grid bands: folder, date, off"),
@@ -537,6 +580,12 @@ class HelpOverlay(_BaseOverlay):
             ("?",            "this help"),
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
+        ]),
+        ("VIDEO", [
+            (";",            "play / pause, as a click"),
+            ("← / →",        "back / fwd 5 s, shift 30 s"),
+            (", / .",        "back / fwd one frame"),
+            ("⇧ m",          "sound on / off"),
         ]),
     ]
 
@@ -549,9 +598,9 @@ class HelpOverlay(_BaseOverlay):
     def show_centered(self, search: bool = False) -> None:
         win = self.parentWidget()
         w = max(700, int(win.width()  * 0.92))
-        h = max(500, int(win.height() * 0.92))
+        self._dense = win.height() < 1050
+        h = max(500, int(win.height() * (0.97 if self._dense else 0.92)))
         self.resize(w, h)
-        self._dense = h < 900
         x = max(0, (win.width()  - w) // 2)
         y = max(0, (win.height() - h) // 2)
         self.move(x, y)
@@ -956,10 +1005,9 @@ class SelectionPickerOverlay(_KeyMenu):
         self._picked = False
         self._begin(f"PICK SELECTION  →  {self._OP_NAMES[op]}")
         for mark in active:
-            cnt = state.selection_count(mark)
             color = theme.mark_a_hex if mark == Mark.SELECT_A else self._COLORS[mark]
             self._add_row(self._KEY_LABELS[mark],
-                          f"Selection {self._NAMES[mark]}   {cnt} image{'s' if cnt != 1 else ''}",
+                          f"Selection {self._NAMES[mark]}   {media.counted(state.get_selection(mark))}",
                           color)
         if focus_label:
             self._add_row("y", focus_label)
@@ -1250,6 +1298,19 @@ class MainWindow(QMainWindow):
         self._session_timer.setInterval(1200)
         self._session_timer.timeout.connect(self._save_session)
 
+        self._player: ClipPlayer | None = None   # made for the first video
+        self._clip_at: tuple[int, Path] | None = None   # the panel and video it is on
+        self._clip_asked = False   # a key or click wants it, so a failure is told
+        self._clip_sigs: list[tuple | None] = [None] * 4   # each panel's video as it was on disk
+        self._clip_look = QTimer(self)   # a layout change hides and shows a panel in one call
+        self._clip_look.setSingleShot(True)
+        self._clip_look.setInterval(0)
+        self._clip_look.timeout.connect(self._follow_clip)
+        self._clip_rest = QTimer(self)
+        self._clip_rest.setSingleShot(True)
+        self._clip_rest.setInterval(_CLIP_REST_MS)
+        self._clip_rest.timeout.connect(self._clip_rested)
+
         # the desktop theme switcher flips a symlink; a stat every 2 s follows it
         self._theme_timer = QTimer(self)
         self._theme_timer.setInterval(2000)
@@ -1273,8 +1334,10 @@ class MainWindow(QMainWindow):
         self._layout_to = 1
         self._layout_from = 0   # the active panel the prompt's rows were named from
         self._info_overlays: list[InfoOverlay] = [
-            InfoOverlay(self._stacks[i]) for i in range(4)
+            InfoOverlay(self._stacks[i], self._img_panels[i]) for i in range(4)
         ]
+        self._clip_rows: dict[Path, tuple] = {}   # video -> (key, its info rows)
+        self._reading_rows = False
         self._ensure_exif(state)
         self._apply_mode()
         self._refresh_all()
@@ -1458,6 +1521,7 @@ class MainWindow(QMainWindow):
     def _show_chord_menu(self) -> None:
         entries = [
             ("h", "hidden files", "shown" if settings.show_hidden else "hidden"),
+            ("v", "videos", "shown" if settings.show_videos else "hidden"),
             ("d", "marking", "dynamic" if settings.dynamic_select else "static"),
             ("s", "date sort", "shot time" if settings.date_source == "capture" else "file time"),
             ("m", "remember marks", "on" if settings.persist_marks else "off"),
@@ -1467,13 +1531,14 @@ class MainWindow(QMainWindow):
             ("l", "linked panels", "on" if settings.link_names else "off"),
         ]
         # The rest act on the panels, which the overlay browser hides
-        self._show_keys("SETTINGS", entries[:1] if self._browser_active else entries)
+        self._show_keys("SETTINGS", entries[:2] if self._browser_active else entries)
 
     def _start_yank_chord(self) -> None:
         self._chord_prefix = "y"
         self._chord_timer.start()
+        path = self._current_path(self.active_panel)
         self._show_keys("COPY TO CLIPBOARD", [
-            ("y", "image", ""),
+            ("y", "video" if path is not None and media.is_video_name(path.name) else "image", ""),
             ("n", "file name", ""),
             ("p", "full path", ""),
         ])
@@ -1507,6 +1572,13 @@ class MainWindow(QMainWindow):
         return QRect(self._comp_wrapper.mapTo(self, QPoint(0, 0)), self._comp_wrapper.size())
 
     def _toggle_hidden(self) -> None:
+        self._toggle_listed("Hidden files", settings.toggle_show_hidden)
+
+    def _toggle_videos(self) -> None:
+        self._toggle_listed("Videos", settings.toggle_show_videos, stay=True)
+
+    def _toggle_listed(self, what: str, toggle, stay: bool = False) -> None:
+        """Flip what the folders list, and list the open ones again."""
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
@@ -1519,18 +1591,18 @@ class MainWindow(QMainWindow):
                 return
         self._session_timer.stop()
         self._save_session()
-        new_val = settings.toggle_show_hidden()
-        label = "shown" if new_val else "hidden"
+        label = "shown" if toggle() else "hidden"
 
         tracked = self._sidebar_tracks()
         listed = {p for op in opens for p in self._full_list(op.state)}
         for op in opens:
-            self._rescan(op)
+            self._rescan(op, stay)
         if self._split_return is not None and not self.state.focused and not self._preview_mode:
             self._open_of(self.state).focus_return = None   # the focus went out of view with its photos
             self._resplit(self._current_path(self.active_panel))
         self.thumb_bar.state = self.state
         self.thumb_bar.rebuild()
+        self._scroll_strip_to_active()
         self._refresh_all()
         restored = False
         for op in opens:
@@ -1549,11 +1621,13 @@ class MainWindow(QMainWindow):
             self._carry_sidebar(tracked)   # onto a photo just shown, or out of a round just hidden
 
         if not restored:
-            self._flash(f"Hidden files: {label}", 2000)
+            self._flash(f"{what}: {label}", 2000)
 
-    def _rescan(self, op: Open) -> None:
+    def _rescan(self, op: Open, stay: bool = False) -> None:
         """List an open folder again, keeping marks, selections and focus for
-        the files still there, and its panels on the new list."""
+        the files still there, and its panels on the new list: at the same
+        place, or with `stay` on their photo or the next one still listed. A
+        video always stays, as it may be playing."""
         old = op.state
         st = AppState.from_directory(old.directory, old.recursive)
         st.shared = old.shared
@@ -1588,16 +1662,22 @@ class MainWindow(QMainWindow):
         for slot in slots:
             self._bind(slot, st)
         op.state = st
-        # Clamp any panel index that fell off the end of the new image list.
-        n = len(st.images)
+        at = {p: i for i, p in enumerate(st.images)}
+
+        def place(idx: int) -> int | None:
+            if not at:
+                return None
+            here = old.images[idx:]
+            if here and (stay or media.is_video_name(here[0].name)):
+                return next((at[p] for p in here if p in at), len(at) - 1)
+            return min(idx, len(at) - 1)
+
         for slot in slots:
-            idx = self.panel_imgs[slot]
-            if idx is not None:
-                if n == 0:
-                    self.panel_imgs[slot] = None
-                elif idx >= n:
-                    self.panel_imgs[slot] = n - 1
-        self._clamp_grid_selections(st)
+            if self.panel_imgs[slot] is not None:
+                self.panel_imgs[slot] = place(self.panel_imgs[slot])
+            self._grid_panels[slot]._sel = place(self._grid_panels[slot].selection) or 0
+        if not old.images:
+            self._fill_empty_panels(st)
 
     def _follow_desktop_theme(self) -> None:
         if theme.follow_desktop():
@@ -1703,6 +1783,8 @@ class MainWindow(QMainWindow):
             self._grid_panels[i].selection_changed.connect(lambda idx, s=i: self._on_grid_selection_changed(s, idx))
             self._img_panels[i].drag_wanted.connect(
                 lambda path, mods, s=i: self._drag_out(self._img_panels[s], path, mods))
+            self._img_panels[i].clip_clicked.connect(lambda s=i: self._on_clip_clicked(s))
+            self._img_panels[i].clip_seek.connect(lambda ms, s=i: self._on_clip_seek(s, ms))
             self._grid_panels[i].drag_wanted.connect(
                 lambda path, mods, s=i: self._drag_out(self._grid_panels[s], path, mods))
 
@@ -1753,6 +1835,9 @@ class MainWindow(QMainWindow):
 
         self._comp_holder.addWidget(inner)
 
+        for panel in self._img_panels[self.mode:]:
+            if panel.is_clip:   # its last frame must not be back with the panel
+                panel.set_image(None, None)
         if self.active_panel >= self.mode:
             self.active_panel = 0
         self._update_highlights()
@@ -1763,10 +1848,16 @@ class MainWindow(QMainWindow):
         idx = self.panel_imgs[slot]
         panel = self._img_panels[slot]
         images = panel.state.images
-        if idx is None or idx >= len(images):
+        path = images[idx] if idx is not None and idx < len(images) else None
+        if self._clip_at is not None and self._clip_at[0] == slot and self._clip_at[1] != path:
+            self._release_clip()   # at once: the next key may bring the panel back to it
+        self._clip_look.start()
+        if path is None:
             panel.set_image(None, None)
             return
-        path = images[idx]
+        if media.is_video_name(path.name):
+            self._show_clip(slot, path)
+            return
         pixmap = self.loader.get_full(path)
         if pixmap is None:
             panel.set_image(path, self.loader.get_thumbnail(path))
@@ -1794,7 +1885,11 @@ class MainWindow(QMainWindow):
             images = self.state_for(slot).images
             if idx is not None and idx < len(images):
                 if images[idx] == path:
-                    self._img_panels[slot].set_image(path, pixmap)
+                    panel = self._img_panels[slot]
+                    if panel.is_clip:
+                        panel.set_clip(path, pixmap, None)
+                    else:
+                        panel.set_image(path, pixmap)
 
     def _update_highlights(self) -> None:
         for i in range(4):
@@ -1803,6 +1898,7 @@ class MainWindow(QMainWindow):
             self._grid_panels[i].set_active(active)
         self._tag_panels()
         self._follow_active()
+        self._clip_look.start()
 
     def _follow_active(self) -> None:
         """The strip shows the active panel's folder, built again when a
@@ -1843,6 +1939,165 @@ class MainWindow(QMainWindow):
                     if 0 <= t < len(images):
                         paths.append(images[t])
         self.loader.prefetch(paths)
+
+    # ── videos ────────────────────────────────────────────────────────────────
+
+    def _show_clip(self, slot: int, path: Path) -> None:
+        """The panel's video, by its still. One already there goes on as it
+        is, unless its file was written over."""
+        panel, sig = self._img_panels[slot], _file_sig(path)
+        if panel.current_path == path and sig not in (None, self._clip_sigs[slot]):
+            if self._clip_at == (slot, path):
+                self._release_clip()
+            panel.set_image(path, None)
+        self._clip_sigs[slot] = sig or self._clip_sigs[slot]
+        still, seconds = self.loader.get_full(path), media.duration(path)
+        panel.set_clip(path, still or self.loader.get_thumbnail(path),
+                       round(seconds * 1000) if seconds else None)
+        if still is None:
+            self._clip_rest.start()
+
+    def _clip_slot(self) -> int | None:
+        """The panel whose video plays: the picture beside a preview's grid,
+        else the active one. None while that shows no video."""
+        slot = 1 if self._preview_mode else self.active_panel
+        panel, stack = self._img_panels[slot], self._stacks[slot]
+        in_view = stack.currentWidget() is panel and not stack.isHidden()
+        return slot if panel.is_clip and in_view else None
+
+    def _clip_panel(self) -> ImagePanel | None:
+        """The panel the player draws in, while it still shows that video."""
+        if self._clip_at is None:
+            return None
+        slot, path = self._clip_at
+        panel = self._img_panels[slot]
+        return panel if panel.current_path == path else None
+
+    def _follow_clip(self) -> None:
+        """The player goes where the clip slot is. A video out of view stays
+        open and paused; one the panel left is let go of."""
+        slot = self._clip_slot()
+        if slot is None:
+            if self._clip_panel() is None:
+                self._release_clip()
+            else:
+                self._pause_clip()
+            return
+        here = slot, self._img_panels[slot].current_path
+        if here != self._clip_at:
+            self._release_clip()
+            self._clip_at, self._clip_asked = here, False
+            self._clip_rest.start()
+
+    def _clip_rested(self) -> None:
+        """The view rested on a video: get the sharp stills, and open the one
+        in the clip slot so its first play is quick."""
+        if self._ops_busy:
+            self._clip_rest.start()   # it may be about to move or trash the file
+            return
+        for panel in self._img_panels[:self.mode]:
+            if panel.is_clip:
+                self.loader.request_full(panel.current_path)
+        self._open_clip()
+
+    def _open_clip(self) -> bool:
+        """The clip slot's video in the player, from where its panel left off."""
+        self._follow_clip()
+        if self._clip_slot() is None:
+            return False
+        if self._player is None:
+            self._player = ClipPlayer(self)
+            self._player.set_muted(settings.muted)
+            self._player.frame.connect(self._on_clip_frame)
+            self._player.clock.connect(self._on_clip_clock)
+            self._player.playing_changed.connect(self._on_clip_playing)
+            self._player.failed.connect(self._on_clip_failed)
+        if self._player.path is None:
+            slot, path = self._clip_at
+            self._player.load(path, self._img_panels[slot].clip_position)
+        return self._player.path is not None
+
+    def _on_clip(self, act) -> None:
+        """Run a key or click on the video in the clip slot, opened at once if
+        the view has not rested on it yet."""
+        self._follow_clip()
+        self._clip_asked = True
+        if self._open_clip():
+            act(self._player)
+
+    def _pause_clip(self) -> None:
+        if self._player is not None:
+            self._player.pause()
+
+    def _release_clip(self) -> None:
+        """Let go of the file. The panel keeps the last frame and its place."""
+        if self._player is not None:
+            self._player.release()
+        self._clip_at = None
+
+    def _free_clip(self, paths) -> None:
+        """Before `paths` are moved, trashed or written over."""
+        if self._clip_at is not None and self._clip_at[1] in paths:
+            self._release_clip()
+
+    def _on_clip_frame(self, image) -> None:
+        panel = self._clip_panel()
+        if panel is not None:
+            panel.set_clip_frame(image)
+
+    def _on_clip_clock(self, pos_ms: int, dur_ms: int) -> None:
+        panel = self._clip_panel()
+        if panel is not None:
+            panel.set_clip_clock(pos_ms, dur_ms)
+
+    def _on_clip_playing(self, playing: bool) -> None:
+        panel = self._clip_panel()
+        if panel is not None:
+            panel.set_clip_playing(playing)
+
+    def _on_clip_failed(self, message: str) -> None:
+        self._player.release()
+        if self._clip_asked:   # one that was only opened ahead stays a still
+            self._clip_asked = False
+            self._flash(message, 4000)
+
+    def _on_clip_clicked(self, slot: int) -> None:
+        if slot == self._clip_slot():
+            self._on_clip(ClipPlayer.toggle)
+
+    def _on_clip_seek(self, slot: int, ms: int) -> None:
+        if slot == self._clip_slot():
+            self._on_clip(lambda player: player.seek(ms))
+
+    def _toggle_muted(self) -> None:
+        muted = settings.toggle_muted()
+        if self._player is not None:
+            self._player.set_muted(muted)
+        self._flash(f"Sound: {'off' if muted else 'on'}", 1500)
+
+    def _handle_clip_key(self, event: QKeyEvent, shift: bool) -> bool:
+        """The keys of the video in view, the preview's too. False leaves the
+        key to the photo keys, as on every photo."""
+        slot = self._clip_slot()
+        if slot is None:
+            return False
+        key = event.key()
+        if key == Qt.Key.Key_Semicolon:
+            if not event.isAutoRepeat():
+                self._on_clip(ClipPlayer.toggle)
+        elif (key in (Qt.Key.Key_Left, Qt.Key.Key_Right)
+                and not self._img_panels[slot].is_zoomed):
+            ms = 30_000 if shift else 5_000
+            self._on_clip(lambda player: player.nudge(ms if key == Qt.Key.Key_Right else -ms))
+        elif key in (Qt.Key.Key_Comma, Qt.Key.Key_Period):
+            self._on_clip(lambda player: player.step(1 if key == Qt.Key.Key_Period else -1))
+        elif key == Qt.Key.Key_M and shift:
+            self._toggle_muted()
+        else:
+            return False
+        self._last_grid_key = None   # g ; j is no gj
+        self._last_image_key = None
+        return True
 
     # ── IPC / directory switching ─────────────────────────────────────────────
 
@@ -1945,6 +2200,8 @@ class MainWindow(QMainWindow):
             return
         self._session_timer.stop()
         self._save_session()
+        if not settings.show_videos and media.is_video_name(path.name) and path.is_file():
+            settings.set_show_videos(True)   # asked for by name, so listed again
         directory, focus_file, recursive = self._open_target(path, recursive)
 
         # A folder already open — just jump to the file, no full rebuild
@@ -2343,6 +2600,7 @@ class MainWindow(QMainWindow):
             self._open_at_photo(self._embedded_browser)
         else:
             self._embedded_browser.set_directory(self.state.directory)
+        self._clip_look.start()
         if target is not None and mode == "open" and self._panel_holds_browser(target):
             self._browser_into_panel(target)
             return
@@ -2385,6 +2643,7 @@ class MainWindow(QMainWindow):
         browser.setParent(None)  # type: ignore[call-overload]
         browser.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         stack.setCurrentIndex(1 if self._slot_mode[slot] == "grid" else 0)
+        self._clip_look.start()
         path = self._current_path(slot)
         if self._browser_info and path is not None:
             self._info_overlays[slot].show_for(path, self._info_folder(path, self.state_for(slot)))
@@ -2443,32 +2702,31 @@ class MainWindow(QMainWindow):
         if not self.state.images:
             return
         letter = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}[mark]
-        n = len(self.state.images)
+        n = media.counted(self.state.images)
         if self.state.all_selected(mark):
             if not self._ask(
                 "Clear selection",
-                f"Unselect all {n} image{'s' if n != 1 else ''}?",
+                f"Unselect all {n}?",
                 f"Selection {letter} will be emptied.",
             ):
                 return
             self.state.clear_selection(mark)
             self._flash(f"Cleared selection {letter}", 2000)
         else:
-            taken = sum(1 for p in self.state.images
-                        if self.state.selections.get(p) not in (None, mark))
+            taken = [p for p in self.state.images
+                     if self.state.selections.get(p) not in (None, mark)]
             detail = (
-                f"{taken} image{'s' if taken != 1 else ''} already in another "
+                f"{media.counted(taken)} already in another "
                 f"selection will move into {letter}." if taken else ""
             )
             if not self._ask(
                 "Select all",
-                f"Select all {n} image{'s' if n != 1 else ''} into {letter}?",
+                f"Select all {n} into {letter}?",
                 detail,
             ):
                 return
             self.state.select_all(mark)
-            self._flash(
-                f"Selected all {n} image{'s' if n != 1 else ''} into {letter}", 2500)
+            self._flash(f"Selected all {n} into {letter}", 2500)
         self._refresh_file_selection()
 
     def _advance_if_dynamic(self, slot: int) -> None:
@@ -2502,14 +2760,14 @@ class MainWindow(QMainWindow):
         self._update_status()
 
     def _confirm_clear_selection(self) -> None:
-        total = sum(self.state.selection_count(m)
-                    for m in (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C))
+        total = [p for m in (Mark.SELECT_A, Mark.SELECT_B, Mark.SELECT_C)
+                 for p in self.state.get_selection(m)]
         if not total:
             return
         if self._ask(
             "Clear selection",
             "Clear all selections?",
-            f"{total} image{'s' if total != 1 else ''} will be unselected.",
+            f"{media.counted(total)} will be unselected.",
         ):
             self.state.clear_all_selections()
             self._refresh_file_selection()
@@ -2525,6 +2783,7 @@ class MainWindow(QMainWindow):
             self._pending_sel = active[0]
             self._open_pick_mode_for_sel()
         else:
+            self._pause_clip()
             self._sel_picker.show_for(op, active, self.state)
 
     def _on_sel_picked(self, mark: Mark) -> None:
@@ -2549,11 +2808,11 @@ class MainWindow(QMainWindow):
             _names = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}
             self._pending_op = None
             self._pending_sel = None
-            n = self.state.selection_count(sel)
+            chosen = self.state.get_selection(sel)
             if not self._ask(
                 "Clear selection",
                 f"Clear selection {_names[sel]}?",
-                f"{n} image{'s' if n != 1 else ''} will be unselected.",
+                f"{media.counted(chosen)} will be unselected.",
             ):
                 return
             self.state.clear_selection(sel)
@@ -2583,6 +2842,7 @@ class MainWindow(QMainWindow):
             self._enter_focus(active[0])
         else:
             self._pending_op = "focus"
+            self._pause_clip()
             self._sel_picker.show_for("focus", active, self.state)
 
     def _enter_focus(self, mark: Mark) -> None:
@@ -2618,6 +2878,9 @@ class MainWindow(QMainWindow):
             return
         path = self._current_path(slot)
         if path is None:
+            return
+        if media.is_video_name(path.name):
+            self._flash("Lookalike runs are for photos only.", 2500)
             return
         images = self.state.images
         similar.load_dir(images)
@@ -2820,7 +3083,7 @@ class MainWindow(QMainWindow):
     def _exit_focus_if_empty(self, st: AppState) -> None:
         if st.focused and not st.images and st is self.state:
             self._exit_focus()
-            self._flash("Focus set empty — back to all images.", 4000)
+            self._flash(f"Focus set empty — back to all {'files' if _any_video(self.state.images) else 'images'}.", 4000)
 
     def _fill_empty_panels(self, st: AppState | None = None) -> None:
         """Give every visible slot of `st` an image, in case one was unused before."""
@@ -2884,8 +3147,8 @@ class MainWindow(QMainWindow):
             if path.name in names:
                 twins.add(path)
             names.add(path.name)
-        n = len(paths) - len(twins)
-        if not n:
+        going = [p for p in paths if p not in twins]
+        if not going:
             self._flash("That folder already holds files of those names.", 3000)
             return
         self._op_dest = dest
@@ -2904,11 +3167,12 @@ class MainWindow(QMainWindow):
                          f"stay{'s' if len(here) == 1 else ''} put.")
         if not self._ask(
             f"Confirm {op_name}",
-            f"{op_name} {n} image{'s' if n != 1 else ''} to\n{dest}?",
+            f"{op_name} {media.counted(going)} to\n{dest}?",
             " ".join(notes),
         ):
             return
         self._ops_busy = True
+        self._free_clip({dest / p.name for p in paths} | set(paths if op == "move" else ()))
         worker = FileOpWorker(paths, dest, op, held)
         worker.signals.done.connect(
             lambda n_done, failed: self._on_file_op_done(n_done, failed, op, mark, paths,
@@ -2921,12 +3185,11 @@ class MainWindow(QMainWindow):
             self._flash("A file operation is still running.", 2500)
             return
         paths = self.state.get_selection(mark)
-        n = len(paths)
         letter = {Mark.SELECT_A: "A", Mark.SELECT_B: "B", Mark.SELECT_C: "C"}[mark]
         where = f" of {self._open_of(self.state).name}/" if self._multi() else ""
         if not self._ask(
             "Trash selected",
-            f"Move the {n} image{'s' if n != 1 else ''}{where} in selection {letter} to trash?",
+            f"Move the {media.counted(paths)}{where} in selection {letter} to trash?",
         ):
             return
         self._start_trash(paths, lambda failed, st: self._finish_selection_trash(paths, failed, st))
@@ -2937,12 +3200,13 @@ class MainWindow(QMainWindow):
         `on_done` gets the files that failed and the state of the folder the
         trash ran in, as a panel holds it by then."""
         self._ops_busy = True
+        self._free_clip(paths)
         st = self.state
         worker = TrashWorker(list(paths))
         worker.signals.done.connect(
             lambda _n, failed: self._on_trash_done(st, paths, failed, on_done)
         )
-        self._flash(f"Trashing {len(paths)} image(s)…", 60000)
+        self._flash(f"Trashing {_counted(paths)}…", 60000)
         QThreadPool.globalInstance().start(worker)
 
     def _on_trash_done(self, st, paths: list, failed: list, on_done) -> None:
@@ -2951,15 +3215,15 @@ class MainWindow(QMainWindow):
             self._history.clear()   # send2trash has no restore — undo stops here
         live = self._live(st)
         if live is None:
-            n = len(paths) - len(failed)
-            self._flash(f"Finished trashing {n} image(s) in the previous folder.", 5000)
+            gone = [p for p in paths if p not in failed]
+            self._flash(f"Finished trashing {_counted(gone)} in the previous folder.", 5000)
             return
         on_done(failed, live)
 
     def _finish_selection_trash(self, paths: list, failed: list, st: AppState) -> None:
         gone = [p for p in paths if p not in failed]
         self._files_left(gone, st=st)
-        msg = f"Deleted {len(gone)} image{'s' if len(gone) != 1 else ''}."
+        msg = f"Deleted {media.counted(gone)}."
         if failed:
             msg += f" {len(failed)} failed."
         self._flash(msg, 5000)
@@ -3031,10 +3295,10 @@ class MainWindow(QMainWindow):
         drag = QDrag(source)
         drag.setMimeData(build_mime(paths))
         drag.setPixmap(drag_pixmap([self.loader.get_thumbnail(p) for p in paths[:3]],
-                                   len(paths), mark, source.devicePixelRatioF()))
+                                   len(paths), mark, source.devicePixelRatioF(),
+                                   front=paths[0]))
         drag.setHotSpot(QPoint(12, 12))
-        n = len(paths)
-        self._flash(f"Dragging {n} image{'s' if n != 1 else ''}{' to move' if move else ''}",
+        self._flash(f"Dragging {media.counted(paths)}{' to move' if move else ''}",
                     60000)
         # Hyprland reports no drop action back, and Thunar makes any drag that
         # allows a move into one on the same disk. So move is offered only
@@ -3081,8 +3345,8 @@ class MainWindow(QMainWindow):
         self._history.clear()   # undo can't bring them back, so it stops here
         for st, gone in left:
             self._files_left(gone, st=st)
-        n = len({p for _, gone in left for p in gone})   # a tree and its subfolder list some alike
-        self._flash(f"Moved {n} image{'s' if n != 1 else ''} out of the folder.", 5000)
+        away = {p for _, gone in left for p in gone}   # a tree and its subfolder list some alike
+        self._flash(f"Moved {media.counted(away)} out of the folder.", 5000)
 
     # ── live refresh ──────────────────────────────────────────────────────────
 
@@ -3214,8 +3478,7 @@ class MainWindow(QMainWindow):
             gone = [p for p in st.full_images or st.images
                     if p not in present and not p.exists()]
             if gone:
-                n = len(gone)
-                self._flash(f"{n} image{'s' if n != 1 else ''} gone from the folder.", 3000)
+                self._flash(f"{media.counted(gone)} gone from the folder.", 3000)
                 # A folder swapped in at the path may still be filling up: keep their
                 # records. A focus left empty says so over this.
                 self._files_left(gone, st=st, looked=looked)
@@ -3338,9 +3601,12 @@ class MainWindow(QMainWindow):
         for path in paths:
             self.loader.request_thumbnail(path)   # the strip and the grids repaint on it
         for slot in range(self.mode):
+            panel = self._img_panels[slot]
+            if panel.is_clip and panel.current_path in paths:   # under a grid too
+                self._refresh_panel(slot)
             shown = self._current_path(slot)
             if shown in paths:
-                if self._slot_mode[slot] == "image":
+                if self._slot_mode[slot] == "image" and not panel.is_clip:
                     self.loader.request_full(shown)
                 self._update_info_overlay(slot)
 
@@ -3356,7 +3622,7 @@ class MainWindow(QMainWindow):
                 op.sig = None
         self._touch_session()
 
-    def _on_file_op_done(self, n_done: int, failed: list, op: str, mark: Mark,
+    def _on_file_op_done(self, _n_done: int, failed: list, op: str, mark: Mark,
                          paths: list | None = None, clash: set | None = None,
                          st=None, twins: set | None = None, stayed: int = 0,
                          dest: Path | None = None) -> None:
@@ -3376,7 +3642,7 @@ class MainWindow(QMainWindow):
             # The user switched directories mid-op; touching the new state here
             # would clear its selections and persist the wipe.
             self._land_in_open(landed, over, skip=None)
-            self._flash(f"Finished {op} of {n_done} image(s) in the previous folder.", 5000)
+            self._flash(f"Finished {op} of {_counted(moved)} in the previous folder.", 5000)
             return
         st = live
         if moved and paths is not None:
@@ -3408,7 +3674,7 @@ class MainWindow(QMainWindow):
         self._refresh_file_selection()
         into = self._land_in_open(landed, over, skip=st)
         verb = "Moved" if op == "move" else "Copied"
-        msg = f"{verb} {n_done} image{'s' if n_done != 1 else ''}."
+        msg = f"{verb} {media.counted(moved)}."
         refused = [p for p in failed if p in (twins or ())]
         if len(failed) > len(refused):
             msg += f" {len(failed) - len(refused)} failed."
@@ -3581,7 +3847,8 @@ class MainWindow(QMainWindow):
         self._pending_yank = path
         self._pending_op = "yank"
         self._pending_sel = None
-        label = f"This photo   {self.state.rel(path)}" if path else None
+        label = f"This {_noun(path)}   {self.state.rel(path)}" if path else None
+        self._pause_clip()
         self._sel_picker.show_for("yank", active, self.state, focus_label=label)
 
     def _yank_text(self, slot: int, full_path: bool) -> None:
@@ -3597,7 +3864,7 @@ class MainWindow(QMainWindow):
         self._pending_sel = None
         target, self._pending_yank = self._pending_yank, None
         if target is None or target not in self.state.images:
-            self._flash("That photo is no longer listed.", 3000)
+            self._flash(f"That {_noun(target) if target else 'photo'} is no longer listed.", 3000)
             return
         self._flash(to_clipboard([target]), 3000)
 
@@ -3612,7 +3879,8 @@ class MainWindow(QMainWindow):
         sets = dupes.find(images, marked)
         paired = {p for group in sets for p in group}
         unscanned = sum(1 for p in images
-                        if p not in paired and similar.hash_of(p) is None)
+                        if p not in paired and not media.is_video_name(p.name)
+                        and similar.hash_of(p) is None)
         if not sets:
             extra = f" ({unscanned} not fingerprinted yet)" if unscanned else ""
             self._flash(f"No duplicates found{extra}.", 4000)
@@ -3815,28 +4083,32 @@ class MainWindow(QMainWindow):
         if path is None:
             return
         if path.is_dir():
-            self._flash("Only photos are renamed here, not folders.", 2500)
+            self._flash("Only files are renamed here, not folders.", 2500)
             return
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
+        self._pause_clip()
         self._rename_prompt.show_for(path, back if back is not None else self)
 
     def _rename_refusal(self, path: Path, name: str) -> str | None:
         """Why `path` can't take `name`, or None when it can. A name this
-        folder would no longer list is refused too, so the photo never
-        drops out of view."""
+        folder would no longer list is refused too, so the file never drops
+        out of view, and so is a photo's name for a video or the reverse."""
         if self._ops_busy:
             return "a file operation is still running"
         if not path.exists():
-            return "the photo is gone"
+            return "the file is gone"
         if not name.strip():
             return "the name is empty"
         if "/" in name or "\0" in name:
             return "no / in a name"
         if name in (".", ".."):
             return "not a file name"
-        if not is_image_name(name):
+        if media.is_video_name(path.name):
+            if not media.is_video_name(name):
+                return "not a video extension"
+        elif not media.is_photo_name(name):
             return "not a photo extension"
         if not settings.visible(Path(name)):
             return "a leading dot hides it, hidden files are off"
@@ -3907,6 +4179,11 @@ class MainWindow(QMainWindow):
             held.pop(new, None)
             if old in held:
                 held[new] = held.pop(old)
+        for panel in self._img_panels:
+            if panel.current_path == old:   # a video goes on under its new name
+                panel._path = new
+        if self._clip_at is not None and self._clip_at[1] == old:
+            self._clip_at = self._clip_at[0], new
         split = self._split_return
         if split is not None:
             split.panels = [(o, i, new if p == old else p, view, sel, new if g == old else g)
@@ -3941,8 +4218,7 @@ class MainWindow(QMainWindow):
     # ── undo / redo ───────────────────────────────────────────────────────────
 
     def _history_prompt(self, rec, forward: bool) -> tuple[str, str, str]:
-        n = len(rec.items)
-        plural = "s" if n != 1 else ""
+        files = media.counted(it.src for it in rec.items)
         if rec.kind == "rename":
             it = rec.items[0]
             if forward:
@@ -3957,14 +4233,14 @@ class MainWindow(QMainWindow):
                     "Rewritten in place; lossless for JPEG where jpegtran is available.")
         if rec.kind == "move":
             if forward:
-                return ("Redo move", f"Move {n} image{plural} to\n{rec.dest} again?", "")
+                return ("Redo move", f"Move {files} to\n{rec.dest} again?", "")
             backs = {it.src.parent for it in rec.items}
             back = next(iter(backs)) if len(backs) == 1 else f"their {len(backs)} folders"
-            return ("Undo move", f"Move {n} image{plural} back to\n{back}?",
+            return ("Undo move", f"Move {files} back to\n{back}?",
                     "Files whose old name is taken again stay where they are.")
         if forward:
-            return ("Redo copy", f"Copy {n} image{plural} to\n{rec.dest} again?", "")
-        return ("Undo copy", f"Trash {n} copie{'s' if n != 1 else ''} in\n{rec.dest}?",
+            return ("Redo copy", f"Copy {files} to\n{rec.dest} again?", "")
+        return ("Undo copy", f"Trash {len(rec.items)} copie{'s' if len(rec.items) != 1 else ''} in\n{rec.dest}?",
                 "The originals are untouched.")
 
     def _undo(self) -> None:
@@ -4006,6 +4282,8 @@ class MainWindow(QMainWindow):
             op = "trash" if not forward else "copy"
 
         self._ops_busy = True
+        if rec.kind != "rename":   # a renamed video goes on
+            self._free_clip({p for it in rec.items for p in (it.src, it.dst)})
         st = self.state   # only to tell when nothing open is left to update
         worker = HistoryWorker(pairs, op)
         worker.signals.done.connect(
@@ -4048,7 +4326,7 @@ class MainWindow(QMainWindow):
                    if not gone.isdisjoint(self._full_list(op.state))
                    or any(op.state.lists(p) for p in landed)]
         if not touched and st is not None and self._live(st) is None:
-            self._flash(f"Finished {rec.kind} of {len(ok)} image(s) in the previous folder.", 5000)
+            self._flash(f"Finished {rec.kind} of {_counted([it.src for it in ok])} in the previous folder.", 5000)
             return
 
         if self.state.focused:
@@ -4103,7 +4381,7 @@ class MainWindow(QMainWindow):
 
         self._update_status()
         word = "Redid" if forward else "Undid"
-        msg = f"{word} {rec.kind}: {len(ok)} image{'s' if len(ok) != 1 else ''}."
+        msg = f"{word} {rec.kind}: {media.counted(it.src for it in ok)}."
         if failed:
             reasons = ", ".join(sorted({r for _, r in failed}))
             msg += f" {len(failed)} skipped — {reasons}."
@@ -4239,16 +4517,8 @@ class MainWindow(QMainWindow):
         self._follow_names(slot)
         if not self._preview_mode or slot != 0:
             return
-        preview_slot = 1
-        self.panel_imgs[preview_slot] = idx
-        # Show thumbnail immediately, full image loads in background
-        path = self.state_for(slot).images[idx]
-        full = self.loader.get_full(path)
-        if full is not None:
-            self._img_panels[preview_slot].set_image(path, full)
-        else:
-            self._img_panels[preview_slot].set_image(path, self.loader.get_thumbnail(path))
-            self.loader.request_full(path)
+        self.panel_imgs[1] = idx
+        self._refresh_panel(1)
         self.thumb_bar.scroll_to(idx)
         self._sync_thumb_selection()
         self._update_status()
@@ -4261,9 +4531,33 @@ class MainWindow(QMainWindow):
         if not overlay.isVisible():
             return
         path = self._current_path(slot)
-        if path is None:
-            return
-        overlay.show_for(path, self._info_folder(path, self.state_for(slot)))
+        if path is not None:
+            self._fill_info_overlay(slot, path)
+
+    def _fill_info_overlay(self, slot: int, path: Path) -> None:
+        rows = self._rows_of(path) if media.is_video_name(path.name) else ()
+        self._info_overlays[slot].show_for(path, self._info_folder(path, self.state_for(slot)), rows)
+
+    def _rows_of(self, path: Path) -> list | tuple:
+        """A video's info rows, or none until they are read. One is read at a
+        time, so holding j past videos doesn't queue them all."""
+        # With the shot time in the key, as a date sort works out its zone later.
+        key = _file_sig(path), exif.stamp(path)
+        known = self._clip_rows.get(path)
+        if known is not None and known[0] == key:
+            return known[1]
+        if not self._reading_rows:
+            self._reading_rows = True
+            worker = _ClipRowsWorker(path, key)
+            worker.signals.done.connect(self._on_clip_rows)
+            QThreadPool.globalInstance().start(worker)
+        return ()
+
+    def _on_clip_rows(self, path: Path, key: tuple, rows: list) -> None:
+        self._reading_rows = False
+        self._clip_rows[path] = key, rows
+        for slot in range(self.mode):   # another one in view asks for its own now
+            self._update_info_overlay(slot)
 
     def _info_folder(self, path: Path, st: AppState) -> str:
         """The info panel's Folder row: below the root in a tree open, else
@@ -4279,9 +4573,8 @@ class MainWindow(QMainWindow):
             overlay.hide()
             return
         path = self._current_path(slot)
-        if path is None:
-            return
-        overlay.show_for(path, self._info_folder(path, self.state_for(slot)))
+        if path is not None:
+            self._fill_info_overlay(slot, path)
 
     def _flash(self, message: str, msecs: int = 2500) -> None:
         """Timed message. _update_status backs off until it expires — loader
@@ -4543,6 +4836,7 @@ class MainWindow(QMainWindow):
         self._layout_from = self.active_panel
         title ="PICK FOLDER  →  1 PANEL" if mode == 1 else f"PICK FOLDERS  →  {mode} PANELS"
         default = next(iter(labels.values())).lower()
+        self._pause_clip()
         self._layout_prompt.show_for(title, rows, f"Enter  {default}    Esc  cancel")
 
     def _on_layout_chosen(self, keep: str) -> None:
@@ -4745,6 +5039,9 @@ class MainWindow(QMainWindow):
         path = self._current_path(slot)
         if path is None:
             return
+        if media.is_video_name(path.name):
+            self._flash("Videos can't be rotated yet", 2500)
+            return
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
@@ -4814,18 +5111,18 @@ class MainWindow(QMainWindow):
             self._flash("A file operation is still running.", 2500)
             return
         st = self.state
-        count = st.delete_count()
+        marked = st.marked()
         name = self._open_of(st).name
         elsewhere = self._marks_per_folder(st)
-        if not count:
-            self._flash("No images marked for deletion"
+        if not marked:
+            self._flash(f"No {'files' if _any_video(st.images) else 'images'} marked for deletion"
                         + (f" in {name}/." if elsewhere else "."), 3000)
             return
         if not self._multi():
-            asked = self._ask("Confirm deletion", f"Move {count} image(s) to trash?")
+            asked = self._ask("Confirm deletion", f"Move {_counted(marked)} to trash?")
         else:
             # Only this panel's folder: the others' marks wait for their own Ctrl+D.
-            asked = self._ask("Confirm deletion", f"Move {count} image(s) in {name}/ to trash?",
+            asked = self._ask("Confirm deletion", f"Move {_counted(marked)} in {name}/ to trash?",
                               f"The other folders keep their marks: {elsewhere}."
                               if elsewhere else "")
         if asked:
@@ -4836,7 +5133,7 @@ class MainWindow(QMainWindow):
     def _finish_marked_trash(self, marked: list, failed: list, st: AppState) -> None:
         gone = [p for p in marked if p not in failed]
         self._files_left(gone, st=st)   # what failed stays marked
-        msg = f"Deleted {len(gone)} image(s)."
+        msg = f"Deleted {_counted(gone)}."
         if failed:
             msg += f" {len(failed)} could not be trashed — still marked."
         self._flash(msg, 6000)
@@ -4844,6 +5141,7 @@ class MainWindow(QMainWindow):
     def _ask(self, title: str, text: str, detail: str = "") -> bool:
         """Yes/no confirm answered with y or n. Defaults to no, so a stray
         Enter or Esc never destroys anything."""
+        self._pause_clip()
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setText(text)
@@ -4872,11 +5170,11 @@ class MainWindow(QMainWindow):
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
             return
-        marked = len(self._marked_all())
+        marked = self._marked_all()
         detail = ""
         if marked:
             where = f": {self._marks_per_folder()}" if self._multi() else ""
-            detail = f"{marked} image(s) still marked for deletion{where}."
+            detail = f"{_counted(marked)} still marked for deletion{where}."
         if self._ask("Quit", "Quit photocull?", detail):
             self.close()
 
@@ -4981,13 +5279,15 @@ class MainWindow(QMainWindow):
             return
 
         # The overlay hands an armed chord's key back here, so it is resolved
-        # before the forward below: only zh, and nothing on any other key.
+        # before the forward below: only zh and zv, and nothing on any other key.
         if self._browser_active and self._chord_prefix:
             self._chord_timer.stop()
             prefix, self._chord_prefix = self._chord_prefix, None
             self._chord_menu.hide()
             if prefix == "z" and key == Qt.Key.Key_H and not ctrl and not shift:
                 self._toggle_hidden()
+            elif prefix == "z" and key == Qt.Key.Key_V and not ctrl and not shift:
+                self._toggle_videos()
             return
 
         # ' chords, ahead of z so 'z reaches mark z
@@ -5041,6 +5341,8 @@ class MainWindow(QMainWindow):
                 return
             if key == Qt.Key.Key_H and not ctrl and not shift:
                 self._toggle_hidden()
+            elif key == Qt.Key.Key_V and not ctrl and not shift:
+                self._toggle_videos()
             elif key == Qt.Key.Key_D and not ctrl and not shift:
                 self._toggle_dynamic_select()
             elif key == Qt.Key.Key_S and not ctrl and not shift:
@@ -5108,6 +5410,9 @@ class MainWindow(QMainWindow):
         if ctrl and not shift and key in (Qt.Key.Key_H, Qt.Key.Key_J,
                                           Qt.Key.Key_K, Qt.Key.Key_L):
             self._focus_toward(key)
+            return
+
+        if not ctrl and self._handle_clip_key(event, shift):
             return
 
         if self._slot_mode[slot] == "grid":
@@ -5430,6 +5735,7 @@ class MainWindow(QMainWindow):
     # ── close ─────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:
+        self._pause_clip()
         if self._ops_busy:
             # Tearing down the interpreter under a running worker aborts the process.
             QThreadPool.globalInstance().waitForDone(30000)
@@ -5447,16 +5753,15 @@ class MainWindow(QMainWindow):
         # an accepted close: a canceled quit would leave it for a later crash.
         layout = self._layout_now()
         marked = self._marked_all()
-        count = len(marked)
-        if not count:
-            self._stop_walks()
+        if not marked:
+            self._stop_work()
             if main.images:
                 settings.set_layout(layout)
             event.accept()
             return
         box = QMessageBox(self)
         box.setWindowTitle("Quit")
-        box.setText(f"{count} image(s) marked for deletion.")
+        box.setText(f"{_counted(marked)} marked for deletion.")
         where = self._marks_per_folder() + "\n" if self._multi() else ""
         box.setInformativeText(where + "Move them to trash before quitting?")
         yes = box.addButton(QMessageBox.StandardButton.Yes)
@@ -5475,6 +5780,7 @@ class MainWindow(QMainWindow):
         if clicked is yes:
             # Once, then out of every folder listing them: a tree and its
             # subfolder hold some of the same photos.
+            self._free_clip(marked)
             failed = set(trash(marked))
             trashed = marked - failed
             for path in trashed:
@@ -5497,12 +5803,17 @@ class MainWindow(QMainWindow):
                 self._flash(f"{len(failed)} could not be trashed — still marked.", 6000)
                 event.ignore()
                 return
-        self._stop_walks()
+        self._stop_work()
         if main.images:
             settings.set_layout(layout)
         event.accept()
 
-    def _stop_walks(self) -> None:
-        # Only on an accepted close: a canceled quit keeps the find going.
+    def _stop_work(self) -> None:
+        # Only on an accepted close: a canceled quit keeps the find and the video.
+        self._clip_look.stop()
+        self._clip_rest.stop()
+        self._release_clip()
+        if self._reading_rows:   # a worker outliving the interpreter aborts the process
+            QThreadPool.globalInstance().waitForDone()
         for browser in (self._sidebar, self._embedded_browser):
             browser.stop_walk()

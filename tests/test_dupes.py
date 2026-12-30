@@ -1,7 +1,7 @@
 import shutil
 from pathlib import Path
 
-from photocull import dupes
+from photocull import dupes, similar
 
 from conftest import cache_thumb, next_frame, save_photo, scene
 
@@ -46,3 +46,23 @@ def test_a_condemned_copy_is_never_the_keeper(folder):
     copy = folder / "IMG_1 (1).jpg"
     shutil.copy(original, copy)
     assert find(folder, marked={original}) == [["IMG_1 (1).jpg", "IMG_1.jpg"]]
+
+
+def test_a_byte_identical_clip_is_found(folder, clip):
+    clip("beach.mp4", "turned")
+    clip("beach (1).mp4", "turned")
+    clip("other.mp4")
+    assert find(folder) == [["beach.mp4", "beach (1).mp4"]]
+
+
+def test_a_clip_sharing_its_still_with_another_is_not_a_copy(folder, clip, monkeypatch):
+    # Even fingerprinted and measured like photos, a trim must never pass for a copy.
+    clip("full.mp4", "turned")
+    clip("trim.mp4")
+    photo = save_photo(scene(0), folder / "still.jpg")
+    cache_thumb(photo)
+    similar.load_dir([photo])
+    bits = similar.hash_of(photo)
+    monkeypatch.setattr(similar, "hash_of", lambda path: bits)
+    monkeypatch.setattr(dupes, "_dimensions", lambda path: (640, 480))
+    assert find(folder) == []

@@ -16,7 +16,7 @@ from photocull.loader import ImageLoader
 from photocull.state import AppState, Mark
 from photocull.window import _FocusReturn
 
-from conftest import save_photo, scene
+from conftest import save_clip, save_photo, scene
 
 TICK_MS = 30
 
@@ -450,6 +450,24 @@ def test_a_photo_that_never_decodes_shows_up_in_the_end(win, photos, monkeypatch
     target.write_bytes(b"\x89PNG\r\n\x1a\n not really")
     assert not wait_for(lambda: target in win.state.images, 0.15)
     assert wait_for(lambda: target in win.state.images)   # as a reopen would list it
+
+
+@pytest.mark.parametrize("kind", ["silent", "turned"])   # header last, header first
+def test_a_video_being_copied_in_waits_until_it_is_whole(win, photos, tmp_path, kind):
+    data = save_clip(tmp_path / "source.mp4", kind).read_bytes()
+    target = photos / "clip.mp4"
+    target.write_bytes(data[:len(data) * 2 // 3])
+    assert not wait_for(lambda: target in win.state.images, 0.5)
+    target.write_bytes(data)
+    assert wait_for(lambda: target in win.state.images, 1.5)   # well ahead of the give-up time
+
+
+def test_a_video_without_an_mp4_header_shows_up_once_its_time_is_up(win, photos, monkeypatch):
+    monkeypatch.setattr(window_module, "SETTLE_GIVE_UP", 0.4)
+    target = photos / "clip.mkv"
+    target.write_bytes(b"\x1a\x45\xdf\xa3 not an mp4")
+    assert not wait_for(lambda: target in win.state.images, 0.2)
+    assert wait_for(lambda: target in win.state.images)
 
 
 def test_a_photo_arriving_during_a_focus_waits_in_the_full_list(win, photos):

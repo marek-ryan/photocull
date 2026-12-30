@@ -386,6 +386,14 @@ def test_walks_list_folders_and_images_and_hidden_ones_only_when_shown(walk, fil
     assert found == (VISIBLE | HIDDEN if hidden else VISIBLE)
 
 
+@pytest.mark.parametrize("show", [False, True])
+def test_walks_find_videos_unless_they_are_hidden(walk, files, monkeypatch, show):
+    monkeypatch.setattr(settings, "show_videos", show)
+    (files / "trips" / "MVI_2.MOV").touch()
+    found = {item for batch in walk(files, False, threading.Event()) for item in batch}
+    assert found == VISIBLE | ({("trips/MVI_2.MOV", False)} if show else set())
+
+
 def test_walks_from_a_symlinked_root_or_below_one(walk, files, tmp_path):
     link = tmp_path / "link"
     link.symlink_to(files, target_is_directory=True)

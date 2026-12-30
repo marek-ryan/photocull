@@ -2,6 +2,7 @@
 panel and refitted as the panel or the photo changes."""
 
 import os
+import threading
 
 import pytest
 from PIL import Image
@@ -10,11 +11,12 @@ from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent
 from PyQt6.QtWidgets import QApplication, QLabel
 
-from photocull import session, settings, theme
+from photocull import session, settings, theme, video
 from photocull.image_panel import name_band
 from photocull.window import InfoOverlay, _breakable
 
-from conftest import save_photo, scene
+from conftest import save_clip, save_photo, scene
+from test_clip_window import wait_for
 from test_panel_label import contrast
 
 LONG = "4-inventory-C-tall-scroll-loadout-and-crafting-queue-final-pass.png"
@@ -287,6 +289,123 @@ def test_a_deep_folder_and_a_long_name_widen_the_panel_before_rows_go(open_windo
     assert plain(row(overlay, "Folder")) == sub
     assert plain(row(overlay, "File")) == LONG
     assert overlay.geometry().bottom() < overlay.parentWidget().height() - name_band()
+    assert not clipped(overlay)
+
+
+CLIP_ROWS = ["Length", "Dimensions", "FPS", "Codec", "Audio", "Bitrate", "Date", "Camera"]
+
+
+@pytest.fixture
+def described(monkeypatch):
+    """Stands in for ffprobe: the names it was asked about, and a gate its answers wait at."""
+    class Probe:
+        asked, answered, gate = [], [], threading.Event()
+
+    def describe(path):
+        Probe.asked.append(path.name)
+        Probe.gate.wait(5)
+        Probe.answered.append(path.name)
+        return [(key, f"{key} of {path.name}") for key in CLIP_ROWS]
+
+    Probe.gate.set()
+    monkeypatch.setattr(video, "describe", describe)
+    yield Probe
+    Probe.gate.set()
+
+
+def clips(folder, *names):
+    """Newest first, as named, and a photo last."""
+    for i, name in enumerate(names):
+        os.utime(save_clip(folder / name, "turned"), (1_750_000_100 - i,) * 2)
+    os.utime(save_photo(scene(0), folder / "photo.jpg"), (1_750_000_000,) * 2)
+    session.forget(folder)
+    return folder
+
+
+def test_a_video_shows_its_rows_as_they_land_without_holding_the_window(open_window, folder, described):
+    described.gate.clear()
+    win = shown(open_window, clips(folder, "a.mp4"), recursive=False)
+    overlay = info_on(win, "a.mp4")   # back before the rows are read
+    assert overlay._title_lbl.text() == "VIDEO INFO"
+    assert keys(overlay) == ["Folder", "File", "Size"]
+    described.gate.set()
+    assert wait_for(lambda: keys(overlay) == ["Folder", "File", "Size", *CLIP_ROWS])
+    assert fits_its_panel(overlay) and not clipped(overlay)
+
+    win._move_panel(0, 1)
+    assert overlay._title_lbl.text() == "IMAGE INFO"
+    assert keys(overlay) == ["Folder", "File", "Size", "Dimensions"]
+
+
+def test_a_videos_rows_are_read_once_until_the_file_changes(open_window, folder, described):
+    win = shown(open_window, clips(folder, "a.mp4"), recursive=False)
+    overlay = info_on(win, "a.mp4")
+    assert wait_for(lambda: "Camera" in keys(overlay))
+    win._move_panel(0, 1)
+    win._move_panel(0, -1)
+    assert "Camera" in keys(overlay)   # at once
+    assert described.asked == ["a.mp4"]
+
+    save_clip(folder / "a.mp4")
+    win._files_rewritten([folder / "a.mp4"])
+    assert keys(overlay) == ["Folder", "File", "Size"]   # none of the old file's
+    assert wait_for(lambda: "Camera" in keys(overlay))
+    assert described.asked == ["a.mp4"] * 2
+
+
+def test_running_past_videos_reads_only_the_one_landed_on(open_window, folder, described):
+    described.gate.clear()
+    win = shown(open_window, clips(folder, *(f"{c}.mp4" for c in "abcdef")), recursive=False)
+    overlay = info_on(win, "a.mp4")
+    for _ in range(5):
+        win._move_panel(0, 1)
+    described.gate.set()
+    assert wait_for(lambda: "Camera" in keys(overlay))
+    assert plain(row(overlay, "Camera")) == "Camera of f.mp4"
+    assert described.asked == ["a.mp4", "f.mp4"]
+
+
+def test_quitting_waits_for_the_rows_being_read(open_window, folder, described):
+    described.gate.clear()
+    win = shown(open_window, clips(folder, "a.mp4"), recursive=False)
+    info_on(win, "a.mp4")
+    threading.Timer(0.2, described.gate.set).start()
+    assert win.close()
+    assert described.answered == ["a.mp4"]   # a worker still running aborts the exit
+
+
+def test_two_panels_on_videos_both_get_their_rows(open_window, folder, described):
+    win = shown(open_window, clips(folder, "a.mp4", "b.mp4"), recursive=False)
+    press(win, Qt.Key.Key_2, "2")
+    overlays = []
+    for slot, name in enumerate(("a.mp4", "b.mp4")):
+        win._set_active(slot)
+        overlays.append(info_on(win, name))
+    assert wait_for(lambda: all("Camera" in keys(o) for o in overlays))
+    assert [plain(row(o, "File")) for o in overlays] == ["a.mp4", "b.mp4"]
+
+
+def test_a_video_no_tool_can_read_shows_its_size_alone(open_window, folder, monkeypatch):
+    def fails(path):
+        raise RuntimeError
+    monkeypatch.setattr(video, "describe", fails)
+    win = shown(open_window, clips(folder, "a.mp4"), recursive=False)
+    overlay = info_on(win, "a.mp4")
+    assert wait_for(lambda: win._clip_rows)
+    assert keys(overlay) == ["Folder", "File", "Size"] and overlay.isVisible()
+
+
+@pytest.mark.parametrize("sidebar", [False, True])
+def test_a_videos_rows_stay_clear_of_the_seek_bar_in_4_up(open_window, folder, described, sidebar):
+    win = shown(open_window, clips(folder, *(f"{c}.mp4" for c in "abcd")), recursive=False)
+    press(win, Qt.Key.Key_4, "4")
+    if sidebar:
+        with_sidebar(win)
+    overlay = info_on(win, "a.mp4")
+    assert wait_for(lambda: "Camera" in keys(overlay))
+    panel = win._img_panels[win.active_panel]
+    assert panel.bottom_band() > name_band()
+    assert overlay.geometry().bottom() < panel.height() - panel.bottom_band()
     assert not clipped(overlay)
 
 

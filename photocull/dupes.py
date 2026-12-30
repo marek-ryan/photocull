@@ -1,9 +1,10 @@
-"""Find copies of the same photo in a folder.
+"""Find copies of the same photo or video in a folder.
 
 Two kinds: byte-identical files (the usual result of sharing a photo and
 downloading it back), and files that are visually the same picture but
 re-encoded or resized. The first is settled by hashing, the second by the
-perceptual fingerprints already computed for grouping.
+perceptual fingerprints already computed for grouping. Videos only ever match
+byte for byte.
 """
 
 import hashlib
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import similar
+from . import media, similar
 
 CHUNK = 65536
 NEAR_DISTANCE = 4       # fingerprint prefilter
@@ -109,8 +110,10 @@ def find(paths: list[Path], marked: set[Path] | None = None) -> list[list[Path]]
     # Re-encoded copies: the same picture, different bytes. A fingerprint match
     # only means "same scene", which is not enough to mark a file for deletion,
     # so the dimensions have to agree and the thumbnails have to actually match.
+    # A clip and its own trim share a still and a size, so videos stay out of it.
     similar.load_dir(unique)
-    candidates = [p for p in unique if similar.informative(similar.hash_of(p))]
+    candidates = [p for p in unique if not media.is_video_name(p.name)
+                  and similar.informative(similar.hash_of(p))]
     dims = {p: _dimensions(p) for p in candidates}
     pixels: dict[Path, object] = {}
 

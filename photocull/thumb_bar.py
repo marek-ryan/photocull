@@ -4,7 +4,9 @@ from PyQt6.QtCore import Qt, QEvent, QPoint, QRect, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QScrollArea, QToolTip, QWidget
 
+from .clip_badge import paint_badge
 from .loader import ImageLoader, _stamp
+from .media import duration, is_video_name
 from .state import AppState, Mark
 from . import theme
 
@@ -21,6 +23,7 @@ PITCH = CELL_W + SPACING
 
 VIEW_MARGIN = 2   # cells past each edge of the view asked for along with it
 FEED = 6          # decodes kept queued for the rest of the list, about the pool size
+FEED_CLIPS = 3    # the same for videos, which take longer and must not fill the photos' share
 FEED_MS = 30
 FEED_SCAN = 64    # photos one feed looks at, so a long cached or failed stretch never holds up a frame
 
@@ -85,6 +88,9 @@ class _Strip(QWidget):
                 p.drawText(dx + 3, dy + 11, "DEL")
         else:
             p.fillRect(img_x, img_y, THUMB_W, THUMB_H, theme.bg_thumb_cell)
+
+        if is_video_name(path.name):
+            paint_badge(p, QRect(img_x, img_y, THUMB_W, THUMB_H), duration(path))
 
         mark = bar._marks.get(path)
         if mark == Mark.SELECT_A:
@@ -173,7 +179,7 @@ class ThumbBar(QScrollArea):
         # The view asks for its own cells as it paints; the feeder works
         # through the rest of the list, nearest the view first, a few at a
         # time, so whatever comes into view next never waits behind them.
-        self._queue: list[Path] = []
+        self._queues: dict[bool, list[Path]] = {False: [], True: []}   # photos, videos
         self._asked: set[Path] = set()
         # Bumped whenever the view or the list changes. The view's asks carry
         # it as their priority, so the newest view starts ahead of older ones.
@@ -327,13 +333,14 @@ class ThumbBar(QScrollArea):
         wait as room frees up."""
         view = self._in_view()
         around = self._in_view(VIEW_MARGIN)
-        cap = FEED + len(around)
+        caps = {False: FEED + len(around), True: FEED_CLIPS + len(around)}
         self._waiting = False
         for idx in [*view, *(i for i in around if i not in view)]:
             path = self._paths[idx]
             if path in self._thumbs or self._from_cache(path):
                 continue
-            if self.loader.thumbs_in_flight() < cap:
+            video = is_video_name(path.name)
+            if self.loader.thumbs_in_flight(video) < caps[video]:
                 self.loader.request_thumbnail(path, self._epoch)
             else:
                 self._waiting = True
@@ -363,10 +370,19 @@ class ThumbBar(QScrollArea):
                     if p not in self._thumbs and p not in self._asked]
             # Popped from the end: the view, then nearest the middle of it.
             todo.sort(key=lambda i: (i in view, -abs(i - mid)))
-            self._queue = [self._paths[i] for i in todo]
+            self._queues = {False: [], True: []}
+            for i in todo:
+                self._queues[is_video_name(self._paths[i].name)].append(self._paths[i])
+        self._feed_from(False, FEED)
+        self._feed_from(True, FEED_CLIPS)
+        if not any(self._queues.values()) and not self._waiting:
+            self._feeder.stop()
+
+    def _feed_from(self, videos: bool, most: int) -> None:
+        queue = self._queues[videos]
         looked = 0
-        while self._queue and looked < FEED_SCAN and self.loader.thumbs_in_flight() < FEED:
-            path = self._queue.pop()
+        while queue and looked < FEED_SCAN and self.loader.thumbs_in_flight(videos) < most:
+            path = queue.pop()
             looked += 1
             if path in self._thumbs or path in self._asked or path not in self._at:
                 continue
@@ -374,8 +390,6 @@ class ThumbBar(QScrollArea):
             # until the next rebuild.
             self._asked.add(path)
             self._fetch(path)
-        if not self._queue and not self._waiting:
-            self._feeder.stop()
 
     # ── selection ─────────────────────────────────────────────────────────────
 

@@ -1,7 +1,52 @@
-from photocull import settings
+import sys
+
+import pytest
+
+from photocull import cli, settings
 from photocull.cli import _last_state, _reopen_dir, _target
 
 from conftest import save_photo, scene
+
+
+@pytest.fixture
+def launch(monkeypatch):
+    """Runs main() on the given arguments with no app, window or socket, and
+    returns the state and photo index the window would open on."""
+    opened = []
+
+    class App:
+        aboutToQuit = type("Sig", (), {"connect": lambda *_: None})()
+
+        def __init__(self, _argv): pass
+        def setOrganizationName(self, _): pass
+        def setApplicationName(self, _): pass
+        def exec(self): return 0
+
+    class Window:
+        def __init__(self, state, _loader, initial_idx=0):
+            opened.append((state, initial_idx))
+        load_path_str = bring_forward = show = lambda *_: None
+
+    class Server:
+        open_path = raise_window = type("Sig", (), {"connect": lambda *_: None})()
+        start = stop = lambda *_: None
+
+    monkeypatch.setattr(cli, "try_send", lambda *_: False)
+    monkeypatch.setattr(cli, "QApplication", App)
+    monkeypatch.setattr(cli, "MainWindow", Window)
+    monkeypatch.setattr(cli, "IPCServer", Server)
+    monkeypatch.setattr(cli, "ImageLoader", lambda: None)
+    monkeypatch.setattr(settings, "set_last_dir", lambda *_: None)
+    monkeypatch.setattr(settings, "load_persisted", lambda: None)
+    monkeypatch.setattr(cli._theme, "load_persisted", lambda: None)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["photocull", *map(str, args)])
+        with pytest.raises(SystemExit) as done:
+            cli.main()
+        assert done.value.code == 0
+        return opened[-1]
+    return run
 
 
 def test_nothing_stored_means_nothing_to_reopen():
@@ -77,42 +122,20 @@ def test_r_with_a_missing_path_opens_the_current_folder_flat(folder, monkeypatch
     assert _target(["-r", "."]) == (folder, None, True)
 
 
-def test_a_named_folder_with_photos_only_below_opens_in_the_browser(folder, monkeypatch, capsys):
-    import sys
-    import pytest
-    from photocull import cli
-
+def test_a_named_folder_with_photos_only_below_opens_in_the_browser(folder, launch, capsys):
     (folder / "round-1").mkdir()
     save_photo(scene(1), folder / "round-1" / "a.png")
-    opened = []
+    st, _ = launch(folder)
+    assert "No supported images" not in capsys.readouterr().out
+    assert st.directory == folder and st.images == []
 
-    class App:
-        aboutToQuit = type("Sig", (), {"connect": lambda *_: None})()
 
-        def __init__(self, _argv): pass
-        def setOrganizationName(self, _): pass
-        def setApplicationName(self, _): pass
-        def exec(self): return 0
-
-    class Window:
-        def __init__(self, state, _loader, initial_idx=0):
-            opened.append(state)
-        load_path_str = bring_forward = show = lambda *_: None
-
-    class Server:
-        open_path = raise_window = type("Sig", (), {"connect": lambda *_: None})()
-        start = stop = lambda *_: None
-
-    monkeypatch.setattr(sys, "argv", ["photocull", str(folder)])
-    monkeypatch.setattr(cli, "try_send", lambda *_: False)
-    monkeypatch.setattr(cli, "QApplication", App)
-    monkeypatch.setattr(cli, "MainWindow", Window)
-    monkeypatch.setattr(cli, "IPCServer", Server)
-    monkeypatch.setattr(cli, "ImageLoader", lambda: None)
-    monkeypatch.setattr(settings, "set_last_dir", lambda *_: None)
-    monkeypatch.setattr(settings, "load_persisted", lambda: None)
-    monkeypatch.setattr(cli._theme, "load_persisted", lambda: None)
-    with pytest.raises(SystemExit) as done:
-        cli.main()
-    assert done.value.code == 0 and "No supported images" not in capsys.readouterr().out
-    assert opened[0].directory == folder and opened[0].images == []
+def test_a_video_named_while_videos_are_hidden_shows_them_again(folder, clip, launch, monkeypatch):
+    photo, video = save_photo(scene(1), folder / "a.jpg"), clip("b.mp4")
+    monkeypatch.setattr(settings, "show_videos", False)
+    st, _ = launch(photo)
+    assert st.images == [photo] and not settings.show_videos
+    for args in ((video,), (video, photo)):
+        monkeypatch.setattr(settings, "show_videos", False)
+        st, idx = launch(*args)
+        assert settings.show_videos and st.images[idx] == video and photo in st.images
