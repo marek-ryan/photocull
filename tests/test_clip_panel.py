@@ -114,6 +114,18 @@ def test_the_same_clip_again_keeps_the_frame_the_zoom_and_the_time(panel, path):
     assert panel.is_zoomed and panel._pan_x == 30 and panel.clip_position == 4000
 
 
+def test_a_clip_written_over_keeps_its_picture_until_the_new_still(panel, path):
+    panel.set_clip_frame(filled(GREEN))
+    panel.set_clip_clock(4000, 10_000)
+    panel.set_clip_playing(True)
+    panel.restart_clip()
+    assert panel.is_clip and panel.current_path == path and panel.clip_position == 0
+    panel.set_clip(path, None, 5000)
+    assert beside_glyph(panel) == GREEN
+    panel.set_clip(path, QPixmap.fromImage(filled(BLUE)), None)
+    assert beside_glyph(panel) == BLUE
+
+
 def test_a_frame_keeps_the_zoom_and_the_pan(panel):
     panel.zoom_in()
     panel.pan(30, 0)
@@ -179,13 +191,11 @@ def test_a_click_on_the_picture_counts_on_release(panel, said, zoomed):
     assert said == ["click"]
 
 
-def test_the_click_that_activates_the_panel_does_not_play(panel, said):
+def test_the_click_that_activates_the_panel_counts_too(panel, said):
     panel.set_active(False)
-    panel.panel_clicked.connect(lambda: panel.set_active(True))
+    panel.panel_clicked.connect(lambda: said.append("active"))
     click(panel)
-    assert said == []
-    click(panel)
-    assert said == ["click"]
+    assert said == ["active", "click"]
 
 
 def test_a_drag_from_the_picture_takes_the_file_out(panel, said, path):
@@ -267,3 +277,23 @@ def test_zooming_in_and_back_out_ends_at_fit(panel):
     for _ in range(5):
         panel.zoom_out()
     assert not panel.is_zoomed
+
+
+@pytest.mark.parametrize("lost", ["pressed again", "hidden"])
+def test_a_seek_bar_press_whose_release_was_lost_moves_nothing_later(panel, said, lost):
+    panel.show()
+    mouse(panel, "press", on_bar(panel, 0.5))
+    if lost == "hidden":
+        panel.hide()
+        panel.show()
+    else:
+        mouse(panel, "press", MIDDLE)
+    said.clear()
+    mouse(panel, "move", MIDDLE + QPoint(2, 0))
+    assert said == []
+
+
+@pytest.mark.parametrize("ms, now, total", [(0, "0:00", "0:01"), (400, "0:00", "0:01"), (1000, "0:01", "0:01")])
+def test_the_first_second_reads_zero_and_the_length_never_does(panel, ms, now, total):
+    panel.set_clip_clock(ms, max(ms, 600))
+    assert panel._bar_geometry()[2:] == (now, f" / {total}")

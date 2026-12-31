@@ -97,7 +97,7 @@ The steps below name only the main keys. `?` shows every binding and `/` searche
 
 A video shows a still with its length until you play it. These keys work in the image view and in preview mode:
 
-- `;` or a click on the picture plays and pauses.
+- `;` or a click on the picture plays and pauses, in any panel with the first click.
 - Left / Right seek 5 s, Shift+Left / Shift+Right 30 s. Zoomed in, the arrows pan.
 - `,` / `.` step one frame back or forward.
 - The bar at the bottom of the panel seeks on click or drag.
@@ -107,7 +107,7 @@ A video shows a still with its length until you play it. These keys work in the 
 ## Limits
 
 - Bursts only join neighbors in the current sort order, so a burst split by another photo shows as two bursts.
-- 4K60 video plays at about 30 fps.
+- 4K shows at up to about 30 fps.
 - One video plays at a time.
 - Videos can't be rotated.
 

@@ -1,5 +1,5 @@
 """Videos among the photos in the window: when one plays, pauses and is let
-go of, and the keys that drive it. Real clips, muted, so no sound is opened."""
+go of, and the keys that drive it. Real clips, muted, and no sound device."""
 
 import os
 import time
@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer
-from PyQt6.QtGui import QKeyEvent, QMouseEvent
+from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPixmap
 from PyQt6.QtWidgets import QApplication
 
 from photocull import player as player_module
-from photocull import session, settings, window as window_module
+from photocull import session, settings, video, window as window_module
 from photocull.state import Mark
 
 from conftest import cache_thumb, save_clip, save_photo, scene
@@ -109,13 +109,13 @@ def start(win, name: str = "b.mp4") -> None:
 
 # ── still first ───────────────────────────────────────────────────────────────
 
-def test_a_video_opens_ahead_but_stays_a_still(win, files):
+def test_landing_on_a_video_shows_its_still_and_opens_nothing(win, files):
     land(win, "b.mp4")
     panel = win._img_panels[0]
-    assert panel.is_clip and win._player is None
-    assert wait_for(lambda: win._player is not None and win._player.duration)
-    idle(0.2)
-    assert not playing(win) and panel._frame is None and panel.clip_position == 0
+    assert wait_for(lambda: win.loader.get_full(files / "b.mp4") is not None or not video.available())
+    idle(REST + 0.1)
+    assert panel.is_clip and panel._frame is None and panel.clip_position == 0
+    assert win._player is None and not holds_open(files / "b.mp4")
 
 
 def test_running_past_videos_opens_none(win):
@@ -141,16 +141,17 @@ def test_a_photo_has_no_video_keys(win):
     assert win._player is None and settings.muted
 
 
-def test_a_click_plays_only_on_the_panel_already_active(win):
+def test_the_first_click_on_another_panel_plays_and_makes_it_active(win):
     land(win, "b.mp4")
     press(win, K.Key_2, text="2")
+    land(win, "d.mp4", 1)
     win._set_active(0)
     click(win._img_panels[1])
-    assert win.active_panel == 1 and not playing(win)
-    click(win._img_panels[1])
-    assert playing(win)
+    assert win.active_panel == 1 and playing(win) and win._player.path.name == "d.mp4"
     click(win._img_panels[1])
     assert not playing(win)
+    click(win._img_panels[0])
+    assert win.active_panel == 0 and playing(win) and win._player.path.name == "b.mp4"
 
 
 # ── moving in a video ─────────────────────────────────────────────────────────
@@ -252,6 +253,7 @@ def test_a_rename_keeps_the_place_and_the_frame(win, files, loads):
     start(win)
     press(win, K.Key_F2)
     assert not playing(win)   # the prompt takes every key, ; too
+    idle(0.2)   # a frame on its way at the pause still shows
     panel = win._img_panels[0]
     at, frame = panel.clip_position, panel._frame
     win._rename_photo(files / "b.mp4", "z.mp4")
@@ -355,10 +357,95 @@ def test_the_file_is_let_go_of_before_an_operation(win, files, tmp_path, monkeyp
         assert not path.exists() and shown(win) == "c.jpg"
 
 
-def test_quitting_lets_go_of_the_file(win, files):
+@pytest.mark.parametrize("move, taken", [(True, False), (True, True), (False, False)])
+def test_a_drag_that_may_move_the_file_lets_go_of_it_first(
+        win, files, loads, tmp_path, monkeypatch, move, taken):
+    path, during = files / "b.mp4", []
+
+    class Drag:
+        def __init__(self, _source): pass
+        setMimeData = setPixmap = setHotSpot = lambda *_: None
+
+        def exec(self, *_):
+            win._clip_look.start()
+            idle(REST + 0.2)
+            during.append((holds_open(path), playing(win)))
+            if taken:
+                path.rename(tmp_path / path.name)
+
+    monkeypatch.setattr(window_module, "QDrag", Drag)
     start(win)
-    win.close()
-    assert not holds_open(files / "b.mp4")
+    panel = win._img_panels[0]
+    at = panel.clip_position
+    win._drag_out(panel, path, SHIFT if move else NONE)
+    assert during == [(not move, not move)]
+    idle(REST + 0.2)
+    if taken:
+        assert wait_for(lambda: shown(win) == "c.jpg") and loads == ["b.mp4"]
+    elif move:
+        assert not holds_open(path) and loads == ["b.mp4"]
+        assert at <= panel.clip_position < at + 200
+        press(win, K.Key_Semicolon, text=";")   # it goes on from there
+        assert playing(win) and wait_for(lambda: panel.clip_position > at + 200)
+    else:
+        assert loads == ["b.mp4"] and panel.clip_position > at
+
+
+def test_a_file_written_over_keeps_its_picture_until_the_new_still(win, files):
+    start(win)
+    old = win._img_panels[0]._frame.size()
+    save_clip(files / "b.mp4", "silent")
+    win._files_rewritten([files / "b.mp4"])
+    panel = win._img_panels[0]
+    assert panel._picture().size() == old
+    still = QPixmap(64, 48)
+    win._on_full_ready(files / "b.mp4", still)
+    win._refresh_panel(0)
+    assert panel._picture().size() == still.size()
+
+
+@pytest.mark.parametrize("act", ["play", "seek", "step", "click", "seek bar"])
+def test_no_video_opens_while_a_file_operation_runs(win, loads, act):
+    start(win)
+    win._free_clip([win._img_panels[0].current_path])
+    loads.clear()
+    win._ops_busy = True
+    panel = win._img_panels[0]
+    line = panel._bar_geometry()[1]
+    {"play": lambda: press(win, K.Key_Semicolon, text=";"),
+     "seek": lambda: press(win, K.Key_Right),
+     "step": lambda: press(win, K.Key_Period, text="."),
+     "click": lambda: click(panel),
+     "seek bar": lambda: click(panel, line.center().toPoint())}[act]()
+    assert loads == [] and flashed(win) == "A file operation is still running."
+    win._ops_busy = False
+    press(win, K.Key_Semicolon, text=";")
+    assert playing(win) and loads == ["b.mp4"]
+
+
+def test_a_video_already_open_still_pauses_while_a_file_operation_runs(win, loads):
+    start(win)
+    win._ops_busy = True
+    press(win, K.Key_Semicolon, text=";")
+    win._ops_busy = False
+    assert not playing(win) and loads == ["b.mp4"]
+
+
+def test_quitting_lets_go_of_the_file_then_stops_the_loader(win, files, monkeypatch):
+    held, shutdown = [], win.loader.shutdown
+    monkeypatch.setattr(win.loader, "shutdown",
+                        lambda: (held.append(holds_open(files / "b.mp4")), shutdown()))
+    start(win)
+    assert win.close()
+    assert held == [False]
+
+
+def test_a_canceled_quit_keeps_the_loader(win, files, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(win.loader, "shutdown", lambda: stopped.append(True))
+    win.state.toggle_delete(files / "a.jpg")
+    QTimer.singleShot(50, lambda: QApplication.activeModalWidget().escapeButton().click())
+    assert not win.close() and stopped == []
 
 
 # ── pauses ────────────────────────────────────────────────────────────────────
@@ -471,6 +558,30 @@ def test_preview_mode_plays_the_picture_side(win):
     assert shown(win, 1) == "c.jpg" and not playing(win)
 
 
+@pytest.mark.parametrize("fullscreen", [False, True])
+def test_a_click_on_the_preview_plays_at_once(win, fullscreen):
+    press(win, K.Key_P, text="p")
+    press(win, K.Key_L, text="l")
+    if fullscreen:
+        press(win, K.Key_F, text="f")
+    click(win._img_panels[1])
+    assert playing(win) and win._player.path.name == "b.mp4"
+
+
+@pytest.mark.parametrize("fullscreen", [False, True])
+def test_enter_leaves_the_preview_on_the_file_in_view(win, files, fullscreen):
+    press(win, K.Key_P, text="p")
+    press(win, K.Key_L, text="l")
+    if fullscreen:
+        press(win, K.Key_F, text="f")
+    press(win, K.Key_Return)
+    assert not win._preview_mode and shown(win) == "b.mp4"
+    assert not win._stacks[0].isHidden() and win._stacks[0].currentWidget() is win._img_panels[0]
+    press(win, K.Key_L, text="l")
+    press(win, K.Key_X, text="x")
+    assert shown(win) == "c.jpg" and win.state.marked() == [files / "c.jpg"]
+
+
 # ── zv ────────────────────────────────────────────────────────────────────────
 
 def test_zv_hides_the_videos_and_brings_them_back(win, files):
@@ -495,6 +606,41 @@ def test_zv_on_a_playing_video_lets_go_and_lands_on_the_next_photo(win, files):
     press(win, K.Key_Z, text="z")
     press(win, K.Key_V, text="v")
     assert win.state.is_delete(files / "b.mp4")   # the mark was kept meanwhile
+
+
+@pytest.mark.parametrize("key, name", [("v", "b.mp4"), ("h", ".x.jpg")])
+def test_an_undo_does_not_list_what_is_hidden_and_keeps_its_marks(win, files, tmp_path, monkeypatch, key, name):
+    monkeypatch.setattr(settings, "show_hidden", False)
+    if name == ".x.jpg":
+        save_photo(scene(9), files / name)
+        press(win, K.Key_Z, text="z")
+        press(win, K.Key_H, text="h")
+    path = files / name
+    win.state.toggle_delete(path)
+    win.state.toggle_select(path, Mark.SELECT_A)
+    win._execute_file_op(tmp_path, "move", Mark.SELECT_A)
+    assert wait_for(lambda: not win._ops_busy) and not path.exists()
+
+    def toggle():
+        press(win, K.Key_Z, text="z")
+        press(win, getattr(K, f"Key_{key.upper()}"), text=key)
+
+    toggle()
+    press(win, K.Key_U, CTRL)
+    assert wait_for(lambda: not win._ops_busy)
+    assert path.exists() and path not in win.state.images
+    toggle()
+    assert path in win.state.images
+    assert win.state.is_delete(path) and win.state.get_selection(Mark.SELECT_A) == [path]
+
+
+def test_a_video_landing_while_hidden_is_not_listed(win, files):
+    settings.set_show_videos(False)
+    win._rescan(win._open_of(win.state))
+    new = save_clip(files / "new.mp4"), save_photo(scene(9), files / "new.jpg")
+    assert win._land_in_open([new[0]], set(), skip=None) == []
+    assert win._land_in_open(list(new), set(), skip=None) == [win._open_of(win.state)]
+    assert new[1] in win.state.images and new[0] not in win.state.images
 
 
 def test_zv_works_from_the_browser(win):

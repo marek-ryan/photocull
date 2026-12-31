@@ -1,5 +1,5 @@
 """The video player, on real clips: loading, playing, seeking, stepping, and
-letting go of the file. Nothing here opens an audio device."""
+letting go of the file. conftest leaves no audio device to be found."""
 
 import os
 import time
@@ -119,6 +119,22 @@ def test_play_on_the_last_frame_starts_over_too(player, heard, clip):
     assert player.playing and heard.clocks[0][0] < 400
 
 
+@pytest.mark.parametrize("name, kind, end", [("a.mp4", "turned", 2000), ("a.webm", "endless", 1000)])
+def test_play_on_a_clip_reopened_at_its_end_starts_over(player, heard, clip, name, kind, end):
+    player.load(clip(name, kind), end)
+    player.play()
+    assert wait_for(lambda: len(heard.clocks) > 3 and player.position > 100)
+    assert player.playing and player.position < 900
+
+
+def test_a_seek_to_the_end_after_play_stays_there_when_the_clip_opens(player, heard, clip):
+    player.load(clip("a.mp4", "turned"), 1000)
+    player.play()
+    player.seek(99_999)
+    assert wait_for(lambda: heard.playing == [True, False])
+    assert min(pos for pos, _ in heard.clocks) > 1500
+
+
 def test_play_before_the_clip_is_open_starts_it_when_it_is(player, heard, clip):
     player.load(clip())
     player.play()
@@ -215,6 +231,46 @@ def test_a_seek_past_the_last_picture_backs_off_to_one(player, heard, clip):
     assert not player.playing and player.position < 2000
 
 
+@pytest.mark.parametrize("target", [1700, 2300, 99_999])
+def test_a_paused_seek_to_where_only_sound_is_left_shows_the_last_frame(player, heard, clip, target):
+    opened(player, clip("a.mp4", "tail"))   # its sound goes on 2 s longer
+    player.seek(300)
+    landed(player, heard)
+    player.seek(target)
+    assert wait_for(lambda: player._last is not None, 10)
+    settle()
+    assert player._times[0] == 900_000 and player.position == 950
+    assert heard.clocks[-1] == (950, player.duration)
+    player.step(-1)
+    landed(player, heard)
+    assert player._times[0] == 800_000
+
+
+def test_a_seek_from_the_search_for_the_last_frame_wins(player, heard, clip):
+    opened(player, clip("a.mp4", "tail"))
+    player.seek(2500)
+    assert wait_for(lambda: player._blank is not None)
+    player.seek(200)
+    assert wait_for(lambda: player._sent is None and player._wanted is None)
+    settle(300)
+    assert player.position == 200 and player._times[0] == 200_000
+
+
+def test_a_clip_without_a_length_has_one_once_it_ended(player, heard, clip):
+    player.load(clip("a.webm", "endless"))
+    player.play()
+    assert wait_for(lambda: heard.playing == [True, False])
+    settle()
+    assert (player.position, player.duration) == (1000, 1000)
+    assert heard.clocks[-1] == (1000, 1000)
+    player.nudge(-300)
+    landed(player, heard)
+    assert player.position == 700
+    player.nudge(5000)
+    landed(player, heard)
+    assert player._times[0] == 900_000
+
+
 def test_nudges_add_up_while_the_first_is_still_landing(player, clip):
     opened(player, clip("a.mp4", "turned"))
     for _ in range(3):
@@ -249,6 +305,7 @@ def test_a_seek_while_playing_goes_on_from_there(player, heard, clip):
 
 def test_a_clip_can_be_opened_where_it_was_left(player, heard, clip):
     opened(player, clip("a.mp4", "turned"), 1250)
+    assert wait_for(lambda: heard.frames)
     assert player.position == 1250 and not player.playing
     assert len(heard.frames) == 1
     assert player._times[0] == 1_200_000
@@ -316,19 +373,73 @@ def test_a_failure_of_a_clip_already_left_is_not_reported(player, heard, folder,
     assert heard.failures == []
 
 
-def test_a_muted_player_opens_no_audio_device(player, heard, clip):
+@pytest.mark.parametrize("muted", [True, False])
+def test_the_sound_is_there_before_the_clip_even_muted(player, clip, monkeypatch, muted):
+    """Added to a clip already loaded it threw the clock seconds ahead."""
+    had = []
+    qt = player_module._multimedia()
+    real = qt.QMediaPlayer.setSource
+
+    class Player(qt.QMediaPlayer):
+        def setSource(self, url):
+            sound = self.audioOutput()
+            had.append(sound is not None and sound.isMuted())
+            real(self, url)
+
+    monkeypatch.setattr(qt, "QMediaPlayer", Player)
+    player.set_muted(muted)
+    player.load(clip("a.mp4", "turned"))
+    assert had == [muted] and player._player.audioOutput() is not None
+
+
+def test_mute_works_while_it_plays(player, heard, clip):
     opened(player, clip("a.mp4", "turned"))
     player.play()
     assert wait_for(lambda: heard.frames)
-    assert player._sound is None
-
-
-def test_a_clip_without_sound_opens_no_audio_device(player, heard, clip):
+    sound = player._player.audioOutput()
     player.set_muted(False)
-    opened(player, clip())
+    assert not sound.isMuted()
+    player.set_muted(True)
+    assert sound.isMuted() and player.playing and player._player.audioOutput() is sound
+
+
+def test_a_clip_with_sound_plays_without_an_audio_device(player, heard, clip):
+    assert player_module._multimedia().QMediaDevices.defaultAudioOutput().isNull()
+    player.set_muted(False)
+    opened(player, clip("a.mp4", "turned"))
     player.play()
-    assert wait_for(lambda: heard.frames)
-    assert player._sound is None
+    assert wait_for(lambda: player.position > 500 and len(heard.frames) > 3)
+
+
+def test_a_frame_that_cannot_be_mapped_is_skipped(player, heard, clip):
+    opened(player, clip())
+    qt = player_module._multimedia()
+
+    class Unmappable(qt.QVideoFrame):
+        def map(self, _mode):
+            return False
+
+        def toImage(self):
+            raise AssertionError("crashes Qt")
+
+    player._latest = Unmappable()
+    player._show()
+    assert heard.frames == []
+    player.seek(300)
+    landed(player, heard)
+    assert len(heard.frames) == 1
+
+
+@pytest.mark.parametrize("chosen", [None, "vaapi"])
+def test_a_decoder_chosen_in_the_environment_is_kept(monkeypatch, chosen):
+    names = "QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"
+    for name in names:
+        monkeypatch.setenv(name, chosen or "")
+        if chosen is None:
+            monkeypatch.delenv(name)
+    player_module._multimedia.__wrapped__()
+    ours = "cuda,vaapi", ","
+    assert [os.environ[name] for name in names] == [chosen or own for own in ours]
 
 
 def test_without_qtmultimedia_a_load_says_what_is_missing(player, heard, clip, monkeypatch):

@@ -290,7 +290,7 @@ def _entry_time(entry: Entry) -> float | None:
         return None
     if not entry.is_dir:
         return st.st_mtime
-    newest = _newest_photo(entry.path, st.st_mtime_ns, settings.show_hidden)
+    newest = _newest_photo(entry.path, st.st_mtime_ns, settings.show_hidden, settings.show_videos)
     return st.st_mtime if newest is None else newest
 
 
@@ -302,9 +302,10 @@ def folder_mtime(path: Path) -> float:
 
 
 @lru_cache(maxsize=4096)
-def _newest_photo(path: Path, mtime_ns: int, show_hidden: bool) -> float | None:
+def _newest_photo(path: Path, mtime_ns: int, show_hidden: bool,
+                  show_videos: bool) -> float | None:
     """mtime of the newest photo directly in path. The folder's own mtime and
-    the hidden files setting key out stale entries; a photo rewritten in place
+    the two settings key out stale entries; a photo rewritten in place
     moves neither, so its folder keeps the old time until an entry comes or goes."""
     newest = None
     try:
@@ -1592,8 +1593,12 @@ class _BrowserBase(QWidget):
         self._render()
         if view[1] == -1:
             self._list_pane().restore_view(view)   # scrolled by hand: it stays put
-        if self._finding and self._search.index.hidden != settings.show_hidden:
-            self._open_find(self._search.query)
+        index = self._finder.index
+        if index is not None and (index.hidden, index.videos) != (settings.show_hidden, settings.show_videos):
+            if self._finding:
+                self._open_find(self._search.query)
+            else:
+                self._finder.stop()   # a walk still running would mix the two settings
         self._update_watch()
 
     def renamed(self, old: Path, new: Path) -> None:

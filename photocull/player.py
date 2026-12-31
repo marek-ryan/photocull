@@ -8,13 +8,14 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from PyQt6.QtCore import QElapsedTimer, QObject, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QElapsedTimer, QObject, QSize, Qt, QTimer, QUrl, pyqtSignal
 
 _FULL_HD = 1920 * 1088
 _BIG_PAINT_MS = 33      # frames above 1080p take about 20 ms each to convert
 _SEEK_LOST_MS = 1000
 _NEAR_US = 250_000      # frames further from a jump's target are from before it
-_BACK_MS = (60, 100, 240)   # steps back where the sound outlasts the picture
+_EMPTY_MS = 10          # a clip's end is told just after the empty frame it sends
+_CLOSE_MS = 10          # shorter than a frame
 _NO_QT = "Playing videos needs qt6-multimedia"
 
 
@@ -56,10 +57,10 @@ class ClipPlayer(QObject):
         self._paint.timeout.connect(self._show)
         self._since_paint = QElapsedTimer()
         self._since_paint.start()
+        self._empty = True   # the sink holds no frame
         self._late = QTimer(self)
         self._late.setSingleShot(True)
-        self._late.setInterval(_SEEK_LOST_MS)
-        self._late.timeout.connect(self._seek_over)
+        self._late.timeout.connect(self._seek_lost)
         self._reset()
 
     def _reset(self) -> None:
@@ -73,7 +74,11 @@ class ClipPlayer(QObject):
         self._wanted: int | None = None   # the next seek, only the latest is kept
         self._sent: int | None = None     # the one Qt is working on
         self._last: int | None = None     # last ms with a picture, once known
-        self._backed_off = 0
+        self._restart = False             # play was asked before the length was known
+        self._unseen: int | None = None   # a seek's target while its own frame is missing
+        self._blank: int | None = None    # looking for the last picture: none from here on
+        self._seen: int | None = None     # and one up to here
+        self._back = 0
         self._latest = None               # newest QVideoFrame
         self._times: tuple[int, int] | None = None   # its start and end in µs
 
@@ -117,7 +122,9 @@ class ClipPlayer(QObject):
             return
         self._acted = True
         if self._at_end():
+            self._blank = None
             self._wanted = 0
+        self._restart = not self._ready
         self._set_playing(True)
         if self._ready:
             if self._wanted is not None and self._sent is None:
@@ -137,6 +144,8 @@ class ClipPlayer(QObject):
         if self._path is None:
             return
         self._acted = True
+        self._restart = False
+        self._blank = None
         self._wanted = self._clamped(ms)
         if self._ready and self._sent is None:
             self._send()
@@ -160,8 +169,6 @@ class ClipPlayer(QObject):
         self._muted = muted
         if self._sound is not None:
             self._sound.setMuted(muted)
-        elif self._playing and self._ready:
-            self._open_sound()
 
     def release(self) -> None:
         """Let go of the clip. Its file is closed when this returns."""
@@ -184,6 +191,17 @@ class ClipPlayer(QObject):
         self._player = qt.QMediaPlayer(self)
         self._sink = qt.QVideoSink(self)
         self._player.setVideoSink(self._sink)
+        # Before any clip: on one already loaded the clock jumps seconds ahead
+        # and the picture stands still until it is caught up.
+        self._sound = qt.QAudioOutput(self)
+        self._sound.setMuted(self._muted)
+        # Qt's audio thread cuts its link to the output holding a lock, and PyQt
+        # then takes the GIL to look for a Python disconnectNotify. The window's
+        # thread, holding the GIL, may want that lock: a release froze for good.
+        # PyQt looks only once per object, so have it look now.
+        self._sound.mutedChanged.connect(self.pause)
+        self._sound.mutedChanged.disconnect(self.pause)
+        self._player.setAudioOutput(self._sound)
         self._sink.videoFrameChanged.connect(self._on_frame)
         self._player.mediaStatusChanged.connect(self._on_status)
         # Queued: whoever hears of the failure may release the player at once.
@@ -195,20 +213,10 @@ class ClipPlayer(QObject):
             self.playing_changed.emit(playing)
 
     def _start(self) -> None:
-        self._open_sound()
-        self._player.play()
-
-    def _open_sound(self) -> None:
-        """Only for a clip that is heard, on the device that is the default now."""
-        if self._muted or not self._player.hasAudio():
-            return
-        qt = _multimedia()
-        if self._sound is None:
-            self._sound = qt.QAudioOutput(self)
-            self._player.setAudioOutput(self._sound)
-        device = qt.QMediaDevices.defaultAudioOutput()
+        device = _multimedia().QMediaDevices.defaultAudioOutput()
         if self._sound.device() != device:
             self._sound.setDevice(device)
+        self._player.play()
 
     def _span(self) -> float:
         """Length of a frame in ms, 0 before the first."""
@@ -227,21 +235,83 @@ class ClipPlayer(QObject):
         return max(0, ms if last is None else min(ms, last))
 
     def _at_end(self) -> bool:
-        if self._ended and self._wanted is None and self._sent is None:
+        if self._blank is not None or (self._ended and self._wanted is None and self._sent is None):
             return True
         last = self._last_ms()
         return last is not None and self.position >= last - self._span() / 2
 
     def _send(self) -> None:
         self._sent, self._wanted = self._clamped(self._wanted), None
+        self._unseen = None
         if self._ended:
             self._ended = False
             self._player.pause()   # a stopped player takes no seek
+        if self._empty:   # or a seek to where there is no picture goes untold
+            self._fill_sink()
         self._player.setPosition(self._sent + 1)   # past a frame's edge
-        self._late.start()
+        self._late.start(_SEEK_LOST_MS)
+
+    def _fill_sink(self) -> None:
+        """The sink tells of an empty frame only when it held another before."""
+        qt = _multimedia()
+        rgb = qt.QVideoFrameFormat.PixelFormat.Format_RGBX8888
+        self._sink.blockSignals(True)
+        self._sink.setVideoFrame(qt.QVideoFrame(qt.QVideoFrameFormat(QSize(2, 2), rgb)))
+        self._sink.blockSignals(False)
+        self._empty = False
+
+    def _seek_lost(self) -> None:
+        """The seek's frame never came. Playing, the sound goes on without it."""
+        missed = self._unseen if self._sent is None else self._sent
+        if self._empty and not self._playing and self._wanted is None:
+            self._sent = None
+            self._look_back(missed)
+            return
+        if self._blank is not None and self._wanted is None:
+            self._sent, self._seen = None, missed   # Qt is stuck on a picture there
+            self._look()
+            return
+        self._seek_over()
+        if self._sent is None:
+            self._unseen = missed
+
+    def _look_back(self, missed: int) -> None:
+        """No picture at `missed`, as where the sound outlasts it: find the last
+        one, back in growing steps, then halving what is left."""
+        if self._blank is None:
+            self._seen, self._back = None, round(self._span()) or 33
+        self._blank = missed
+        self._look()
+
+    def _look(self) -> None:
+        if self._seen is None and self._blank > 0:
+            self._wanted = max(0, self._blank - self._back)
+            self._back *= 2
+            self._send()
+        elif self._seen is not None and not self._closed(self._seen):
+            self._wanted = (self._seen + self._blank) // 2
+            self._send()
+        else:
+            found = self._times and self._closed(self._times[1] // 1000)
+            self._blank = None
+            if self._times:
+                self._position = sum(self._times) // 2000
+            if found:
+                self._found_last()
+            self.clock.emit(self._position, self._duration)
+
+    def _closed(self, seen: int) -> bool:
+        """No room for a frame between `seen` and where there are none."""
+        return self._blank - seen <= _CLOSE_MS
+
+    def _found_last(self) -> None:
+        """The newest frame is the clip's last. A file without a stored length
+        gets it from there."""
+        if self._times:
+            self._last = sum(self._times) // 2000
+            self._duration = self._duration or self._times[1] // 1000
 
     def _seek_over(self) -> None:
-        """The seek landed, or its frame never came."""
         self._late.stop()
         if self._sent is not None:
             self._position, self._sent = self._sent, None
@@ -263,6 +333,8 @@ class ClipPlayer(QObject):
             return
         self._ready = True
         self._duration = self._player.duration()
+        if self._playing and self._restart and self._at_end():
+            self._wanted = 0
         if self._wanted is not None:
             self._send()
         if self._playing:
@@ -272,20 +344,24 @@ class ClipPlayer(QObject):
         self.clock.emit(self.position, self._duration)
 
     def _finished(self) -> None:
-        missed, self._sent = self._sent, None
+        missed = self._unseen if self._sent is None else self._sent
+        self._sent = self._unseen = None
         self._late.stop()
         self._ended = True
+        if self._restart and missed is not None:   # at the end of a clip without a length
+            self._restart = False
+            self._wanted = 0
+            self._send()
+            self._start()
+            return
         self._set_playing(False)
-        if self._wanted is None and missed is not None and self._backed_off < len(_BACK_MS):
-            self._last = max(0, missed - _BACK_MS[self._backed_off])
-            self._backed_off += 1
-            self._wanted = self._last
         if self._wanted is not None:
             self._send()
             return
-        if missed is None and self._times:
-            self._last = sum(self._times) // 2000
-        self._backed_off = 0
+        if missed is not None:
+            self._look_back(missed)
+            return
+        self._found_last()
         self._position = self._duration
         self.clock.emit(self._position, self._duration)
 
@@ -306,7 +382,12 @@ class ClipPlayer(QObject):
     def _on_frame(self, frame) -> None:
         # Stopping and the end of a clip send an empty frame. The ones still
         # queued from the clip before arrive ahead of this one's LoadedMedia.
-        if not self._ready or not frame.isValid():
+        self._empty = not frame.isValid()
+        if not self._ready:
+            return
+        if self._empty:
+            if not self._playing and (self._sent is not None or self._unseen is not None):
+                self._late.start(_EMPTY_MS)
             return
         start = frame.startTime()
         times = start, max(start, frame.endTime())
@@ -315,15 +396,25 @@ class ClipPlayer(QObject):
             if self._playing and not times[0] - _NEAR_US <= target <= times[1] + _NEAR_US:
                 return
         self._times = times
+        if self._last is not None and times[0] > self._last * 1000:
+            self._last = None
         if not self._acted:
             return
         landed, self._position = self._sent, sum(times) // 2000
-        if landed is not None:
-            self._backed_off = 0
-            if times[0] <= landed * 1000 < times[1]:
+        if landed is None:
+            self._unseen = None
+        else:
+            here = times[0] <= landed * 1000 < times[1]
+            if here:
                 self._position = landed
             self._sent = None
+            self._restart = False
             self._seek_over()
+            if self._blank is not None:
+                self._seen = times[1] // 1000
+                self._look()
+            elif self._sent is None and not here:
+                self._unseen = landed   # maybe a frame from before the seek
         self._latest = _multimedia().QVideoFrame(frame)   # the argument dies with this slot
         if not self._paint.isActive():
             size = frame.size()
@@ -333,8 +424,12 @@ class ClipPlayer(QObject):
     def _show(self) -> None:
         self._since_paint.restart()
         latest, self._latest = self._latest, None
-        image = latest.toImage() if latest is not None else None
-        if image is None or image.isNull():
+        # toImage crashes on a frame the GPU fails to hand back.
+        if latest is None or not latest.map(_multimedia().QVideoFrame.MapMode.ReadOnly):
+            return
+        latest.unmap()
+        image = latest.toImage()
+        if image.isNull():
             return
         self.frame.emit(image)
         self.clock.emit(self.position, self._duration)

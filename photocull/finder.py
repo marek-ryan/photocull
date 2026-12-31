@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
+from . import settings
 from .state import listed_name
 
 SKIP = ("node_modules", "__pycache__")
@@ -137,6 +138,7 @@ class Index:
     def __init__(self, root: Path, hidden: bool):
         self.root = root
         self.hidden = hidden
+        self.videos = settings.show_videos   # listed_name goes by it as the walk runs
         self.complete = False
         self.paths: list[str] = []
         self.lows: list[str] = []
@@ -145,6 +147,10 @@ class Index:
         self.names: list[str] = []   # last segment, lowercase
         self.lens: list[int] = []
         self.dirs: list[bool] = []
+
+    @property
+    def key(self) -> tuple[Path, bool, bool]:
+        return self.root, self.hidden, self.videos
 
     def __len__(self) -> int:
         return len(self.paths)
@@ -520,7 +526,7 @@ class Search:
 
 # ── background indexing ───────────────────────────────────────────────────────
 
-_INDEXES: OrderedDict[tuple[Path, bool], Index] = OrderedDict()   # finished walks
+_INDEXES: OrderedDict[tuple[Path, bool, bool], Index] = OrderedDict()   # finished walks
 
 
 class _Signals(QObject):
@@ -578,8 +584,8 @@ class Finder(QObject):
     def open(self, root: Path, hidden: bool) -> Index:
         """The index for root, as complete as it is; a walk of it is started
         unless one is running."""
-        key = (root, hidden)
-        if self.index is None or (self.index.root, self.index.hidden) != key:
+        key = (root, hidden, settings.show_videos)
+        if self.index is None or self.index.key != key:
             self.stop()
             if key in _INDEXES:
                 _INDEXES.move_to_end(key)
@@ -621,8 +627,8 @@ class Finder(QObject):
         if self._fresh is not None:
             self.index, self._fresh = self._fresh, None
         self.index.complete = True
-        _INDEXES[(self.index.root, self.index.hidden)] = self.index
-        _INDEXES.move_to_end((self.index.root, self.index.hidden))
+        _INDEXES[self.index.key] = self.index
+        _INDEXES.move_to_end(self.index.key)
         while len(_INDEXES) > _CACHED:
             _INDEXES.popitem(last=False)
         self.finished.emit()

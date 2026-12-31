@@ -562,6 +562,16 @@ def test_a_folder_s_time_is_read_again_when_its_entries_change(culled, monkeypat
     assert by_time(culled) == ["empty", "old", "new"]
 
 
+def test_a_folder_s_time_leaves_out_hidden_videos(culled, monkeypatch):
+    video = culled / "old" / "a.mp4"
+    video.touch()
+    os.utime(video, (5000, 5000))
+    os.utime(culled / "old", (1000, 1000))
+    assert by_time(culled) == ["old", "new", "empty"]
+    monkeypatch.setattr(settings, "show_videos", False)
+    assert by_time(culled) == ["new", "empty", "old"]
+
+
 def test_the_browser_lists_photos_in_the_order_they_open(browser, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "browser_sort", "mtime")
     monkeypatch.setattr(settings, "date_source", "mtime")

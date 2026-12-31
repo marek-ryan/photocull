@@ -48,14 +48,14 @@ from .rotate import RotateError, rotate_file
 from .share import build_mime, to_clipboard
 from .state import (
     DEFAULT_SORT, AppState, Mark, SortKey, has_images, in_tree, list_folders,
-    list_images, name_taken, trash,
+    list_images, listed_name, name_taken, trash,
 )
 from .thumb_bar import ThumbBar
 
 
 _BANDS = {"folder": "by folder", "date": "by date", "off": "off"}
 _PANEL_BROWSER_MIN = QSize(600, 280)   # a panel this size holds the browser, a full name in view
-_CLIP_REST_MS = 250   # a landing on a video this long opens it, so holding j or k opens none
+_CLIP_REST_MS = 250   # a landing on a video this long gets its sharp still, so holding j or k gets none
 
 
 # ── wording ───────────────────────────────────────────────────────────────────
@@ -67,6 +67,11 @@ def _counted(paths) -> str:
 
 def _any_video(paths) -> bool:
     return any(media.is_video_name(p.name) for p in paths)
+
+
+def _shown(path: Path) -> bool:
+    """Whether zv and zh let the folders list it now."""
+    return listed_name(path.name) and settings.visible(path)
 
 
 def _noun(path: Path) -> str:
@@ -1268,6 +1273,7 @@ class MainWindow(QMainWindow):
         self._history = History()
         self._ops_busy = False
         self._dragging = False
+        self._moving_out = False   # in a drag that lets the other app move the files
         self._leave_watch = LeaveWatch(self)
         self._leave_watch.left.connect(self._on_dragged_away)
         self._gone: set[Path] = set()   # moved away by a drop, view not refreshed yet
@@ -1300,7 +1306,6 @@ class MainWindow(QMainWindow):
 
         self._player: ClipPlayer | None = None   # made for the first video
         self._clip_at: tuple[int, Path] | None = None   # the panel and video it is on
-        self._clip_asked = False   # a key or click wants it, so a failure is told
         self._clip_sigs: list[tuple | None] = [None] * 4   # each panel's video as it was on disk
         self._clip_look = QTimer(self)   # a layout change hides and shows a panel in one call
         self._clip_look.setSingleShot(True)
@@ -1949,7 +1954,7 @@ class MainWindow(QMainWindow):
         if panel.current_path == path and sig not in (None, self._clip_sigs[slot]):
             if self._clip_at == (slot, path):
                 self._release_clip()
-            panel.set_image(path, None)
+            panel.restart_clip()
         self._clip_sigs[slot] = sig or self._clip_sigs[slot]
         still, seconds = self.loader.get_full(path), media.duration(path)
         panel.set_clip(path, still or self.loader.get_thumbnail(path),
@@ -1986,19 +1991,16 @@ class MainWindow(QMainWindow):
         here = slot, self._img_panels[slot].current_path
         if here != self._clip_at:
             self._release_clip()
-            self._clip_at, self._clip_asked = here, False
+            self._clip_at = here
             self._clip_rest.start()
 
     def _clip_rested(self) -> None:
-        """The view rested on a video: get the sharp stills, and open the one
-        in the clip slot so its first play is quick."""
-        if self._ops_busy:
-            self._clip_rest.start()   # it may be about to move or trash the file
-            return
+        """The view rested on a video: get the sharp stills. The video itself
+        opens when it is asked for: each open and close holds the window up for
+        about 0.1 s, too long when stepping through many."""
         for panel in self._img_panels[:self.mode]:
             if panel.is_clip:
                 self.loader.request_full(panel.current_path)
-        self._open_clip()
 
     def _open_clip(self) -> bool:
         """The clip slot's video in the player, from where its panel left off."""
@@ -2018,10 +2020,11 @@ class MainWindow(QMainWindow):
         return self._player.path is not None
 
     def _on_clip(self, act) -> None:
-        """Run a key or click on the video in the clip slot, opened at once if
-        the view has not rested on it yet."""
+        """Run a key or click on the video in the clip slot, which opens it."""
         self._follow_clip()
-        self._clip_asked = True
+        if (self._ops_busy or self._moving_out) and (self._player is None or self._player.path is None):
+            self._flash("A file operation is still running.", 2500)   # maybe on this very file
+            return
         if self._open_clip():
             act(self._player)
 
@@ -2057,9 +2060,7 @@ class MainWindow(QMainWindow):
 
     def _on_clip_failed(self, message: str) -> None:
         self._player.release()
-        if self._clip_asked:   # one that was only opened ahead stays a still
-            self._clip_asked = False
-            self._flash(message, 4000)
+        self._flash(message, 4000)
 
     def _on_clip_clicked(self, slot: int) -> None:
         if slot == self._clip_slot():
@@ -3314,11 +3315,16 @@ class MainWindow(QMainWindow):
             actions |= Qt.DropAction.MoveAction
         self._dragging = True
         self._leave_watch.pause()
+        if move:   # another app moves the files
+            self._moving_out = True
+            self._free_clip(paths)
         try:
             drag.exec(actions, Qt.DropAction.CopyAction)
         finally:
             self._dragging = False
             if move:
+                self._moving_out = False
+                self._clip_look.start()
                 self._leave_watch.watch(paths)
             self._leave_watch.resume()
         self._flash_until = None
@@ -3716,7 +3722,7 @@ class MainWindow(QMainWindow):
             for path in mine:
                 op.carried.pop(st.rel(path), None)   # the record of a file gone from that name
             self._list_landed(mine, st)
-            if mine:
+            if any(_shown(p) for p in mine):
                 took.append(op)
         rewritten = [p for p in over if self._listing(p) is not None]
         if rewritten:
@@ -3738,7 +3744,7 @@ class MainWindow(QMainWindow):
         the full one while a focus is on."""
         shown = st.full_images if st.full_images is not None else st.images
         listed = set(shown)
-        new = [p for p in dict.fromkeys(landed) if p not in listed and st.lists(p)]
+        new = [p for p in dict.fromkeys(landed) if p not in listed and st.lists(p) and _shown(p)]
         if new:
             shown.extend(new)
             self._resort(st.sort_key, st)
@@ -4350,7 +4356,7 @@ class MainWindow(QMainWindow):
             if left:
                 st.remove_images(left)
             listed = set(st.images)
-            here = [p for p in landed if p not in listed and st.lists(p)]
+            here = [p for p in landed if p not in listed and st.lists(p) and _shown(p)]
             if here:
                 st.images.extend(here)
                 if st.full_images is not None:
@@ -4383,9 +4389,16 @@ class MainWindow(QMainWindow):
                 for p in restored:
                     if p in (rec.marked or set()):
                         st.marks[p] = Mark.DELETE
-                if rec.mark and st.selection_count(rec.mark) == 0:
+                pick = rec.mark if rec.mark and st.selection_count(rec.mark) == 0 else None
+                if pick:
                     for p in restored:
-                        st.selections[p] = rec.mark
+                        st.selections[p] = pick
+                for p in (it.src for it in ok if st.lists(it.src) and not _shown(it.src)):
+                    kept = session.record_for(p, Mark.DELETE if p in (rec.marked or ()) else None, pick)
+                    if kept:
+                        op.carried[st.rel(p)] = kept   # for when zv or zh lists it again
+                        op.sig = None
+                        self._touch_session()
             self._refresh_file_selection()
 
         self._update_status()
@@ -4733,6 +4746,9 @@ class MainWindow(QMainWindow):
         self._update_status()
 
     def _confirm_grid(self, slot: int, idx: int | None = None) -> None:
+        if self._preview_mode and slot == 0:
+            self._exit_preview_mode()   # onto the photo under the grid's cursor
+            return
         if idx is None:
             n = len(self.state_for(slot).images)
             idx = min(self._grid_panels[slot].selection, max(n - 1, 0))

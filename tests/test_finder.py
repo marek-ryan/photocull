@@ -471,7 +471,7 @@ def test_a_second_open_is_served_from_the_cache_and_walked_again(qapp, files):
     fresh = again.index
     assert fresh is not first and fresh.complete and done
     assert set(zip(fresh.paths, fresh.dirs)) == VISIBLE - {("src", True)} | {("trips/round-5", True)}
-    assert finder._INDEXES[(files, False)] is fresh
+    assert finder._INDEXES[(files, False, True)] is fresh
 
 
 def test_each_open_of_a_walked_root_walks_it_again(qapp, files):
@@ -512,7 +512,7 @@ def test_a_stopped_walk_again_keeps_the_cached_index(qapp, files, monkeypatch):
     f.open(files, False)
     f.stop()
     settle(f)
-    assert finder._INDEXES[(files, False)] is first and f.index is None
+    assert finder._INDEXES[(files, False, True)] is first and f.index is None
 
 
 def test_showing_hidden_files_walks_again(qapp, files):
@@ -523,6 +523,19 @@ def test_showing_hidden_files_walks_again(qapp, files):
     assert shown is not plain and f.searching
     settle(f)
     assert set(zip(shown.paths, shown.dirs)) == VISIBLE | HIDDEN
+
+
+def test_hiding_the_videos_walks_again(qapp, files, monkeypatch):
+    (files / "trips" / "MVI_2.MOV").touch()
+    f = Finder()
+    f.open(files, False)
+    settle(f)
+    assert "trips/MVI_2.MOV" in f.index.paths
+    monkeypatch.setattr(settings, "show_videos", False)
+    index = f.open(files, False)
+    assert f.searching
+    settle(f)
+    assert set(zip(index.paths, index.dirs)) == VISIBLE
 
 
 def test_the_same_root_keeps_its_running_walk(qapp, files, monkeypatch):
@@ -559,7 +572,7 @@ def test_batches_from_a_replaced_walk_are_dropped(qapp, files, tmp_path, monkeyp
     settle(f)
     assert stale.paths == [] and not stale.complete
     assert fresh.paths == ["other"] and fresh.complete
-    assert list(finder._INDEXES) == [(other, False)]
+    assert list(finder._INDEXES) == [(other, False, True)]
 
 
 def test_a_stopped_walk_is_not_cached(qapp, files):
@@ -826,6 +839,34 @@ def test_hidden_folders_are_found_only_with_hidden_files_shown(browser, tree, mo
     assert found(browser) == [".secret/"]
     send(browser, Qt.Key.Key_Escape)
     assert ".secret" in listed(browser)
+
+
+def test_a_video_toggle_mid_find_finds_again(browser, tree, monkeypatch):
+    (tree / "alpha" / "surf.mp4").touch()
+    find(browser, "surf")
+    assert found(browser) == ["alpha/surf.mp4"]
+    monkeypatch.setattr(settings, "show_videos", False)
+    browser.set_directory(browser._current)   # what the window's video toggle does
+    assert browser._finding and panel(browser)._query == "surf"
+    finish(browser)
+    assert found(browser) == []
+
+
+def test_a_walk_left_running_by_a_closed_find_ends_at_a_video_toggle(browser, tree, monkeypatch):
+    gate = threading.Event()
+
+    def walk(root, hidden, cancel):
+        gate.wait(5)
+        yield [("alpha", True)]
+
+    monkeypatch.setattr(finder, "walk", walk)
+    send(browser, Qt.Key.Key_Slash, "/")
+    send(browser, Qt.Key.Key_Escape)
+    monkeypatch.setattr(settings, "show_videos", False)
+    browser.set_directory(browser._current)
+    gate.set()
+    settle(browser._finder)
+    assert not finder._INDEXES
 
 
 def test_escape_after_a_hidden_toggle_mid_find_puts_the_cursor_back(browser, tree, monkeypatch):

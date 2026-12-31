@@ -124,6 +124,15 @@ class ImagePanel(QWidget):
         self._clip_dur = duration_ms or self._clip_dur
         self.update()
 
+    def restart_clip(self) -> None:
+        """The clip's file was written over: back to its start, on the picture
+        in view until the new still comes."""
+        picture = self._picture()
+        if isinstance(picture, QImage):
+            picture = QPixmap.fromImage(picture)
+        self.set_image(self._path, picture)
+        self._clip = True
+
     def set_clip_frame(self, image: QImage) -> None:
         if self._clip:
             self._frame = image
@@ -358,7 +367,7 @@ class ImagePanel(QWidget):
         pill = QRectF(_NAME_MARGIN, self.height() - _NAME_MARGIN - bar_h,
                       max(0, self.width() - 2 * _NAME_MARGIN), bar_h)
         inner = pill.adjusted(_NAME_PAD_X + _BAR_KNOB, 0, -_NAME_PAD_X, 0)
-        now = media.length_text(self._clip_pos / 1000)
+        now = media.length_text(self._clip_pos // 1000)
         total = " / " + media.length_text(self._clip_dur / 1000) if self._clip_dur else ""
         # Room for the longest position, so the line keeps its length while it plays.
         widest = media.length_text(max(self._clip_pos, self._clip_dur) / 1000)
@@ -436,14 +445,14 @@ class ImagePanel(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            was_active = self._active
+            self._end_press()   # one whose release never came
             self.panel_clicked.emit()
             if self._clip and event.pos().y() >= self._bar_geometry()[0].top():
                 self._bar_press = True
                 self._seek_to(event.pos(), press=True)
                 super().mousePressEvent(event)
                 return
-            self._click = self._clip and was_active
+            self._click = self._clip
             self._press = (event.pos(), self._path) if self._path else None
             self._file_drag = False
             if self._zoom > 1.0:
@@ -486,6 +495,10 @@ class ImagePanel(QWidget):
             if clicked:
                 self.clip_clicked.emit()
         super().mouseReleaseEvent(event)
+
+    def hideEvent(self, event):
+        self._end_press()   # the release goes to whatever shows instead
+        super().hideEvent(event)
 
     def _hold_done(self) -> None:
         if self._drag_start is None or self._press is None:
