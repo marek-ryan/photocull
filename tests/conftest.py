@@ -177,6 +177,7 @@ def open_window(qapp):
         win._stop_work()   # or an event below starts a worker the window doesn't outlive
         win.loader._thumb_pool.waitForDone(10000)
         win.loader._full_pool.waitForDone(10000)
+        win._sound_pool.waitForDone(10000)
         win._leave_watch.clear()
         win._folder_watch.blockSignals(True)
         win._relist_timer.stop()

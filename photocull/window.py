@@ -43,7 +43,7 @@ from .jumps import Jumps, Spot
 from .grid_panel import GridPanel, next_section, section_of, section_title
 from .image_panel import ImagePanel
 from .loader import ImageLoader
-from . import dupes, exif, media, session, similar, trim, video
+from . import dupes, exif, media, session, similar, trim, video, waveform
 from .opens import Open, Opens, sharing
 from .player import ClipPlayer
 from .rotate import RotateError, rotate_file
@@ -60,6 +60,7 @@ _PANEL_BROWSER_MIN = QSize(600, 280)   # a panel this size holds the browser, a 
 _CLIP_REST_MS = 250   # a landing on a video this long gets its sharp still, so holding j or k gets none
 _NO_RANGE = None, None
 _TO_THE_END = 1 << 40    # ms, past any video
+_SOUNDS_KEPT = 32        # videos
 _END_FRAME_MS = 2        # trim.cut leaves out a frame that starts right at its end, the one in view there
 
 
@@ -189,7 +190,8 @@ class _EditSignals(QObject):
 
 
 class _EditWorker(QRunnable):
-    """Runs a cut or a turn of a video, or the look for a keyframe."""
+    """Runs a cut or a turn of a video, the look for a keyframe or the read of
+    its sound."""
 
     def __init__(self, edit):
         super().__init__()
@@ -215,6 +217,7 @@ class _Range(NamedTuple):
 class _Snap(NamedTuple):
     """A start asked for that waits for its keyframe."""
     path: Path
+    ms: int
     sig: tuple | None   # the file as it was then
     stop: threading.Event
 
@@ -399,7 +402,7 @@ class InfoOverlay(QWidget):
     def _fit(self) -> None:
         parent = self.parentWidget()
         room_w = parent.width() - 16
-        room_h = parent.height() - 12 - self._panel.bottom_band()   # clear of the name pill and seek bar
+        room_h = parent.height() - 12 - self._panel.bottom_band(parent.size())   # clear of the name pill and seek bar
         cap = min(self._MAX_W, int(parent.width() * self._MAX_SHARE))
         for size, limit in product(self._SIZES, (cap, room_w)):
             width, elided = self._set_size(*size, limit, room_w)
@@ -555,7 +558,7 @@ class HelpOverlay(_BaseOverlay):
             ("← / →",        "back / fwd 5 s, shift 30 s"),
             (", / .",        "back / fwd one frame"),
             ("⇧ m",          "sound on / off"),
-            ("[ / ] · \\",    "trim from / to here · clear"),
+            ("[ / ] · \\",    "trim here, or drag · clear"),
             ("Ctrl+S",       "save the trim as a new clip"),
         ]),
         ("MARK & DELETE", [
@@ -959,7 +962,7 @@ class _KeyMenu(_BaseOverlay):
         self._vbox.addWidget(_gap(1, theme.rule_hex))
         self._vbox.addWidget(_gap(12))
 
-    def _add_row(self, key_text: str, text: str, color: str | None = None) -> None:
+    def _add_row(self, key_text: str, text: str, color: str | None = None) -> QWidget:
         """A key in a box, in `color` or dimmed without one, and what it does."""
         row = QWidget()
         row.setStyleSheet("background:transparent;")
@@ -967,11 +970,7 @@ class _KeyMenu(_BaseOverlay):
         rl.setContentsMargins(0, 5, 0, 5)
         rl.setSpacing(16)
         key_lbl = QLabel(key_text)
-        fg, border = (color, color) if color else (theme.fg_dim_hex, theme.border_hex)
-        key_lbl.setStyleSheet(
-            f"color:{fg};background:{theme.bg_chip_hex};border:2px solid {border};"
-            "border-radius:4px;font:700 13px monospace;padding:4px 10px;"
-        )
+        self._style_key(key_lbl, color or theme.fg_dim_hex, color or theme.border_hex)
         key_lbl.setMinimumWidth(70)
         key_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         desc_lbl = QLabel(text)
@@ -980,6 +979,14 @@ class _KeyMenu(_BaseOverlay):
         rl.addWidget(key_lbl, 0, Qt.AlignmentFlag.AlignTop)
         rl.addWidget(desc_lbl, 1)
         self._vbox.addWidget(row)
+        return row
+
+    @staticmethod
+    def _style_key(label: QLabel, fg: str, border: str) -> None:
+        label.setStyleSheet(
+            f"color:{fg};background:{theme.bg_chip_hex};border:2px solid {border};"
+            "border-radius:4px;font:700 13px monospace;padding:4px 10px;"
+        )
 
     def _end(self, hint: str) -> None:
         self._vbox.addWidget(_gap(10))
@@ -1102,17 +1109,28 @@ class SelectionPickerOverlay(_KeyMenu):
 
 
 class ChoiceOverlay(_KeyMenu):
-    """One of a few choices, each on a letter key. Enter takes the first."""
+    """One of a few choices, each on a letter key and a click. Enter takes the first."""
 
     chosen = pyqtSignal(object)
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self._rows: list[tuple[QWidget, object]] = []
+        self._lit: int | None = None       # the row under the pointer
+        self._pressed: int | None = None
+        self.setMouseTracking(True)
 
     def show_for(self, title: str, rows: list[tuple[str, object, str]], hint: str) -> None:
         """Rows are (key letter, value it chooses, what it does)."""
         self._values = {ord(key.upper()): value for key, value, _ in rows}
         self._first = rows[0][1]
         self._begin(title)
-        for i, (key, _, text) in enumerate(rows):
-            self._add_row(key, text, theme.accent_hex if i == 0 else None)
+        self._rows, self._pressed = [], None
+        for key, value, text in rows:
+            row = self._add_row(key, text)
+            row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self._rows.append((row, value))
+        self._light(None)
         self._end(hint)
 
     def is_up(self) -> bool:
@@ -1128,8 +1146,68 @@ class ChoiceOverlay(_KeyMenu):
         if value is None:
             super().keyPressEvent(event)
             return
+        self._choose(value)
+
+    def _choose(self, value) -> None:
         self._dismiss()
         self.chosen.emit(value)
+
+    def _band(self, row: QWidget) -> QRect:
+        return row.geometry().adjusted(-10, 0, 10, 0)
+
+    def _row_at(self, pos: QPoint) -> int | None:
+        return next((i for i, (row, _) in enumerate(self._rows) if self._band(row).contains(pos)), None)
+
+    def _light(self, i: int | None) -> None:
+        self._lit = i
+        for n, (row, _) in enumerate(self._rows):
+            fg, border = ((theme.text_bright_hex, theme.accent_hex) if n == i
+                          else (theme.accent_hex,) * 2 if n == 0 else (theme.fg_dim_hex, theme.border_hex))
+            self._style_key(row.layout().itemAt(0).widget(), fg, border)
+        self.setCursor(Qt.CursorShape.ArrowCursor if i is None else Qt.CursorShape.PointingHandCursor)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._light(self._row_at(event.position().toPoint()))
+
+    def leaveEvent(self, _event) -> None:
+        self._light(None)
+
+    def mouseMoveEvent(self, event) -> None:
+        under = self._row_at(event.pos())
+        if under != self._lit:
+            self._light(under)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = self._row_at(event.pos())
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        pressed, self._pressed = self._pressed, None
+        if pressed is not None and pressed == self._row_at(event.pos()):
+            app = QApplication.instance()
+            app.installEventFilter(self)
+            QTimer.singleShot(app.doubleClickInterval(), self._pass_clicks)
+            self._choose(self._rows[pressed][1])
+
+    def mouseDoubleClickEvent(self, _event) -> None:
+        """Not an answer: its first click may be the one that opened the question."""
+
+    def eventFilter(self, _obj, event) -> bool:
+        """The second click of a double click on a row would go to what lies under it."""
+        return event.type() == QEvent.Type.MouseButtonDblClick
+
+    def _pass_clicks(self) -> None:
+        QApplication.instance().removeEventFilter(self)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._lit is not None:
+            p = QPainter(self)
+            p.fillRect(self._band(self._rows[self._lit][0]), QColor(theme.bg_cursor))
+            p.end()
 
 
 # ── rename prompt ─────────────────────────────────────────────────────────────
@@ -1361,6 +1439,11 @@ class MainWindow(QMainWindow):
         self._clip_sigs: list[tuple | None] = [None] * 4   # each panel's video as it was on disk
         self._ranges: dict[Path, _Range] = {}   # set to trim, kept while the app runs
         self._snap: _Snap | None = None
+        self._bound_drag: bool | None = None   # a trim handle moves, and whether the video played before
+        self._sounds: dict[tuple, bytes | None] = {}   # (video, as it was) -> its peaks, the newest last
+        self._sound_reads: dict[tuple, threading.Event] = {}   # and what ends the reads that run
+        self._sound_pool = QThreadPool(self)   # its own, or a trim waits behind the reads
+        self._sound_pool.setMaxThreadCount(2)
         self._trim_ask: tuple[Path, tuple] | None = None   # the video and range the save prompt is for
         self._edit_stop: threading.Event | None = None   # ends the cut or turn that runs
         self._clip_look = QTimer(self)   # a layout change hides and shows a panel in one call
@@ -1849,6 +1932,12 @@ class MainWindow(QMainWindow):
                 lambda path, mods, s=i: self._drag_out(self._img_panels[s], path, mods))
             self._img_panels[i].clip_clicked.connect(lambda s=i: self._on_clip_clicked(s))
             self._img_panels[i].clip_seek.connect(lambda ms, s=i: self._on_clip_seek(s, ms))
+            self._img_panels[i].bound_moved.connect(
+                lambda first, ms, s=i: self._on_bound_moved(s, first, ms))
+            self._img_panels[i].bound_set.connect(self._on_bound_set)
+            self._img_panels[i].bound_left.connect(self._on_bound_left)
+            self._img_panels[i].trim_save.connect(lambda s=i: self._on_trim_button(s, self._ask_trim))
+            self._img_panels[i].trim_clear.connect(lambda s=i: self._on_trim_button(s, self._clear_range))
             self._grid_panels[i].drag_wanted.connect(
                 lambda path, mods, s=i: self._drag_out(self._grid_panels[s], path, mods))
 
@@ -2026,9 +2115,12 @@ class MainWindow(QMainWindow):
         """The panel whose video plays: the picture beside a preview's grid,
         else the active one. None while that shows no video."""
         slot = 1 if self._preview_mode else self.active_panel
-        panel, stack = self._img_panels[slot], self._stacks[slot]
-        in_view = stack.currentWidget() is panel and not stack.isHidden()
-        return slot if panel.is_clip and in_view else None
+        return slot if self._img_panels[slot].is_clip and self._in_view(slot) else None
+
+    def _in_view(self, slot: int) -> bool:
+        """Whether the panel shows its picture, with no grid or browser over it."""
+        stack = self._stacks[slot]
+        return stack.currentWidget() is self._img_panels[slot] and not stack.isHidden()
 
     def _clip_panel(self) -> ImagePanel | None:
         """The panel the player draws in, while it still shows that video."""
@@ -2041,7 +2133,10 @@ class MainWindow(QMainWindow):
     def _follow_clip(self) -> None:
         """The player goes where the clip slot is. A video out of view stays
         open and paused; one the panel left is let go of."""
+        self._follow_sounds()
         slot = self._clip_slot()
+        if self._trim_prompt.is_up() and not self._asks_of_shown():
+            self._trim_prompt._dismiss()
         if slot is None:
             if self._clip_panel() is None:
                 self._release_clip()
@@ -2072,13 +2167,21 @@ class MainWindow(QMainWindow):
             self._player.set_muted(settings.muted)
             self._player.frame.connect(self._on_clip_frame)
             self._player.clock.connect(self._on_clip_clock)
+            self._player.landed.connect(self._on_clip_landed)
             self._player.playing_changed.connect(self._on_clip_playing)
             self._player.failed.connect(self._on_clip_failed)
         if self._player.path is None:
             slot, path = self._clip_at
             self._player.load(path, self._img_panels[slot].clip_position)
             self._player.set_range(*self._range_of(path))
-        return self._player.path is not None
+        if self._player.path is None:
+            return False
+        slot = self._clip_at[0]
+        if not self._img_panels[slot].has_track:
+            self._img_panels[slot].open_track()
+            self._update_info_overlay(slot)   # with less room
+            self._follow_sounds()
+        return True
 
     def _on_clip(self, act) -> None:
         """Run a key or click on the video in the clip slot, which opens it."""
@@ -2090,11 +2193,13 @@ class MainWindow(QMainWindow):
             act(self._player)
 
     def _pause_clip(self) -> None:
+        self._end_bound_drag()
         if self._player is not None:
             self._player.pause()
 
     def _release_clip(self) -> None:
         """Let go of the file. The panel keeps the last frame and its place."""
+        self._end_bound_drag()
         if self._player is not None:
             self._player.release()
         self._clip_at = None
@@ -2119,7 +2224,18 @@ class MainWindow(QMainWindow):
         if panel is not None:
             panel.set_clip_playing(playing)
 
+    def _on_clip_landed(self, asked: int, at: int) -> None:
+        """The ms asked for is on the edge of the frame that came, where a cut may
+        take the next one. A bound set there meanwhile moves inside with it."""
+        path = self._clip_at[1]
+        bounds = self._range_of(path)
+        if asked in bounds:
+            self._set_range(path, *(at if ms == asked else ms for ms in bounds))
+        if self._snap is not None and self._snap.ms == asked:
+            self._set_bound(True, at)
+
     def _on_clip_failed(self, message: str) -> None:
+        self._end_bound_drag()
         self._player.release()
         self._flash(message, 4000)
 
@@ -2130,6 +2246,38 @@ class MainWindow(QMainWindow):
     def _on_clip_seek(self, slot: int, ms: int) -> None:
         if slot == self._clip_slot():
             self._on_clip(lambda player: player.seek(ms))
+
+    def _follow_sounds(self) -> None:
+        """Every track in view gets its sound, and a read for none of them ends."""
+        wanted = {}
+        for slot, panel in enumerate(self._img_panels[:self.mode]):
+            if panel.is_clip and panel.has_track and self._in_view(slot):
+                wanted.setdefault((panel.current_path, self._clip_sigs[slot]), []).append(panel)
+        for key in self._sound_reads.keys() - wanted.keys():
+            self._sound_reads.pop(key).set()
+        for key, panels in wanted.items():
+            if key in self._sounds:
+                self._sounds[key] = self._sounds.pop(key)
+                for panel in panels:
+                    panel.set_clip_sound(self._sounds[key])
+            elif key not in self._sound_reads:
+                self._read_sound(key)
+
+    def _read_sound(self, key: tuple) -> None:
+        stop = self._sound_reads[key] = threading.Event()
+
+        def finish(peaks: bytes | None, _reason: str) -> None:
+            if self._sound_reads.get(key) is not stop:
+                return
+            del self._sound_reads[key]
+            self._sounds[key] = peaks   # one that can't be read stays flat
+            while len(self._sounds) > _SOUNDS_KEPT:
+                del self._sounds[next(iter(self._sounds))]
+            self._follow_sounds()
+
+        worker = _EditWorker(lambda: waveform.peaks(key[0], cancel=stop))
+        worker.signals.done.connect(finish)
+        self._sound_pool.start(worker)
 
     def _toggle_muted(self) -> None:
         muted = settings.toggle_muted()
@@ -2175,7 +2323,7 @@ class MainWindow(QMainWindow):
         if found is None:
             return _NO_RANGE
         if found.sig != _file_sig(path):
-            del self._ranges[path]
+            self._set_range(path, *_NO_RANGE)   # in every panel that shows it
             return _NO_RANGE
         return found.start, found.end
 
@@ -2195,6 +2343,67 @@ class MainWindow(QMainWindow):
         for path in paths:
             self._ranges.pop(path, None)
 
+    def _on_bound_moved(self, slot: int, first: bool, ms: int | None) -> None:
+        """A handle is dragged: the picture shows the frame it is on, and the
+        range changes once it is let go of."""
+        def follow(player: ClipPlayer) -> None:
+            if self._bound_drag is None:
+                self._bound_drag = player.playing
+                if first:
+                    self._drop_snap()
+                if self._status.currentMessage().startswith("Trim "):
+                    self._flash("", 0)   # what it says of the range is over
+                player.pause()
+            player.seek(ms if ms is not None else 0 if first else self._img_panels[slot].clip_duration)
+
+        if slot == self._clip_slot() and not self._prompt_up():
+            self._on_clip(follow)
+        if self._bound_drag is None:   # nothing opened to follow it
+            self._img_panels[slot].end_grab()
+
+    def _on_bound_set(self, first: bool, ms: int | None) -> None:
+        played, self._bound_drag = self._bound_drag, None
+        if played is None:
+            return
+        player = self._player
+        # On the frame in view, but an end may lie where only the sound goes on
+        if ms is not None and player.settled and (first or ms - player.position <= _END_FRAME_MS):
+            ms = player.position
+        self._set_bound(first, ms)
+        if played:
+            player.play()
+
+    def _on_bound_left(self) -> None:
+        """The range stays as it was."""
+        played, self._bound_drag = self._bound_drag, None
+        if played and self._clip_slot() is not None:
+            self._player.play()
+
+    def _end_bound_drag(self) -> None:
+        """The video stops or goes away, so the handle goes back to its place."""
+        if self._bound_drag is not None:
+            self._bound_drag = None
+            for panel in self._img_panels:
+                panel.end_grab()
+
+    def _settle_grabs(self, keep: bool) -> bool:
+        """Something else comes in the middle of a drag. True if there was one."""
+        dragged = self._bound_drag is not None
+        for panel in self._img_panels:
+            panel.end_grab(keep)
+        return dragged
+
+    def _on_trim_button(self, slot: int, act) -> None:
+        if slot == self._clip_slot() and not self._prompt_up():
+            self._last_grid_key = None
+            self._last_image_key = None
+            act()
+
+    def _prompt_up(self) -> bool:
+        """Whether one is up that has all the keys."""
+        return (self._rename_prompt.is_up() or self._layout_prompt.is_up() or self._trim_prompt.is_up()
+                or self._help_overlay.isVisible() or self._sel_picker.isVisible())
+
     def _clear_range(self) -> None:
         path = self._img_panels[self._clip_slot()].current_path
         self._drop_snap()
@@ -2202,15 +2411,26 @@ class MainWindow(QMainWindow):
             self._set_range(path, *_NO_RANGE)
             self._flash("Trim cleared", 1500)
 
-    def _set_bound(self, first: bool, ms: int) -> None:
-        """[ or ] at `ms`. Without an edit list a cut starts on a keyframe, so
-        there the start waits for ffprobe to find it."""
-        path = self._clip_at[1]
-        if not first or media.has_header(path.name):
+    def _set_bound(self, first: bool, ms: int | None) -> None:
+        """[ or ] at `ms`, or a handle dropped there, with None on the video's
+        own end. Without an edit list a cut starts on a keyframe, so there the
+        start waits for ffprobe to find it."""
+        slot, path = self._clip_at
+        if _file_sig(path) != self._clip_sigs[slot]:
+            self._flash("Trim failed: the video changed", 4000)
+            return
+        if first:
+            self._drop_snap()
+            if ms is not None:   # at the very end no frame is left
+                length = self._img_panels[slot].clip_duration
+                ms = self._player.clamped(min(ms, length - _END_FRAME_MS) if length else ms)
+        if not first or ms is None or media.has_header(path.name):
             self._put_bound(path, first, ms)
             return
-        self._drop_snap()
-        self._snap = asked = _Snap(path, _file_sig(path), threading.Event())
+        for panel in self._img_panels:
+            if panel.current_path == path:
+                panel.hold_start(ms)
+        self._snap = asked = _Snap(path, ms, self._clip_sigs[slot], threading.Event())
         worker = _EditWorker(lambda: trim.snap_start(path, ms, cancel=asked.stop))
         worker.signals.done.connect(lambda at, reason: self._on_snapped(asked, at, reason))
         QThreadPool.globalInstance().start(worker)
@@ -2219,12 +2439,17 @@ class MainWindow(QMainWindow):
         """End the look for a keyframe. No answer comes of it."""
         if self._snap is not None:
             self._snap.stop.set()
-            self._snap = None
+            self._snap_over()
+
+    def _snap_over(self) -> None:
+        self._snap = None
+        for panel in self._img_panels:
+            panel.hold_start(None)
 
     def _on_snapped(self, asked: _Snap, at: int | None, reason: str) -> None:
         if asked is not self._snap:
             return
-        self._snap = None
+        self._snap_over()
         path, slot = asked.path, self._clip_slot()
         if slot is None or self._img_panels[slot].current_path != path:
             return
@@ -2234,19 +2459,27 @@ class MainWindow(QMainWindow):
             self._flash(f"Trim failed: {reason}", 5000)
         else:
             self._put_bound(path, True, at, " (starts on a keyframe)")
+            if not at:
+                self._flash("The first keyframe is the start of the video", 5000)
 
-    def _put_bound(self, path: Path, first: bool, ms: int, note: str = "") -> None:
+    def _put_bound(self, path: Path, first: bool, ms: int | None, note: str = "") -> None:
         """A bound on the wrong side of the other clears that one, so a new
-        range can always be begun."""
-        if not first and ms <= 0:
+        range can always be begun. None takes the bound away, and so does a
+        start at 0: with nothing else set there is nothing to save."""
+        if not first and ms is not None and ms <= 0:
             self._flash("A trim can't end at the very start of the video", 3000)
             return
         start, end = self._range_of(path)
-        if first:
-            start, end = ms, None if end is not None and end <= ms else end
+        if ms is None:
+            start, end = (None, end) if first else (start or None, None)
+        elif first:
+            start, end = ms or None, None if end is not None and end <= ms else end
         else:
             start, end = None if start is not None and ms <= start else start, ms
         self._set_range(path, start, end)
+        if (start, end) == _NO_RANGE:
+            self._flash("Trim cleared" if ms is None else "That is the start of the video", 1500)
+            return
         if end is None:
             end = self._img_panels[self._clip_slot()].clip_duration or None
         till = "the end" if end is None else media.length_text(end // 1000)   # as on the seek bar
@@ -2279,9 +2512,15 @@ class MainWindow(QMainWindow):
             ("d", "mark", "Mark the original for deletion"),
         ], "Enter  keep the original    Esc  cancel")
 
+    def _asks_of_shown(self) -> bool:
+        """Whether the save question is about the video in view."""
+        slot = self._clip_slot()
+        return slot is not None and self._img_panels[slot].current_path == self._trim_ask[0]
+
     def _on_trim_chosen(self, choice: str) -> None:
         path, span = self._trim_ask
-        if self._range_of(path) != span:   # written over or gone while the prompt was up
+        # Written over, gone or out of view while the prompt was up
+        if not self._asks_of_shown() or self._range_of(path) != span:
             self._flash("Trim failed: the video changed", 4000)
             return
         start_ms, end_ms = _cut_span(*span)
@@ -2293,9 +2532,15 @@ class MainWindow(QMainWindow):
         """Save the trim `rec` asks for. It holds the clip's path only once
         that is written."""
         src = rec.items[0].src
+        was = identity(src)   # now, the worker may have to wait
+
+        def edit(stop: threading.Event) -> Path:
+            if identity(src) != was:
+                raise trim.TrimError("the video changed")
+            return trim.cut(src, rec.start_ms, rec.end_ms, cancel=stop)
+
         self._flash(f"Trimming {src.name}…", 60000)
-        self._run_edit(lambda stop: (identity(src), trim.cut(src, rec.start_ms, rec.end_ms, cancel=stop)),
-                       lambda found, reason: self._on_cut(rec, redo, *(found or (None, None)), reason))
+        self._run_edit(edit, lambda clip, reason: self._on_cut(rec, redo, was, clip, reason))
 
     def _run_edit(self, edit, done) -> None:
         """Run a cut or a turn on a worker. `edit` gets the event a quit sets,
@@ -2326,7 +2571,7 @@ class MainWindow(QMainWindow):
                 self._history.push_redo(rec)
             self._flash(f"Trim failed: {reason}", 5000)
             return
-        if _cut_span(*self._range_of(src)) == (rec.start_ms, rec.end_ms):
+        if self._bound_drag is None and _cut_span(*self._range_of(src)) == (rec.start_ms, rec.end_ms):
             self._set_range(src, *_NO_RANGE)
         for cache in (self.loader, exif, similar):
             cache.invalidate(clip)   # a clip trashed by an undo may have had the name
@@ -4523,6 +4768,8 @@ class MainWindow(QMainWindow):
         self._history.moved(old, new)
         if old in self._ranges:
             self._ranges[new] = self._ranges.pop(old)
+        if self._snap is not None and self._snap.path == old:
+            self._drop_snap()
         for browser in (self._sidebar, self._embedded_browser):
             browser.renamed(old, new)   # before the view moves: the sidebar follows by path
         # On disk first: the saves below then write each open folder's record
@@ -4563,6 +4810,7 @@ class MainWindow(QMainWindow):
                 panel._path = new
         if self._clip_at is not None and self._clip_at[1] == old:
             self._clip_at = self._clip_at[0], new
+        self._clip_look.start()   # its sound is kept by name
         split = self._split_return
         if split is not None:
             split.panels = [(o, i, new if p == old else p, view, sel, new if g == old else g)
@@ -5709,6 +5957,11 @@ class MainWindow(QMainWindow):
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         slot = self.active_panel
 
+        if key not in MODIFIER_KEYS:
+            escape = key == Qt.Key.Key_Escape
+            if self._settle_grabs(keep=not escape) and escape:
+                return   # it only took the handle back
+
         # While a name is typed every key is the prompt's, Ctrl+D, U and R too.
         if self._rename_prompt.is_up():
             self._rename_prompt.keyPressEvent(event)
@@ -6211,6 +6464,11 @@ class MainWindow(QMainWindow):
         elif key == Qt.Key.Key_Q:
             self._confirm_quit()
 
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self._settle_grabs(keep=True)   # the button's release may go to another window
+
     # ── close ─────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:
@@ -6218,6 +6476,7 @@ class MainWindow(QMainWindow):
         if self._ops_busy:
             self._cancel_edits()
             QThreadPool.globalInstance().waitForDone()   # a move, copy or trash runs to its end
+            self._sound_pool.waitForDone()
             history_pool().waitForDone()
             # What it reported counts now: it changes the lists and marks read below.
             QApplication.sendPostedEvents(None, QEvent.Type.MetaCall.value)
@@ -6258,6 +6517,7 @@ class MainWindow(QMainWindow):
         self._load_pending()
         if clicked is cancel:
             event.ignore()
+            self._follow_sounds()   # one cut short
             return
         if clicked is yes:
             # Once, then out of every folder listing them: a tree and its
@@ -6291,8 +6551,11 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def _cancel_edits(self) -> None:
-        """End a cut, a turn or a look for a keyframe, so nothing waits for it."""
+        """End a cut, a turn, a look for a keyframe or a read of the sound, so
+        nothing waits for it."""
         self._drop_snap()
+        while self._sound_reads:
+            self._sound_reads.popitem()[1].set()
         if self._edit_stop is not None:
             self._edit_stop.set()
 
@@ -6303,6 +6566,7 @@ class MainWindow(QMainWindow):
         self._release_clip()
         self._cancel_edits()
         self.loader.shutdown()
-        QThreadPool.globalInstance().waitForDone()   # a worker outliving the interpreter aborts the process
+        for pool in (QThreadPool.globalInstance(), self._sound_pool):
+            pool.waitForDone()   # a worker outliving the interpreter aborts the process
         for browser in (self._sidebar, self._embedded_browser):
             browser.stop_walk()

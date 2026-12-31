@@ -356,4 +356,4 @@ def test_a_seek_bar_press_whose_release_was_lost_moves_nothing_later(panel, said
 @pytest.mark.parametrize("ms, now, total", [(0, "0:00", "0:01"), (400, "0:00", "0:01"), (1000, "0:01", "0:01")])
 def test_the_first_second_reads_zero_and_the_length_never_does(panel, ms, now, total):
     panel.set_clip_clock(ms, max(ms, 600))
-    assert panel._bar_geometry()[2:] == (now, f" / {total}")
+    assert panel._bar_geometry()[2:4] == (now, f" / {total}")

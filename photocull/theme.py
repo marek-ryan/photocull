@@ -37,6 +37,19 @@ def _tint(accent_hex: str, key: str) -> str:
     return "#{:02x}{:02x}{:02x}".format(int(rr * 255), int(gg * 255), int(bb * 255))
 
 
+_WHITE = QColor(255, 255, 255)
+
+
+def contrast(a: QColor, b: QColor) -> float:
+    """How well one reads on the other, 1 to 21 as WCAG counts it."""
+    def light(color: QColor) -> float:
+        parts = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+                 for c in color.getRgbF()[:3])
+        return sum(share * c for share, c in zip((0.2126, 0.7152, 0.0722), parts)) + 0.05
+    low, high = sorted((light(a), light(b)))
+    return high / low
+
+
 # ── Theme dataclass ───────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -72,6 +85,12 @@ class Theme:
     @property
     def cnt_border(self) -> str:
         return self._surface("cnt_border")
+
+    @property
+    def fg_accent(self) -> QColor:
+        """Text on the accent: white, or dark where white is hard to read."""
+        dark = QColor(on_accent_hex)
+        return dark if self.tints or contrast(self.accent, _WHITE) < 3 else QColor(_WHITE)
 
     # mark_a tracks the accent color
     @property
