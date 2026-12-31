@@ -211,8 +211,9 @@ def test_date_place_and_the_phones_tags_survive_two_cuts(made, folder, ext):
     ffmpeg("-i", made("plain.mp4"), "-c", "copy", "-movflags", "+use_metadata_tags",
            "-metadata", "creation_time=2026-12-01T10:00:00Z", "-metadata", "location=+48.1000+017.1000/",
            "-metadata", "com.android.version=14", path)
-    clip = cut(cut(path, 500, 3500), 500, 2500)
-    assert media.head(clip).created == media.head(path).created == 1796119200
+    clip = cut(cut(path, 500, 3500), 500, 2200)
+    # Android stamps the end, so a shorter clip needs an earlier stamp
+    assert media.head(clip).started == media.head(path).started == 1796119200 - 4
     tags = trim.probe(clip).tags
     assert tags["location"] == "+48.1000+017.1000/" and tags["com.android.version"] == "14"
 

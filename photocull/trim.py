@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from contextlib import suppress
+from math import ceil
 from pathlib import Path
 from typing import NamedTuple
 
@@ -336,6 +337,10 @@ def _copy(src: Path, tmp: Path, info: Info, span: _Span, secs: float, cancel) ->
         # time, which the next trim could not read, so it is given plainly.
         extra = ["-movflags", "+use_metadata_tags", "-strict", "unofficial"]
         made = info.tags.get("creation_time", "").split(";")[0]
+        head = media.head(src)
+        if made and "com.android.version" in info.tags and head and head.started is not None:
+            # Android stamps the end, so the clip gets one that leaves the start as it was
+            made = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(head.started + ceil(span.length)))
         if made:
             extra += ["-metadata", f"creation_time={made}"]
     # Capital V: no cover art. A phone's motion track (0:d) can't be copied.
