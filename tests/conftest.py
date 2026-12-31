@@ -125,6 +125,7 @@ def saved_settings(monkeypatch):
     from PyQt6.QtCore import QSettings
     from photocull import settings
     monkeypatch.setattr(settings, "layout", None)
+    monkeypatch.setattr(settings, "show_hidden", False)
     monkeypatch.setattr(settings, "show_videos", True)
     monkeypatch.setattr(settings, "muted", False)
     qs = QSettings("photocull", "photocull")

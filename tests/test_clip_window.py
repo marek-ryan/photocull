@@ -685,7 +685,7 @@ SHIFTED = "UAVOHJKLNWG"
 @pytest.mark.parametrize("keys", [
     *[(k,) for k in PLAIN], *[(k,) for k in SHIFTED], ("g", "g"), ("g", "j"), ("y", "y"),
     ("y", "n"), ("'",), ("space",), ("enter",), ("tab",), ("f2",), ("up",), ("down",),
-    ("ctrl", "s"), ("ctrl", "d"), ("ctrl", "u"), ("ctrl", "r"), ("ctrl", "o"), ("ctrl", "h"),
+    ("ctrl", "d"), ("ctrl", "u"), ("ctrl", "r"), ("ctrl", "o"), ("ctrl", "h"),
 ], ids=" ".join)
 def test_every_photo_key_does_the_same_on_a_video(win, monkeypatch, keys):
     named = {"space": K.Key_Space, "enter": K.Key_Return, "tab": K.Key_Tab, "f2": K.Key_F2,
@@ -714,14 +714,6 @@ def test_every_photo_key_does_the_same_on_a_video(win, monkeypatch, keys):
         win._chord_timeout()
         done.append((list(calls), win.active_panel))
     assert done[0] == done[1] and (done[0][0] or keys == ("tab",))
-
-
-def test_shift_r_says_videos_are_not_rotated_yet(win, files):
-    before = (files / "b.mp4").read_bytes()
-    land(win, "b.mp4")
-    press(win, K.Key_R, SHIFT, "R")
-    assert flashed(win) == "Videos can't be rotated yet"
-    assert (files / "b.mp4").read_bytes() == before and win._history.peek_undo() is None
 
 
 # ── what is missing ───────────────────────────────────────────────────────────

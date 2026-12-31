@@ -48,6 +48,11 @@ def is_media_name(name: str) -> bool:
     return is_photo_name(name) or is_video_name(name)
 
 
+def has_header(name: str) -> bool:
+    """Whether it is an mp4 or one of its kin, by name."""
+    return _ext(name) in _HEADED
+
+
 # ── mp4 header ────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -59,6 +64,7 @@ class Head:
     rotation: int            # degrees clockwise the player turns the frames
     complete: bool           # the frames end inside the file, so it is all here
     local: int | None = None   # an iPhone's own local start, YYYYMMDDHHMMSS
+    fragmented: bool = False   # its frames come in pieces, more may be on the way
 
 
 class _TooManyBoxes(Exception):
@@ -93,11 +99,12 @@ def _boxes(buf: bytes, start: int, end: int, budget: Iterator[int]):
         start = b
 
 
-def _find_moov(fh, total: int, budget: Iterator[int]) -> tuple[bytes | None, bool]:
-    """The moov box's content, and whether every mdat ends inside the file. A
-    streamable file has its moov first, so that alone says nothing about the
-    frames. Some whole files carry stray bytes at the end, which are fine."""
-    moov, frames = None, False
+def _find_moov(fh, total: int, budget: Iterator[int]) -> tuple[int, bytes | None, bool, bool]:
+    """Where the moov box's content starts, that content, whether every mdat
+    ends inside the file, and whether there are fragments. A streamable file
+    has its moov first, so that alone says nothing about the frames. Some whole
+    files carry stray bytes at the end, which are fine."""
+    at, moov, frames, pieces = 0, None, False, False
     pos = 0
     while pos + 8 <= total:
         fh.seek(pos)
@@ -111,13 +118,15 @@ def _find_moov(fh, total: int, budget: Iterator[int]) -> tuple[bytes | None, boo
             break
         if kind == b"mdat":
             frames = True
+        elif kind == b"moof":
+            pieces = True
         elif kind == b"moov" and moov is None:
             if b - a > _MOOV_MAX:
                 break
             fh.seek(a)
-            moov = fh.read(b - a)
+            at, moov = a, fh.read(b - a)
         pos = b
-    return moov, frames
+    return at, moov, frames, pieces
 
 
 def _track_size(buf: bytes, start: int, end: int,
@@ -167,7 +176,7 @@ def _read_head(path: str, mtime_ns: int, size: int, inode: int) -> Head | None:
     budget = iter(range(_BOXES_MAX))
     with open(path, "rb") as fh:
         try:
-            buf, complete = _find_moov(fh, size, budget)
+            _, buf, complete, fragmented = _find_moov(fh, size, budget)
         except _TooManyBoxes:
             return None
     if buf is None:
@@ -185,6 +194,8 @@ def _read_head(path: str, mtime_ns: int, size: int, inode: int) -> Head | None:
                     duration = length / scale
             elif kind == b"trak" and track is None:
                 track = _track_size(buf, a, b, budget)
+            elif kind == b"mvex":
+                fragmented = True
             elif kind == b"meta":
                 tags |= _tags(buf, a, b, budget)
             elif kind == b"udta":
@@ -198,7 +209,7 @@ def _read_head(path: str, mtime_ns: int, size: int, inode: int) -> Head | None:
     if created is not None and duration and _ANDROID in tags:
         created = int(created - duration)
     return Head(created, duration, width, height, rotation, complete,
-                _apple_local(tags.get(_APPLE_START, b"")))
+                _apple_local(tags.get(_APPLE_START, b"")), fragmented)
 
 
 def head(path: Path) -> Head | None:
@@ -217,6 +228,126 @@ def duration(path: Path) -> float | None:
     """Length in seconds, when the header has it."""
     found = head(path)
     return found.duration if found else None
+
+
+# ── header edits ──────────────────────────────────────────────────────────────
+# In place and without a change in size, so only ever on a temp copy.
+
+_ONE = 1 << 16
+_QUARTERS = [(_ONE, 0, 0, _ONE), (0, _ONE, -_ONE, 0), (-_ONE, 0, 0, -_ONE), (0, -_ONE, _ONE, 0)]
+
+
+class BrokenHeader(ValueError):
+    """Boxes are missing or too short, and nothing was written."""
+
+
+def _edit_moov(path: Path, edit) -> None:
+    budget = iter(range(_BOXES_MAX))
+    with open(path, "r+b") as fh:
+        brand = fh.read(12)[4:]
+        try:
+            at, moov, *_ = _find_moov(fh, os.fstat(fh.fileno()).st_size, budget)
+            if moov is None:
+                raise BrokenHeader("no header")
+            buf = bytearray(moov)
+            edit(buf, brand == b"ftypqt  " and b"Lavf" not in moov, budget)   # ffmpeg's mov shifts nothing
+        except (IndexError, KeyError, StopIteration, struct.error, _TooManyBoxes):
+            raise BrokenHeader("broken header") from None
+        fh.seek(at)
+        fh.write(buf)
+
+
+def _field(at: int, size: int, end: int) -> int:
+    """`at`, when a field that long still ends inside its box."""
+    if at + size > end:
+        raise BrokenHeader("broken header")
+    return at
+
+
+def turn(path: Path, degrees: int) -> None:
+    """Turn how the video shows, clockwise. Raises ValueError for one that is
+    mirrored or turned at an angle, before anything is written."""
+    def edit(buf: bytearray, apple: bool, budget: Iterator[int]) -> None:
+        turned = 0
+        for kind, a, b in _boxes(buf, 0, len(buf), budget):
+            if kind == b"trak" and _track_size(buf, a, b, budget):
+                tkhd, end = next((x, y) for k, x, y in _boxes(buf, a, b, budget) if k == b"tkhd")
+                matrix = _field(tkhd + (52 if buf[tkhd] == 1 else 40), 44, end)   # and the size after it
+                _turn_track(buf, matrix, degrees // 90, apple)
+                turned += 1
+        if not turned:
+            raise ValueError("no video track")
+    _edit_moov(path, edit)
+
+
+def _turn_track(buf: bytearray, at: int, quarters: int, apple: bool) -> None:
+    a, b, u, c, d, v, x, y, w = struct.unpack_from(">9i", buf, at)
+    width, height = struct.unpack_from(">ii", buf, at + 36)
+    # Apple also shifts the turned picture back to the corner, phones on
+    # Android leave that at 0. A clip keeps its own way, so turning back
+    # gives the same bytes; upright ones don't say, the brand does.
+    shifts = [(0, 0), (height, 0), (width, height), (0, width)]
+    if (a, b, c, d) not in _QUARTERS or u or v or w != 1 << 30:
+        raise ValueError("odd matrix")
+    now = _QUARTERS.index((a, b, c, d))
+    if (x, y) not in ((0, 0), shifts[now]):
+        raise ValueError("odd matrix")
+    shifted = (x, y) != (0, 0) if now else apple
+    then = (now + quarters) % 4
+    a, b, c, d = _QUARTERS[then]
+    x, y = shifts[then] if shifted else (0, 0)
+    struct.pack_into(">9i", buf, at, a, b, 0, c, d, 0, x, y, w)
+
+
+def clamp(path: Path, seconds: float) -> None:
+    """End a clip fresh from ffmpeg at `seconds`. A copy runs on for as many
+    frames as are stored out of order; the edit list then hides them."""
+    def edit(buf: bytearray, _apple: bool, budget: Iterator[int]) -> None:
+        boxes = list(_boxes(buf, 0, len(buf), budget))
+        mvhd, stop = next((a, b) for kind, a, b in boxes if kind == b"mvhd")
+        long = buf[mvhd] == 1
+        length = _field(mvhd + (24 if long else 16), 8 if long else 4, stop)
+        scale = struct.unpack_from(">I", buf, length - 4)[0]
+        limit = int(seconds * scale + 1e-3)   # down: a tick over shows one frame more
+        _cap(buf, length, long, limit)
+        for kind, a, b in boxes:
+            if kind != b"trak":
+                continue
+            inside = {k: (at, end) for k, at, end in _boxes(buf, a, b, budget)}
+            at, stop = inside[b"tkhd"]
+            long = buf[at] == 1
+            _cap(buf, _field(at + (28 if long else 20), 8 if long else 4, stop), long, limit)
+            edits = {k: (at, end) for k, at, end in _boxes(buf, *inside[b"edts"], budget)}
+            at, stop = edits[b"elst"]
+            long = buf[at] == 1
+            step = 20 if long else 12
+            count = struct.unpack_from(">I", buf, _field(at + 4, 4, stop))[0]
+            _field(at + 8, count * step, stop)
+            left, empty = limit, 0
+            for entry in range(at + 8, at + 8 + count * step, step):
+                shown = _cap(buf, entry, long, left)
+                left -= shown
+                if struct.unpack_from(">q" if long else ">i", buf, entry + (8 if long else 4))[0] == -1:
+                    empty += shown
+            if empty:
+                _cap_media(buf, *inside[b"mdia"], (limit - empty) / scale, budget)
+    _edit_moov(path, edit)
+
+
+def _cap_media(buf: bytearray, start: int, end: int, seconds: float, budget: Iterator[int]) -> None:
+    """The media's own length. ffmpeg adds the wait before a late track to it,
+    so the last packet of sound would run past the end."""
+    mdhd, stop = next((a, b) for kind, a, b in _boxes(buf, start, end, budget) if kind == b"mdhd")
+    long = buf[mdhd] == 1
+    length = _field(mdhd + (24 if long else 16), 8 if long else 4, stop)
+    _cap(buf, length, long, int(seconds * struct.unpack_from(">I", buf, length - 4)[0]))
+
+
+def _cap(buf: bytearray, at: int, long: bool, limit: int) -> int:
+    form = ">Q" if long else ">I"
+    value = min(struct.unpack_from(form, buf, at)[0], limit)
+    struct.pack_into(form, buf, at, value)
+    return value
 
 
 # ── shot time ─────────────────────────────────────────────────────────────────

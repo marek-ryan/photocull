@@ -13,8 +13,9 @@ Keyboard-driven photo culler. Open a folder straight off a camera or phone, reje
 - Lists videos among the photos and plays them in the panel, with sound. They are marked, selected, moved and trashed like photos.
 - Puts delete marks on the bad shots and sorts the keepers into three named selections, A, B and C.
 - Moves, copies or trashes a whole selection. Every move, copy, trash, undo and quit asks first with a y/n prompt that defaults to no.
-- Undoes and redoes the last 5 moves, copies, rotations and renames.
-- Rotates photos on disk, so every viewer shows them the same way.
+- Undoes and redoes the last 5 moves, copies, rotations, renames and trims.
+- Rotates photos and videos on disk, so every viewer shows them the same way.
+- Trims a video to a new clip beside it, without re-encoding.
 - Remembers marks and selections per folder in `~/.local/share/photocull/sessions.json` (or under `$XDG_DATA_HOME`). A photo edited elsewhere drops its mark.
 
 ## Run it
@@ -37,7 +38,7 @@ photocull "demo/Pictures/Trip 2025"
 Optional:
 
 - `jpegtran` (libjpeg-turbo) for lossless JPEG rotation. Without it JPEG rotation re-encodes at quality 95.
-- `ffmpeg` for video posters and the full video details under `i`. Videos play without it.
+- `ffmpeg` for video posters, the full video details under `i`, trimming, and rotating MKV and WebM. Videos play without it.
 - QtMultimedia plays the videos. The PyQt6 wheel includes it; a distro PyQt6 needs `qt6-multimedia`.
 - `./scripts/install-desktop.sh` adds a `.desktop` entry and icon so photocull shows up in app launchers. To make it the default image viewer:
 
@@ -102,6 +103,9 @@ A video shows a still with its length until you play it. These keys work in the 
 - `,` / `.` step one frame back or forward.
 - The bar at the bottom of the panel seeks on click or drag.
 - Shift+M mutes. The setting is remembered.
+- `[` / `]` set where a trim starts and ends, at the frame in view. Play then loops inside it, and `\` clears it. One of them alone keeps the rest of the video on its other side.
+- Ctrl+S saves the trim as `name_trim.mp4` beside the original, and asks whether to keep the original or mark it for deletion. Keeping it takes off a delete mark it had. Undo trashes the new clip and puts the marks back.
+- Shift+R rotates 90 degrees, as on a photo. The picture is not re-encoded.
 - `zv` hides or shows videos in the open folders.
 
 ## Limits
@@ -109,7 +113,9 @@ A video shows a still with its length until you play it. These keys work in the 
 - Bursts only join neighbors in the current sort order, so a burst split by another photo shows as two bursts.
 - 4K shows at up to about 30 fps.
 - One video plays at a time.
-- Videos can't be rotated.
+- A trimmed clip keeps up to about a second from before its start in the file. Players skip it, but it is there.
+- MKV, WebM and AVI can only be cut on a keyframe, so `[` moves the start back to one. The clip can run a few frames past its end.
+- AVI videos can't be rotated, nor MP4s in fragments, which may still be recording.
 
 ## Stack
 

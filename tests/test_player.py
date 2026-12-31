@@ -326,6 +326,167 @@ def test_frames_of_the_clip_before_never_reach_the_next(player, heard, clip):
         heard.frames.clear()
 
 
+# ── a range ───────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def starts(player):
+    """The start in ms of every frame shown, in order."""
+    out = []
+    player.frame.connect(lambda _: out.append(player._times[0] // 1000))
+    return out
+
+
+def turns(starts: list[int]) -> int:
+    return sum(b < a for a, b in zip(starts, starts[1:]))
+
+
+@pytest.mark.parametrize("start, end, first, last", [
+    (650, 1050, 600, 1000),    # both frames on screen there are in
+    (600, 1000, 600, 1000),
+    (None, 250, 0, 200),
+    (1650, None, 1600, 1900),
+    (1650, 1950, 1600, 1900),  # the clip's last frame, a set end or not
+    (1650, 1850, 1600, 1800),
+])
+def test_play_loops_inside_a_range(player, starts, clip, start, end, first, last):
+    opened(player, clip("a.mp4", "turned"))
+    player.set_range(start, end)
+    player.play()
+    assert wait_for(lambda: turns(starts) >= 2)
+    assert player.playing
+    assert set(starts) == set(range(first, last + 1, FRAME))
+
+
+def test_a_loop_is_no_stop(player, heard, starts, clip):
+    opened(player, clip())
+    player.set_range(700, None)
+    player.play()
+    assert wait_for(lambda: turns(starts) >= 2)
+    assert heard.playing == [True]
+
+
+def test_a_range_ends_with_its_last_picture_when_the_sound_goes_on(player, starts, clip):
+    opened(player, clip("a.mp4", "tail"))
+    player.set_range(750, 950)
+    player.play()
+    assert wait_for(lambda: turns(starts) >= 2, 3)   # the sound alone lasts 2 s
+    assert set(starts) == {700, 800, 900}
+
+
+def test_play_goes_on_from_a_position_inside_the_range(player, heard, starts, clip):
+    opened(player, clip("a.mp4", "turned"))
+    player.set_range(300, 1500)
+    player.seek(1050)
+    landed(player, heard)
+    starts.clear()
+    player.play()
+    assert wait_for(lambda: len(starts) > 2)
+    assert starts[0] >= 1000
+
+
+@pytest.mark.parametrize("position", [150, 1250])
+def test_play_from_outside_begins_at_the_start(player, heard, starts, clip, position):
+    opened(player, clip("a.mp4", "turned"))
+    player.set_range(550, 850)
+    player.seek(position)
+    landed(player, heard)
+    starts.clear()
+    player.play()
+    assert wait_for(lambda: turns(starts) >= 1)
+    assert set(starts) <= {500, 600, 700, 800}
+
+
+def test_a_range_holds_for_a_play_asked_before_the_clip_is_open(player, starts, clip):
+    player.load(clip("a.mp4", "turned"), 1950)
+    player.set_range(550, 750)
+    player.play()
+    assert wait_for(lambda: turns(starts) >= 1)
+    assert set(starts) <= {500, 600, 700}
+
+
+def test_a_range_of_one_frame_neither_spins_nor_stops(player, heard, starts, clip, monkeypatch):
+    opened(player, clip())
+    sent = []
+    real = player._send
+    monkeypatch.setattr(player, "_send", lambda: (sent.append(1), real()))
+    player.set_range(450, 450)
+    player.play()
+    settle(1000)
+    assert player.playing and set(starts) == {400}
+    assert 3 < len(sent) < 30
+    player.pause()
+    settle()
+    sent.clear()
+    settle(300)
+    assert sent == []
+
+
+def test_seeks_and_steps_leave_the_range(player, heard, clip):
+    opened(player, clip("a.mp4", "turned"))
+    player.set_range(500, 700)
+    for move, start in ((lambda: player.seek(1250), 1200), (lambda: player.nudge(-1000), 200),
+                        (lambda: player.seek(750), 700), (lambda: player.step(1), 800)):
+        move()
+        landed(player, heard)
+        assert player._times[0] == start * 1000
+
+
+def test_a_seek_past_the_range_while_playing_plays_on_there(player, starts, clip):
+    opened(player, clip("a.mp4", "turned"))
+    player.set_range(300, 500)
+    player.play()
+    assert wait_for(lambda: starts)
+    player.seek(1250)
+    assert wait_for(lambda: 1900 in starts)
+    assert {1300, 1400, 1500, 1600} <= set(starts)
+    starts.clear()
+    assert wait_for(lambda: turns(starts) >= 1)   # the clip's end leads back in
+    assert set(starts) <= {300, 400, 500, 1900}
+
+
+def test_a_range_set_while_playing_counts_at_once(player, starts, clip):
+    opened(player, clip("a.mp4", "turned"))
+    player.play()
+    assert wait_for(lambda: 1000 in starts)
+    player.set_range(None, 350)      # behind the picture
+    assert player.position == 0
+    starts.clear()
+    assert wait_for(lambda: turns(starts) >= 1)
+    assert max(starts) == 300
+    player.set_range(1250, None)     # ahead of it
+    assert player.position == 1250
+    starts.clear()
+    assert wait_for(lambda: starts)
+    assert starts[0] >= 1200
+
+
+def test_a_range_cleared_while_playing_lets_the_clip_end(player, heard, starts, clip):
+    opened(player, clip())
+    player.set_range(300, 500)
+    player.play()
+    assert wait_for(lambda: turns(starts) >= 1)
+    player.set_range(None, None)
+    assert wait_for(lambda: not player.playing)
+    settle()
+    assert starts[-1] == 900 and player.position == 1000
+
+
+@pytest.mark.parametrize("again", ["load", "release"])
+def test_a_range_goes_with_its_clip(player, heard, starts, clip, again):
+    path = clip()
+    opened(player, path)
+    player.set_range(300, 500)
+    if again == "release":
+        player.release()
+    opened(player, path)
+    player.play()
+    assert wait_for(lambda: not player.playing)
+    settle()
+    assert starts[-1] == 900 and turns(starts) == 0
+
+
+# ── letting go ────────────────────────────────────────────────────────────────
+
 def test_release_closes_the_file(player, heard, clip):
     path = clip()
     opened(player, path)
