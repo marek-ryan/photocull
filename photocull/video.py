@@ -5,8 +5,11 @@ Each call runs a process and waits for it, 0.1 to 0.7 s, so off the GUI thread.
 
 import io
 import json
+import os
 import shutil
+import signal
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 from PIL import Image
@@ -18,9 +21,36 @@ _POSTER_AT = (1, 0)  # past the shake of pressing record, else the first frame
 
 _CODECS = {"h264": "H.264", "hevc": "HEVC", "mpeg4": "MPEG-4", "mjpeg": "MJPEG", "opus": "Opus"}
 
+_running: set[subprocess.Popen] = set()
+
 
 def available() -> bool:
     return shutil.which("ffmpeg") is not None
+
+
+def _output(cmd: list[str]) -> bytes:
+    """What a command prints. It gets a process group, so a wrapper script on
+    PATH ends together with what it runs."""
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, process_group=0) as proc:
+        _running.add(proc)
+        try:
+            return proc.communicate(timeout=_TIMEOUT)[0]
+        finally:
+            _running.discard(proc)
+            _end(proc)
+
+
+def _end(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+
+
+def stop() -> None:
+    """End what runs now. A poster may still go on to its next try."""
+    for proc in list(_running):
+        _end(proc)
 
 
 # ── poster ────────────────────────────────────────────────────────────────────
@@ -39,15 +69,15 @@ def poster(path: Path, box: tuple[int, int]) -> Image.Image:
 
 def _frame(path: Path, box: tuple[int, int], second: int) -> bytes:
     # Only keyframes are decoded: seeking to the exact frame takes seconds in
-    # 4K. PPM since a JPEG would drop the clip's color matrix and shift its colors.
+    # 4K. PPM since a JPEG would drop the clip's color matrix and shift its colors,
+    # in 8 bits since Pillow takes seconds over the 16 a 10-bit clip would get.
     width, height = box
     fit = (f"scale='min({width},iw)':'min({height},ih)'"
            ":force_original_aspect_ratio=decrease:force_divisible_by=2")
-    return subprocess.run(
+    return _output(
         ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-skip_frame", "nokey",
          "-ss", str(second), "-i", f"file:{path}", "-frames:v", "1", "-an", "-sn",
-         "-vf", fit, "-c:v", "ppm", "-f", "image2pipe", "-"],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=_TIMEOUT).stdout
+         "-vf", fit, "-c:v", "ppm", "-pix_fmt", "rgb24", "-f", "image2pipe", "-"])
 
 
 # ── info ──────────────────────────────────────────────────────────────────────
@@ -55,10 +85,8 @@ def _frame(path: Path, box: tuple[int, int], second: int) -> bytes:
 def _probe(path: Path) -> dict:
     """ffprobe's report, empty when it is missing or can't read the file."""
     try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", f"file:{path}"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=_TIMEOUT).stdout
-        found = json.loads(out)
+        found = json.loads(_output(
+            ["ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", f"file:{path}"]))
         return found if isinstance(found, dict) else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}

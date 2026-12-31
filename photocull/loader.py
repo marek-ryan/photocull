@@ -5,6 +5,7 @@ from heapq import heappop, heappush
 from itertools import count
 from threading import Lock
 import tempfile
+import time
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -27,25 +28,29 @@ FULL_CACHE_MAX = 12
 RETRY_MS       = 250            # a file still being copied fails every read; look again at this pace
 POSTERS_MAX    = 2              # videos read at a time, one ffmpeg each
 STILL_FIRST    = 1 << 30        # a video's still for a panel goes ahead of any thumbnail
+SHUTDOWN_SECS  = 1.0            # the longest a quit waits for the workers
 
 # Persistent thumbnail cache — keyed by path, mtime and size, auto-invalidates on edit
 _DISK_CACHE = paths.CACHE / "thumbs"
 
 
 def _stamp(path: Path) -> tuple:
+    """What tells a file from the one that had its name before. The inode is
+    for a replacement that kept the size and mtime."""
     try:
         st = path.stat()
-        return (st.st_mtime_ns, st.st_size)
-    except OSError:
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except (OSError, ValueError):   # ValueError: a name the system can't take
         return ()
 
 
 def _disk_key(path: Path, stamp: tuple = ()) -> Path:
     """The disk thumbnail for the bytes behind a stamp, the file's current one
     by default. The size is in it too, as in the memory cache: a file written
-    again within one clock tick keeps its mtime."""
-    mtime_ns, size = stamp or _stamp(path) or (0, 0)
-    digest = hashlib.md5(f"{path}|{mtime_ns}|{size}".encode()).hexdigest()
+    again within one clock tick keeps its mtime. The inode stays out, or every
+    thumbnail made before it would be lost."""
+    mtime_ns, size = (stamp or _stamp(path) or (0, 0))[:2]
+    digest = hashlib.md5(f"{path}|{mtime_ns}|{size}".encode("utf-8", "surrogateescape")).hexdigest()
     return _DISK_CACHE / f"{digest}.jpg"
 
 
@@ -61,6 +66,15 @@ class _Signals(QObject):
     # it was being read is never cached as the new bytes.
     done = pyqtSignal(object, object, object)   # Path, QImage, stamp
     failed = pyqtSignal(object, object)         # Path, stamp
+    closed = False   # a worker still going when the interpreter tears down finds these deleted
+
+    def finish(self, path: Path, image: QImage | None, stamp: tuple) -> None:
+        if self.closed:
+            return
+        if image is None:
+            self.failed.emit(path, stamp)
+        else:
+            self.done.emit(path, image, stamp)
 
 
 class _PosterTurns:
@@ -71,11 +85,14 @@ class _PosterTurns:
     def __init__(self):
         self._lock = Lock()
         self._running = 0
+        self._stopped = False
         self._waiting: list[tuple] = []
         self._order = count()
 
     def run(self, priority: int, job) -> None:
         with self._lock:
+            if self._stopped:
+                return
             if self._running == POSTERS_MAX:
                 heappush(self._waiting, (-priority, next(self._order), job))
                 return
@@ -89,8 +106,9 @@ class _PosterTurns:
                     job = None
                     self._running -= 1
 
-    def drop_waiting(self) -> None:
+    def stop(self) -> None:
         with self._lock:
+            self._stopped = True
             self._waiting.clear()
 
 
@@ -103,10 +121,16 @@ class _ThumbWorker(QRunnable):
         self.priority = priority
 
     def run(self):
-        if is_video_name(self.path.name) and not _disk_key(self.path).exists():
+        if is_video_name(self.path.name) and not self._on_disk():
             self.turns.run(self.priority, self._load)
         else:
             self._load()
+
+    def _on_disk(self) -> bool:
+        try:
+            return _disk_key(self.path).exists()
+        except Exception:   # nothing may leave run(); _load fails on it again and says so
+            return False
 
     def _load(self):
         stamp = _stamp(self.path)
@@ -133,9 +157,10 @@ class _ThumbWorker(QRunnable):
                 os.close(fd)
                 img.convert("RGB").save(tmp, "JPEG", quality=82, optimize=True)
                 os.replace(tmp, cached)
-            self.signals.done.emit(self.path, _pil_to_qimage(img), stamp)
+            image = _pil_to_qimage(img)
         except Exception:
-            self.signals.failed.emit(self.path, stamp)
+            image = None
+        self.signals.finish(self.path, image, stamp)
 
 
 class _FullWorker(QRunnable):
@@ -163,9 +188,10 @@ class _FullWorker(QRunnable):
                 img = ImageOps.exif_transpose(img)
                 if img.width > FULL_MAX_SIZE[0] or img.height > FULL_MAX_SIZE[1]:
                     img.thumbnail(FULL_MAX_SIZE, Image.Resampling.LANCZOS)
-            self.signals.done.emit(self.path, _pil_to_qimage(img), stamp)
+            image = _pil_to_qimage(img)
         except Exception:
-            self.signals.failed.emit(self.path, stamp)
+            image = None
+        self.signals.finish(self.path, image, stamp)
 
 
 class ImageLoader(QObject):
@@ -204,9 +230,25 @@ class ImageLoader(QObject):
 
         self._turns = _PosterTurns()
         self._stills = count(STILL_FIRST)   # the video landed on last goes first
+        self._closed = False
         app = QCoreApplication.instance()
         if app is not None:
-            app.aboutToQuit.connect(self._turns.drop_waiting)   # quitting waits for the workers
+            app.aboutToQuit.connect(self.shutdown)
+
+    def shutdown(self) -> None:
+        """Stop for good: a worker that outlives the interpreter aborts the
+        process. Requests and results after this are dropped."""
+        self._closed = True
+        self.blockSignals(True)
+        self._thumb_signals.closed = self._full_signals.closed = True
+        self._turns.stop()
+        self._thumb_pool.clear()
+        self._full_pool.clear()
+        deadline = time.monotonic() + SHUTDOWN_SECS
+        # Again and again, since a poster ended on its first try starts the next.
+        while (not (self._thumb_pool.waitForDone(10) and self._full_pool.waitForDone(10))
+               and time.monotonic() < deadline):
+            video.stop()
 
     # ── thumbnails ────────────────────────────────────────────────────────────
 
@@ -219,6 +261,8 @@ class ImageLoader(QObject):
     def request_thumbnail(self, path: Path, priority: int = 0) -> None:
         """Queue a decode. A higher priority starts ahead of everything
         queued with a lower one."""
+        if self._closed:
+            return
         if self._fresh(self._thumb_cache, path) or path in self._pending_thumbs:
             return
         if self.thumb_failed(path):
@@ -278,6 +322,8 @@ class ImageLoader(QObject):
         return self._full_cache[path][0]
 
     def request_full(self, path: Path) -> None:
+        if self._closed:
+            return
         if self._fresh(self._full_cache, path) or path in self._pending_full:
             return
         if self._full_failed.get(path) == _stamp(path):

@@ -5819,6 +5819,7 @@ class MainWindow(QMainWindow):
         self._clip_look.stop()
         self._clip_rest.stop()
         self._release_clip()
+        self.loader.shutdown()
         if self._reading_rows:   # a worker outliving the interpreter aborts the process
             QThreadPool.globalInstance().waitForDone()
         for browser in (self._sidebar, self._embedded_browser):

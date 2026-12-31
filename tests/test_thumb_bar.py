@@ -80,6 +80,9 @@ class HeldPool:
     def start(self, job, priority: int = 0) -> None:
         self._jobs.append((priority, -next(self._order), job))
 
+    def clear(self) -> None:
+        self._jobs.clear()
+
     def run_next(self) -> Path | None:
         if not self._jobs:
             return None

@@ -18,6 +18,7 @@ for var, sub in (
     ("XDG_RUNTIME_DIR", "run"),
 ):
     os.environ[var] = str(_ROOT / sub)
+os.environ["PULSE_SERVER"] = "unix:/dev/null"   # and none finds a sound device
 os.environ["QT_QPA_PLATFORM"] = "offscreen"   # widget tests never open a window
 os.environ["THEME_CURRENT"] = str(_ROOT / "theme")   # photocull's own palette, whatever the desktop theme
 
@@ -77,8 +78,10 @@ def save_photo(img: Image.Image, path: Path, *, taken: str | None = None,
 def save_clip(path: Path, kind: str = "silent") -> Path:
     """A real clip under any name. "silent": 64x48, 1 s, no sound, no shot
     time, header last. "turned": 2 s with sound, 160x120 shown as 120x160,
-    recording ended 2025-06-15 07:42:10 UTC, header first. Both 10 fps, h264."""
-    shutil.copyfile(CLIPS / f"{kind}.mp4", path)
+    recording started 2025-06-15 07:42:10 UTC, header first. "tail": 64x48,
+    1 s of picture under 3 s of sound. "endless": 64x48, 1 s, a webm that
+    stores no length. All 10 fps, h264 but for the webm."""
+    shutil.copyfile(next(CLIPS.glob(f"{kind}.*")), path)
     return path
 
 
@@ -170,16 +173,14 @@ def open_window(qapp):
 
     yield open_
     for win in made:
-        player = getattr(win, "_player", None)
-        if player is not None:
-            player.release()
+        win._stop_work()   # or an event below starts a worker the window doesn't outlive
+        win.loader._thumb_pool.waitForDone(10000)
+        win.loader._full_pool.waitForDone(10000)
         win._leave_watch.clear()
         win._folder_watch.blockSignals(True)
         win._relist_timer.stop()
         win._folder_check.stop()
         win.thumb_bar._feeder.stop()
-        win.loader._thumb_pool.waitForDone(10000)
-        win.loader._full_pool.waitForDone(10000)
     if made:
         # A file op that lands after the window is gone would call into it.
         QThreadPool.globalInstance().waitForDone(10000)
