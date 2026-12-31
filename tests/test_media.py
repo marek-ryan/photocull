@@ -103,6 +103,13 @@ def test_a_clip_with_its_header_last_has_none_until_the_end(clip):
     assert media.head(path).complete
 
 
+def test_fragments_after_the_header_are_seen(clip):
+    path = clip()
+    assert not media.head(path).fragmented
+    path.write_bytes(path.read_bytes() + box(b"moof", b""))
+    assert media.head(path).fragmented and media.head(path).complete
+
+
 def test_stray_bytes_after_a_whole_clip_do_no_harm(clip):
     path = clip()
     whole = media.head(path)

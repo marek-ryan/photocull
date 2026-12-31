@@ -1,11 +1,13 @@
 """Undo/redo for file operations.
 
-Move, copy, rotate and rename are reversible and go on the stack. Trash is not —
+Move, copy, rotate, rename and trim are reversible and go on the stack. Trash is not —
 send2trash offers no restore — so trashing clears the history instead of
 pretending it can be undone.
 """
 
+import os
 import shutil
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,16 +22,37 @@ class Item:
     src: Path
     dst: Path
     created: bool = True   # False when dst already existed and was overwritten
+    made: tuple | None = None   # a trim: the clip's `identity`, kept up with the app's own edits
 
 
 @dataclass
 class OpRecord:
-    kind: str                       # "move" | "copy" | "rotate" | "rename"
+    kind: str                       # "move" | "copy" | "rotate" | "rename" | "trim"
     items: list[Item] = field(default_factory=list)
     dest: Path | None = None
     mark: Mark | None = None
     marked: set = field(default_factory=set)   # paths that carried a delete mark
     degrees: int = 0
+    start_ms: int = 0   # a trim: item.src is the video, item.dst the clip cut from it
+    end_ms: int = 0
+    before: set | None = None   # a trim that changed its video's delete mark: the
+                                # session keys of the folders that had it marked
+
+
+_END = 1 << 16   # bytes
+
+
+def identity(path: Path) -> tuple | None:
+    """Tells a file from another that took its name: size, mtime and a hash of
+    both ends. No inode, exFAT hands out new ones."""
+    try:
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            ends = zlib.crc32(fh.read(_END))
+            fh.seek(max(0, st.st_size - _END))
+            return st.st_size, st.st_mtime_ns, zlib.crc32(fh.read(_END), ends)
+    except OSError:
+        return None
 
 
 class History:
@@ -63,6 +86,35 @@ class History:
 
     def pop_redo(self) -> OpRecord | None:
         return self._redo.pop() if self._redo else None
+
+    def _clips(self, path: Path) -> list[Item]:
+        return [it for rec in self._undo if rec.kind == "trim" for it in rec.items if it.dst == path]
+
+    def moved(self, old: Path, new: Path) -> None:
+        """The app renamed or moved `old`. A trim to undo goes along with its
+        clip, whose mtime another drive may have rounded."""
+        for it in self._clips(old):
+            now = identity(new)
+            if now and it.made and now[::2] == it.made[::2]:
+                it.dst, it.made = new, now
+
+    def rewrote(self, path: Path, was: tuple | None) -> None:
+        """The app turned `path`, whose `identity` was `was`."""
+        for it in self._clips(path):
+            if was and it.made == was:
+                it.made = identity(path)
+
+    def recut(self, old: Path, new: Path) -> None:
+        """A redone trim got the name `new`, not `old`. What is to redo after it
+        follows, and a later clip that was called `new` trades names with it."""
+        names = {old: new, new: old}
+        for rec in self._redo:
+            for it in rec.items:
+                it.src, it.dst = names.get(it.src, it.src), names.get(it.dst, it.dst)
+            rec.marked = {names.get(p, p) for p in rec.marked}
+
+    def clear_redo(self) -> None:
+        self._redo.clear()
 
     def clear(self) -> None:
         self._undo.clear()
@@ -106,6 +158,9 @@ class HistoryWorker(QRunnable):
                         continue
                     if not frm.is_file():
                         failed.append((item, "source is gone"))
+                        continue
+                    if item.made is not None and identity(frm) != item.made:
+                        failed.append((item, "another file has that name now"))
                         continue
                     send2trash(str(frm))
                     ok.append(item)
