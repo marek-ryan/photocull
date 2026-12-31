@@ -1135,7 +1135,7 @@ def test_a_failed_turn_changes_nothing(ranged, files, monkeypatch):
 
 
 @pytest.mark.parametrize("left", ["the folder", "the window"])
-def test_a_mark_outlives_a_turn_that_ends_after(ranged, files, tmp_path, turn, monkeypatch, left):
+def test_a_mark_outlives_a_turn_that_ends_after(ranged, files, tmp_path, turn, quit_box, monkeypatch, left):
     monkeypatch.setattr(settings, "persist_marks", True)
     ranged._toggle_delete()
     ranged._save_session()
@@ -1145,8 +1145,7 @@ def test_a_mark_outlives_a_turn_that_ends_after(ranged, files, tmp_path, turn, m
         turn.set()
         assert finished(ranged)
     else:
-        monkeypatch.setattr(window_module.QMessageBox, "exec", lambda box: None)
-        monkeypatch.setattr(window_module.QMessageBox, "clickedButton", lambda box: box.buttons()[1])
+        quit_box.answer = "No"
         threading.Timer(0.2, turn.set).start()
         ranged.close()
     assert parts(files) == []

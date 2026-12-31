@@ -2,6 +2,7 @@
 source's own, over exactly the range asked for."""
 
 import errno
+import json
 import os
 import shutil
 import stat
@@ -60,6 +61,9 @@ def made(tmp_path_factory):
             ffmpeg("-display_rotation", "-90", "-i", get("plain.mp4"), "-c", "copy", path)
         elif name == "two_sounds.mp4":
             ffmpeg("-i", get("plain.mp4"), "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy", path)
+        elif name == "late.mkv":   # the picture after the sound, as ffmpeg 8.0 writes every mkv
+            ffmpeg("-itsoffset", "0.023", "-i", get("plain.mp4"), "-i", get("plain.mp4"),
+                   "-map", "0:v", "-map", "1:a", "-c", "copy", path)
         else:   # the same streams in another container
             ffmpeg("-i", get("plain.mp4"), "-c", "copy", path)
         return path
@@ -96,6 +100,16 @@ def frames(path: Path) -> list[str]:
                           "-fps_mode", "passthrough", "-f", "framehash", "-"],
                          capture_output=True, text=True, check=True, timeout=60).stdout
     return [line.split(",")[-1].strip() for line in out.splitlines() if line[0] != "#"]
+
+
+def keyframes(path: Path) -> list[int]:
+    """When they show, in ms from the start of the file."""
+    out = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json",
+         "-show_entries", "packet=pts_time,flags:format=start_time", f"file:{path}"],
+        capture_output=True, check=True, timeout=60).stdout)
+    start = float(out["format"]["start_time"])
+    return [round((float(p["pts_time"]) - start) * 1000) for p in out["packets"] if "K" in p["flags"]]
 
 
 def names(folder: Path) -> list[str]:
@@ -166,12 +180,13 @@ def test_a_picture_that_stands_still_starts_on_the_frame_on_screen(source):
 
 # ── formats without an edit list ──────────────────────────────────────────────
 
-@pytest.mark.parametrize("name", ["plain.mkv", "vp9.webm"])
+@pytest.mark.parametrize("name", ["plain.mkv", "late.mkv", "vp9.webm"])
 def test_mkv_and_webm_start_on_the_keyframe_before(source, name):
     path = source(name)
-    assert snap_start(path, 1500) == 1000
-    assert snap_start(path, 1000) == 1000
-    assert snap_start(path, 999) == 0 or name == "vp9.webm"
+    first, key = keyframes(path)[:2]
+    assert snap_start(path, 1500) == key
+    assert snap_start(path, key) == key
+    assert snap_start(path, key - 1) == first
     got, want = frames(cut(path, 1500, 2700)), frames(path)[30:81]
     assert got[:len(want)] == want
     assert len(got) - len(want) <= 5

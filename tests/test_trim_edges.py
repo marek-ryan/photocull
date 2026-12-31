@@ -13,6 +13,7 @@ import pytest
 from photocull import media, rotate, trim
 from photocull.rotate import RotateError, rotate_file
 from photocull.trim import TrimError
+from test_trim import keyframes
 
 FFMPEG = shutil.which("ffmpeg")
 needs_ffmpeg = pytest.mark.skipif(not (FFMPEG and shutil.which("ffprobe")), reason="ffmpeg is not installed")
@@ -104,12 +105,13 @@ def test_sound_that_starts_late_ends_with_the_picture(plain, folder, late):
 # ── too short for an mkv ──────────────────────────────────────────────────────
 
 @needs_ffmpeg
-@pytest.mark.parametrize("start, end", [(0, 60), (1010, 1060)])
-def test_an_end_right_after_the_keyframe_of_an_mkv_is_too_short(plain, folder, start, end):
+@pytest.mark.parametrize("nth, after", [(0, 0), (1, 10)])
+def test_an_end_right_after_the_keyframe_of_an_mkv_is_too_short(plain, folder, nth, after):
     path = folder / "a.mkv"
     ffmpeg("-i", plain, "-c", "copy", path)
+    key = keyframes(path)[nth]
     with pytest.raises(TrimError, match="^the range is too short$"):
-        trim.cut(path, start, end)
+        trim.cut(path, key + after, key + 60)
     assert os.listdir(folder) == ["a.mkv"]
 
 
