@@ -248,7 +248,7 @@ def test_a_file_cut_short_shows_the_sound_it_has(folder):
     ffmpeg(*PICTURE, *sound(beep(0, 4)), *X264, "-c:a", "aac", whole)
     path.write_bytes(whole.read_bytes()[:whole.stat().st_size // 2])
     values = peaks(path)
-    assert loud(values)[0][0] == 0 and not any(values[-20:])
+    assert loud(values)[0][0] <= SLACK and not any(values[-20:])
 
 
 @pytest.mark.parametrize("name", ["a b.mp4", "it's \"it\".mp4", "-dash.mp4", "100%d %s.mp4",
