@@ -364,9 +364,10 @@ class ImageLoader(QObject):
         entry = cache.get(path)
         return entry is not None and entry[1] == _stamp(path)
 
-    def invalidate(self, path: Path) -> None:
+    def invalidate(self, path: Path, was: tuple | None = None) -> None:
         """Drop every cached copy of `path`. Call before rewriting the file so
-        the stale disk thumbnail (keyed on the old stamp) is removed too."""
+        the stale disk thumbnail (keyed on the old stamp) is removed too, or
+        after with the size and mtime it had."""
         self._thumb_cache.pop(path, None)
         self._full_cache.pop(path, None)
         self._pending_thumbs.discard(path)
@@ -376,7 +377,7 @@ class ImageLoader(QObject):
         if path in self._full_lru:
             self._full_lru.remove(path)
         try:
-            _disk_key(path).unlink(missing_ok=True)
+            _disk_key(path, (was[1], was[0]) if was else ()).unlink(missing_ok=True)
         except OSError:
             pass
 

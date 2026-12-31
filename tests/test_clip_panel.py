@@ -179,6 +179,66 @@ def test_a_small_panel_keeps_a_line_to_seek_on(panel, size, said):
     assert said == [pytest.approx(3_723_000, rel=0.02)]
 
 
+# ── a range on the seek bar ───────────────────────────────────────────────────
+
+def bounds(panel) -> list[int]:
+    """Where in ms the marks stand, told by their color above the line."""
+    img, line = shot(panel), panel._bar_geometry()[1]
+    y = round(line.center().y()) - 4
+    lit = [x for x in range(round(line.left()) - 3, round(line.right()) + 3)
+           if img.pixelColor(x, y).lightness() > 130]
+    groups = [x for x in lit if x - 1 not in lit]
+    return [round((x + 1 - line.left()) / line.width() * 10_000) for x in groups]
+
+
+@pytest.mark.parametrize("start, end, marks", [
+    (3000, 8000, [3000, 8000]), (3000, None, [3000, 10_000]), (None, 8000, [0, 8000]),
+    (0, 10_000, [0, 10_000]), (3000, 99_999, [3000, 10_000]), (None, None, []),
+])
+def test_a_range_marks_its_bounds(panel, start, end, marks):
+    panel.set_clip_clock(5000, 10_000)
+    panel.set_clip_range(start, end)
+    line = panel._bar_geometry()[1]
+    found = [ms for ms in bounds(panel) if abs(ms - 5000) > 200]   # less the knob
+    assert found == pytest.approx(marks, abs=2 / line.width() * 10_000)
+
+
+def test_the_line_dims_outside_the_range_only(panel):
+    panel.set_clip_clock(5000, 10_000)
+    panel.set_clip_range(3000, 8000)
+    img = shot(panel)
+    before, played, ahead, after = (img.pixelColor(on_bar(panel, share)) for share in (0.15, 0.4, 0.65, 0.9))
+    assert played == theme.accent and ahead == theme.bg_seek
+    assert theme.bg_panel_name.lightness() < after.lightness() < theme.bg_seek.lightness()
+    assert theme.bg_panel_name.blue() < before.blue() < theme.accent.blue()
+
+
+def test_a_bound_shows_over_the_knob(panel):
+    panel.set_clip_clock(3000, 10_000)
+    panel.set_clip_range(3000, None)
+    assert shot(panel).pixelColor(on_bar(panel, 0.3)).lightness() > theme.accent.lightness() + 30
+
+
+def test_a_range_stays_with_its_clip_only(panel, path):
+    plain = shot(panel)
+    panel.set_clip_range(3000, 8000)
+    ranged = shot(panel)
+    assert ranged != plain
+    panel.set_clip(path, QPixmap.fromImage(filled(BLUE)), 10_000)
+    assert shot(panel) == ranged
+    panel.set_clip(path.with_name("other.mp4"), None, 10_000)
+    panel.set_clip(path, QPixmap.fromImage(filled(BLUE)), 10_000)
+    assert shot(panel) == plain
+
+
+def test_a_range_waits_for_the_length(panel, path):
+    panel.set_clip(path.with_name("b.mkv"), None, None)
+    panel.set_clip_range(3000, None)
+    shot(panel)
+    panel.set_clip_clock(0, 10_000)
+    assert bounds(panel)[-2:] == pytest.approx([3000, 10_000], abs=50)
+
+
 # ── mouse ─────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("zoomed", [False, True])

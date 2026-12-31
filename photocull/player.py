@@ -61,6 +61,10 @@ class ClipPlayer(QObject):
         self._late = QTimer(self)
         self._late.setSingleShot(True)
         self._late.timeout.connect(self._seek_lost)
+        self._turn = QTimer(self)   # the time of a range's end frame
+        self._turn.setSingleShot(True)
+        self._turn.setTimerType(Qt.TimerType.PreciseTimer)
+        self._turn.timeout.connect(self._start_over)
         self._reset()
 
     def _reset(self) -> None:
@@ -81,6 +85,8 @@ class ClipPlayer(QObject):
         self._back = 0
         self._latest = None               # newest QVideoFrame
         self._times: tuple[int, int] | None = None   # its start and end in µs
+        self._range: tuple[int, int | None] | None = None   # ms
+        self._past_range = False          # a seek went past its end, so play may too
 
     # ── public API ────────────────────────────────────────────────────────────
 
@@ -121,17 +127,20 @@ class ClipPlayer(QObject):
         if self._path is None or self._playing:
             return
         self._acted = True
-        if self._at_end():
+        self._past_range = False
+        if self._at_end() or not self._in_range():
             self._blank = None
-            self._wanted = 0
+            self._wanted = self._first_ms()
         self._restart = not self._ready
         self._set_playing(True)
         if self._ready:
             if self._wanted is not None and self._sent is None:
                 self._send()
             self._start()
+            self._time_end()
 
     def pause(self) -> None:
+        self._turn.stop()
         if self._playing:
             self._set_playing(False)
             if self._ready:
@@ -147,6 +156,7 @@ class ClipPlayer(QObject):
         self._restart = False
         self._blank = None
         self._wanted = self._clamped(ms)
+        self._past_range = self._ends_before(self._wanted * 1000)
         if self._ready and self._sent is None:
             self._send()
         self.clock.emit(self.position, self._duration)
@@ -165,6 +175,18 @@ class ClipPlayer(QObject):
         else:
             self.nudge(round(direction * (self._span() or 33)))
 
+    def set_range(self, start_ms: int | None, end_ms: int | None) -> None:
+        """Play loops from the frame on screen at `start_ms` through the one at
+        `end_ms`. None is the clip's own start or end, None twice no range."""
+        self._turn.stop()
+        self._range = None if start_ms is None and end_ms is None else (start_ms or 0, end_ms)
+        self._past_range = False
+        if self._playing:
+            if self._in_range():
+                self._time_end()
+            else:
+                self._start_over()
+
     def set_muted(self, muted: bool) -> None:
         self._muted = muted
         if self._sound is not None:
@@ -175,6 +197,7 @@ class ClipPlayer(QObject):
         was_playing = self._playing
         self._paint.stop()
         self._late.stop()
+        self._turn.stop()
         self._reset()
         if self._player is not None and not self._player.source().isEmpty():
             self._player.stop()   # alone it keeps the file open
@@ -240,7 +263,36 @@ class ClipPlayer(QObject):
         last = self._last_ms()
         return last is not None and self.position >= last - self._span() / 2
 
+    def _first_ms(self) -> int:
+        return self._range[0] if self._range else 0
+
+    def _ends_before(self, us: int) -> bool:
+        """Whether the range is over for a frame that starts at `us`."""
+        end = self._range[1] if self._range else None
+        return end is not None and us >= (end + 1) * 1000   # an edge falls between two ms
+
+    def _in_range(self) -> bool:
+        if self._range is None:
+            return True
+        if self._wanted is None and self._sent is None and self._times:
+            start, end = self._times
+        else:
+            start = end = self.position * 1000
+        return end >= self._range[0] * 1000 and not self._ends_before(start)
+
+    def _start_over(self) -> None:
+        self._wanted = self._first_ms()
+        if self._ready and self._sent is None:
+            self._send()
+
+    def _time_end(self) -> None:
+        """The end frame has its time also when no other comes after it."""
+        if (self._playing and not self._past_range and self._sent is None and self._times
+                and self._ends_before(self._times[1])):
+            self._turn.start(round(self._span()))
+
     def _send(self) -> None:
+        self._turn.stop()
         self._sent, self._wanted = self._clamped(self._wanted), None
         self._unseen = None
         if self._ended:
@@ -334,7 +386,7 @@ class ClipPlayer(QObject):
         self._ready = True
         self._duration = self._player.duration()
         if self._playing and self._restart and self._at_end():
-            self._wanted = 0
+            self._wanted = self._first_ms()
         if self._wanted is not None:
             self._send()
         if self._playing:
@@ -348,10 +400,12 @@ class ClipPlayer(QObject):
         self._sent = self._unseen = None
         self._late.stop()
         self._ended = True
-        if self._restart and missed is not None:   # at the end of a clip without a length
-            self._restart = False
-            self._wanted = 0
-            self._send()
+        # Asked for at the end of a clip without a length, or there is a range
+        if self._playing and (self._range or (self._restart and missed is not None)):
+            if missed is None:
+                self._found_last()
+            self._restart = self._past_range = False
+            self._start_over()
             self._start()
             return
         self._set_playing(False)
@@ -373,6 +427,7 @@ class ClipPlayer(QObject):
     def _fail(self, message: str) -> None:
         self._paint.stop()
         self._late.stop()
+        self._turn.stop()
         was_playing = self._playing
         self._reset()
         if was_playing:
@@ -395,6 +450,11 @@ class ClipPlayer(QObject):
             target = self._sent * 1000
             if self._playing and not times[0] - _NEAR_US <= target <= times[1] + _NEAR_US:
                 return
+            if self._ends_before(times[0]) and not self._ends_before(target):
+                return   # on its way back into the range
+        elif self._playing and not self._past_range and self._ends_before(times[0]):
+            self._start_over()
+            return
         self._times = times
         if self._last is not None and times[0] > self._last * 1000:
             self._last = None
@@ -415,6 +475,9 @@ class ClipPlayer(QObject):
                 self._look()
             elif self._sent is None and not here:
                 self._unseen = landed   # maybe a frame from before the seek
+        if self._unseen is None and not self._ends_before(times[0]):
+            self._past_range = False
+        self._time_end()
         self._latest = _multimedia().QVideoFrame(frame)   # the argument dies with this slot
         if not self._paint.isActive():
             size = frame.size()

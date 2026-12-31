@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PyQt6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .state import AppState, Mark
@@ -31,6 +31,9 @@ _BAR_GAP    = 4    # between the name pill and the seek bar under it
 _BAR_LINE   = 4
 _BAR_KNOB   = 5    # radius
 _BAR_MIN    = 40   # a shorter line than this and the time gives way
+_BAR_BOUND  = 7    # a trim bound's reach above and below the line's middle
+_BAR_FOOT   = 3    # its hooks, turned toward the range
+_BAR_DIM    = 0.65 # how far the line outside the bounds fades
 _GLYPH_MAX  = 34   # radius
 
 
@@ -149,6 +152,22 @@ class ImagePanel(QWidget):
             self._clip_playing = playing
             self.update()
 
+    def set_clip_range(self, start_ms: int | None, end_ms: int | None) -> None:
+        """Mark a range on the seek bar. None is the clip's own start or end,
+        None twice no range."""
+        if self._clip:
+            self._clip_range = None if start_ms is None and end_ms is None else (start_ms or 0, end_ms)
+            self.update()
+
+    def turn_clip(self, degrees: int) -> None:
+        """The clip's file was turned: so is what shows, until the new still comes."""
+        turn = QTransform().rotate(degrees)
+        if self._frame is not None:
+            self._frame = self._frame.transformed(turn)
+        if self._pixmap is not None:
+            self._pixmap = self._pixmap.transformed(turn)
+        self.reset_zoom()
+
     @property
     def is_clip(self) -> bool:
         return self._clip
@@ -156,6 +175,11 @@ class ImagePanel(QWidget):
     @property
     def clip_position(self) -> int:
         return self._clip_pos
+
+    @property
+    def clip_duration(self) -> int:
+        """In ms, 0 while unknown."""
+        return self._clip_dur
 
     @property
     def is_zoomed(self) -> bool:
@@ -217,6 +241,7 @@ class ImagePanel(QWidget):
         self._clip_pos = 0
         self._clip_dur = 0
         self._clip_playing = False
+        self._clip_range: tuple[int, int | None] | None = None
         self._bar_press = False
         self._click = False   # the press may still turn out to be a click on the clip
 
@@ -392,7 +417,12 @@ class ImagePanel(QWidget):
             done.setWidth(line.width() * min(1.0, self._clip_pos / self._clip_dur))
             p.setBrush(theme.accent)
             p.drawRoundedRect(done, 2, 2)
+            if self._clip_range:
+                self._dim_outside(p, line)
+                p.setBrush(theme.accent)
             p.drawEllipse(QPointF(done.right(), line.center().y()), _BAR_KNOB, _BAR_KNOB)
+            if self._clip_range:   # over the knob, which sits on a bound just set
+                self._paint_bounds(p, line)
         p.setFont(_name_font())
         fm = p.fontMetrics()
         right = pill.right() - _NAME_PAD_X
@@ -405,6 +435,29 @@ class ImagePanel(QWidget):
         p.setPen(theme.fg_panel_name)
         p.drawText(QRectF(right - total_w - now_w, top, now_w, bar_h), align, now)
         p.restore()
+
+    def _bounds(self, line: QRectF) -> tuple[float, float]:
+        """Where the range starts and ends on the seek bar's line."""
+        start, end = self._clip_range
+        if end is None:
+            end = self._clip_dur
+        return tuple(line.left() + line.width() * min(1.0, ms / self._clip_dur) for ms in (start, end))
+
+    def _dim_outside(self, p: QPainter, line: QRectF) -> None:
+        left, right = self._bounds(line)
+        p.setBrush(theme.bg_panel_name)
+        p.setOpacity(_BAR_DIM)
+        p.drawRect(QRectF(line.left(), line.top(), left - line.left(), line.height()))
+        p.drawRect(QRectF(right, line.top(), line.right() - right, line.height()))
+        p.setOpacity(1.0)
+
+    def _paint_bounds(self, p: QPainter, line: QRectF) -> None:
+        p.setBrush(theme.fg_panel_name)
+        middle = line.center().y()
+        for x, foot in zip(self._bounds(line), (_BAR_FOOT, -_BAR_FOOT)):
+            p.drawRect(QRectF(x - 1, middle - _BAR_BOUND, 2, 2 * _BAR_BOUND))
+            for y in (middle - _BAR_BOUND, middle + _BAR_BOUND - 2):
+                p.drawRect(QRectF(x, y, foot, 2).normalized())
 
     def _paint_name(self, p: QPainter, w: int, h: int) -> None:
         p.setFont(_name_font())

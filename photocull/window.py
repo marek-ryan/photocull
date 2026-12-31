@@ -2,9 +2,11 @@ import dataclasses
 import os
 import re
 import stat
+import threading
 import time
 from itertools import product
 from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image
 from PIL.ExifTags import TAGS
@@ -36,12 +38,12 @@ from .browser import (
 from . import settings, theme
 from .paths import tilde
 from .drag import LeaveWatch, drag_pixmap
-from .history import History, HistoryWorker, Item, OpRecord, pool as history_pool
+from .history import History, HistoryWorker, Item, OpRecord, identity, pool as history_pool
 from .jumps import Jumps, Spot
 from .grid_panel import GridPanel, next_section, section_of, section_title
 from .image_panel import ImagePanel
 from .loader import ImageLoader
-from . import dupes, exif, media, session, similar, video
+from . import dupes, exif, media, session, similar, trim, video
 from .opens import Open, Opens, sharing
 from .player import ClipPlayer
 from .rotate import RotateError, rotate_file
@@ -56,6 +58,9 @@ from .thumb_bar import ThumbBar
 _BANDS = {"folder": "by folder", "date": "by date", "off": "off"}
 _PANEL_BROWSER_MIN = QSize(600, 280)   # a panel this size holds the browser, a full name in view
 _CLIP_REST_MS = 250   # a landing on a video this long gets its sharp still, so holding j or k gets none
+_NO_RANGE = None, None
+_TO_THE_END = 1 << 40    # ms, past any video
+_END_FRAME_MS = 2        # trim.cut leaves out a frame that starts right at its end, the one in view there
 
 
 # ── wording ───────────────────────────────────────────────────────────────────
@@ -177,6 +182,51 @@ class _ClipRowsWorker(QRunnable):
         except Exception:
             rows = []   # an odd file shows its size alone
         self.signals.done.emit(self._path, self._key, rows)
+
+
+class _EditSignals(QObject):
+    done = pyqtSignal(object, str)   # what the edit gave back, and why it failed or ""
+
+
+class _EditWorker(QRunnable):
+    """Runs a cut or a turn of a video, or the look for a keyframe."""
+
+    def __init__(self, edit):
+        super().__init__()
+        self.signals = _EditSignals()
+        self._edit = edit
+
+    def run(self) -> None:
+        found, reason = None, ""
+        try:
+            found = self._edit()
+        except Exception as exc:
+            reason = getattr(exc, "strerror", None) or str(exc) or "it can't be done"
+        self.signals.done.emit(found, reason)
+
+
+class _Range(NamedTuple):
+    """What a trim of a video keeps, in ms. None is its own start or end."""
+    start: int | None
+    end: int | None
+    sig: tuple | None   # the file it was set on
+
+
+class _Snap(NamedTuple):
+    """A start asked for that waits for its keyframe."""
+    path: Path
+    sig: tuple | None   # the file as it was then
+    stop: threading.Event
+
+
+def _cut_span(start: int | None, end: int | None) -> tuple[int, int]:
+    """A range as trim.cut takes it."""
+    return start or 0, _TO_THE_END if end is None else end + _END_FRAME_MS
+
+
+def _without_x(rec: list) -> list:
+    """A saved record less its delete mark."""
+    return [rec[0].replace("x", ""), *rec[1:]]
 
 
 # ── live refresh ──────────────────────────────────────────────────────────────
@@ -500,6 +550,14 @@ class HelpOverlay(_BaseOverlay):
             ("s",            "cycle sort"),
             ("R",            "rotate 90 CW (writes file)"),
         ]),
+        ("VIDEO", [
+            (";",            "play / pause, as a click"),
+            ("← / →",        "back / fwd 5 s, shift 30 s"),
+            (", / .",        "back / fwd one frame"),
+            ("⇧ m",          "sound on / off"),
+            ("[ / ] · \\",    "trim from / to here · clear"),
+            ("Ctrl+S",       "save the trim as a new clip"),
+        ]),
         ("MARK & DELETE", [
             ("x",            "toggle delete mark"),
             ("Ctrl+X (grid)", "delete-mark whole row"),
@@ -536,10 +594,6 @@ class HelpOverlay(_BaseOverlay):
             ("-",            "zoom out"),
             ("0",            "reset zoom"),
             ("↑ ↓ ← →",     "pan when zoomed"),
-        ]),
-        ("UNDO", [
-            ("Ctrl+U",       "undo move / copy / rotate / rename"),
-            ("Ctrl+R",       "redo"),
         ]),
         ("BROWSE", [
             ("o",            "overlay browser"),
@@ -586,11 +640,9 @@ class HelpOverlay(_BaseOverlay):
             ("/",            "search keybinds"),
             ("q",            "quit (y / n)"),
         ]),
-        ("VIDEO", [
-            (";",            "play / pause, as a click"),
-            ("← / →",        "back / fwd 5 s, shift 30 s"),
-            (", / .",        "back / fwd one frame"),
-            ("⇧ m",          "sound on / off"),
+        ("UNDO", [
+            ("Ctrl+U",       "undo file changes, not trash"),
+            ("Ctrl+R",       "redo"),
         ]),
     ]
 
@@ -1307,6 +1359,10 @@ class MainWindow(QMainWindow):
         self._player: ClipPlayer | None = None   # made for the first video
         self._clip_at: tuple[int, Path] | None = None   # the panel and video it is on
         self._clip_sigs: list[tuple | None] = [None] * 4   # each panel's video as it was on disk
+        self._ranges: dict[Path, _Range] = {}   # set to trim, kept while the app runs
+        self._snap: _Snap | None = None
+        self._trim_ask: tuple[Path, tuple] | None = None   # the video and range the save prompt is for
+        self._edit_stop: threading.Event | None = None   # ends the cut or turn that runs
         self._clip_look = QTimer(self)   # a layout change hides and shows a panel in one call
         self._clip_look.setSingleShot(True)
         self._clip_look.setInterval(0)
@@ -1338,6 +1394,8 @@ class MainWindow(QMainWindow):
         self._layout_prompt.chosen.connect(self._on_layout_chosen)
         self._layout_to = 1
         self._layout_from = 0   # the active panel the prompt's rows were named from
+        self._trim_prompt = ChoiceOverlay(self)
+        self._trim_prompt.chosen.connect(self._on_trim_chosen)
         self._info_overlays: list[InfoOverlay] = [
             InfoOverlay(self._stacks[i], self._img_panels[i]) for i in range(4)
         ]
@@ -1709,6 +1767,7 @@ class MainWindow(QMainWindow):
             overlay.restyle()
         self._sel_picker.update()
         self._layout_prompt.update()
+        self._trim_prompt.update()
         self._rename_prompt.restyle()
 
     # ── UI construction ───────────────────────────────────────────────────────
@@ -1959,6 +2018,7 @@ class MainWindow(QMainWindow):
         still, seconds = self.loader.get_full(path), media.duration(path)
         panel.set_clip(path, still or self.loader.get_thumbnail(path),
                        round(seconds * 1000) if seconds else None)
+        panel.set_clip_range(*self._range_of(path))
         if still is None:
             self._clip_rest.start()
 
@@ -2017,6 +2077,7 @@ class MainWindow(QMainWindow):
         if self._player.path is None:
             slot, path = self._clip_at
             self._player.load(path, self._img_panels[slot].clip_position)
+            self._player.set_range(*self._range_of(path))
         return self._player.path is not None
 
     def _on_clip(self, act) -> None:
@@ -2094,11 +2155,304 @@ class MainWindow(QMainWindow):
             self._on_clip(lambda player: player.step(1 if key == Qt.Key.Key_Period else -1))
         elif key == Qt.Key.Key_M and shift:
             self._toggle_muted()
+        elif key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+            if not event.isAutoRepeat():
+                self._on_clip(lambda player: self._set_bound(key == Qt.Key.Key_BracketLeft,
+                                                             player.position))
+        elif key == Qt.Key.Key_Backslash:
+            self._clear_range()
         else:
             return False
         self._last_grid_key = None   # g ; j is no gj
         self._last_image_key = None
         return True
+
+    # ── trim ──────────────────────────────────────────────────────────────────
+
+    def _range_of(self, path: Path) -> tuple[int | None, int | None]:
+        """The range set on `path`. One set on a file written over since is gone."""
+        found = self._ranges.get(path)
+        if found is None:
+            return _NO_RANGE
+        if found.sig != _file_sig(path):
+            del self._ranges[path]
+            return _NO_RANGE
+        return found.start, found.end
+
+    def _set_range(self, path: Path, start: int | None, end: int | None) -> None:
+        if (start, end) == _NO_RANGE:
+            self._ranges.pop(path, None)
+        else:
+            self._ranges[path] = _Range(start, end, _file_sig(path))
+        for panel in self._img_panels:
+            if panel.is_clip and panel.current_path == path:
+                panel.set_clip_range(start, end)
+        if self._player is not None and self._player.path is not None and self._clip_at[1] == path:
+            self._player.set_range(start, end)
+
+    def _drop_ranges(self, paths) -> None:
+        """`paths` left for the trash or another folder."""
+        for path in paths:
+            self._ranges.pop(path, None)
+
+    def _clear_range(self) -> None:
+        path = self._img_panels[self._clip_slot()].current_path
+        self._drop_snap()
+        if self._range_of(path) != _NO_RANGE:
+            self._set_range(path, *_NO_RANGE)
+            self._flash("Trim cleared", 1500)
+
+    def _set_bound(self, first: bool, ms: int) -> None:
+        """[ or ] at `ms`. Without an edit list a cut starts on a keyframe, so
+        there the start waits for ffprobe to find it."""
+        path = self._clip_at[1]
+        if not first or media.has_header(path.name):
+            self._put_bound(path, first, ms)
+            return
+        self._drop_snap()
+        self._snap = asked = _Snap(path, _file_sig(path), threading.Event())
+        worker = _EditWorker(lambda: trim.snap_start(path, ms, cancel=asked.stop))
+        worker.signals.done.connect(lambda at, reason: self._on_snapped(asked, at, reason))
+        QThreadPool.globalInstance().start(worker)
+
+    def _drop_snap(self) -> None:
+        """End the look for a keyframe. No answer comes of it."""
+        if self._snap is not None:
+            self._snap.stop.set()
+            self._snap = None
+
+    def _on_snapped(self, asked: _Snap, at: int | None, reason: str) -> None:
+        if asked is not self._snap:
+            return
+        self._snap = None
+        path, slot = asked.path, self._clip_slot()
+        if slot is None or self._img_panels[slot].current_path != path:
+            return
+        if not reason and _file_sig(path) != asked.sig:
+            reason = "the video changed"
+        if reason:
+            self._flash(f"Trim failed: {reason}", 5000)
+        else:
+            self._put_bound(path, True, at, " (starts on a keyframe)")
+
+    def _put_bound(self, path: Path, first: bool, ms: int, note: str = "") -> None:
+        """A bound on the wrong side of the other clears that one, so a new
+        range can always be begun."""
+        if not first and ms <= 0:
+            self._flash("A trim can't end at the very start of the video", 3000)
+            return
+        start, end = self._range_of(path)
+        if first:
+            start, end = ms, None if end is not None and end <= ms else end
+        else:
+            start, end = None if start is not None and ms <= start else start, ms
+        self._set_range(path, start, end)
+        if end is None:
+            end = self._img_panels[self._clip_slot()].clip_duration or None
+        till = "the end" if end is None else media.length_text(end // 1000)   # as on the seek bar
+        self._flash(f"Trim {media.length_text((start or 0) // 1000)} to {till}{note}"
+                    "  ·  Ctrl+S saves  ·  \\ clears", 5000)
+
+    def _ask_trim(self) -> None:
+        """Ctrl+S: ask what becomes of the original, then cut. Nothing on a photo."""
+        slot = self._clip_slot()
+        if slot is None:
+            return
+        if self._ops_busy:
+            self._flash("A file operation is still running.", 2500)
+            return
+        panel = self._img_panels[slot]
+        path = panel.current_path
+        if self._snap is not None and self._snap.path == path:
+            self._flash("Still looking for the keyframe to start on.", 2500)
+            return
+        start, end = self._range_of(path)
+        if (start, end) == _NO_RANGE:
+            self._flash("Nothing to save yet  ·  [ and ] set where a trim starts and ends", 3000)
+            return
+        self._pause_clip()
+        self._trim_ask = path, (start, end)
+        till = panel.clip_duration if end is None else end
+        length = f"  →  {media.length_text((till - (start or 0)) / 1000)}" if till else ""
+        self._trim_prompt.show_for(f"SAVE TRIM{length}", [
+            ("k", "keep", "Keep the original"),
+            ("d", "mark", "Mark the original for deletion"),
+        ], "Enter  keep the original    Esc  cancel")
+
+    def _on_trim_chosen(self, choice: str) -> None:
+        path, span = self._trim_ask
+        if self._range_of(path) != span:   # written over or gone while the prompt was up
+            self._flash("Trim failed: the video changed", 4000)
+            return
+        start_ms, end_ms = _cut_span(*span)
+        self._cut(OpRecord(kind="trim", items=[Item(src=path, dst=path)],
+                           marked={path} if choice == "mark" else set(),
+                           start_ms=start_ms, end_ms=end_ms))
+
+    def _cut(self, rec: OpRecord, redo: bool = False) -> None:
+        """Save the trim `rec` asks for. It holds the clip's path only once
+        that is written."""
+        src = rec.items[0].src
+        self._flash(f"Trimming {src.name}…", 60000)
+        self._run_edit(lambda stop: (identity(src), trim.cut(src, rec.start_ms, rec.end_ms, cancel=stop)),
+                       lambda found, reason: self._on_cut(rec, redo, *(found or (None, None)), reason))
+
+    def _run_edit(self, edit, done) -> None:
+        """Run a cut or a turn on a worker. `edit` gets the event a quit sets,
+        `done` what it gave back and why it failed."""
+        self._ops_busy = True
+        stop = self._edit_stop = threading.Event()
+
+        def finish(found, reason: str) -> None:
+            self._ops_busy = False
+            self._edit_stop = None
+            done(found, reason)
+
+        worker = _EditWorker(lambda: edit(stop))
+        worker.signals.done.connect(finish)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_cut(self, rec: OpRecord, redo: bool, was: tuple | None, clip: Path | None,
+                reason: str) -> None:
+        """The clip joins every open folder that would list it. The mark on
+        the original comes, or goes when it is kept, only now that there is one."""
+        src, name = rec.items[0].src, rec.items[0].dst
+        asked = bool(rec.marked)
+        made = None if reason else identity(clip)
+        if not reason and made is None:
+            reason = "the clip is gone" + (", the original is not marked" if asked else "")
+        if reason:
+            if redo:
+                self._history.push_redo(rec)
+            self._flash(f"Trim failed: {reason}", 5000)
+            return
+        if _cut_span(*self._range_of(src)) == (rec.start_ms, rec.end_ms):
+            self._set_range(src, *_NO_RANGE)
+        for cache in (self.loader, exif, similar):
+            cache.invalidate(clip)   # a clip trashed by an undo may have had the name
+        same = identity(src) == was
+        before = self._mark_original(src, asked) if same else None
+        if redo and clip != name:
+            self._history.recut(name, clip)
+        (self._history.push_undo if redo else self._history.push)(dataclasses.replace(
+            rec, items=[Item(src=src, dst=clip, made=made)], before=before))
+        over = {clip} if self._listing(clip) is not None else set()   # its file left during the cut
+        self._land_in_open([clip], over, skip=None)
+        if over:
+            self._refresh_file_selection()
+        self._update_status()
+        msg = f"Saved {clip.name}"
+        if not any(op.state.lists(clip) for op in self._held()):
+            msg += " in the previous folder"
+        if asked and not same:
+            msg += f", the original {'changed' if src.exists() else 'is gone'} and is not marked"
+        elif asked:
+            on = any(op.state.is_delete(src) for op in self._held())
+            msg += (", the original is marked for deletion" if on or before is not None
+                    else ", the original is not marked")
+        elif before is not None:
+            msg += ", the original is no longer marked for deletion"
+        self._flash(f"{msg}  ·  Ctrl+U undoes it", 5000)
+
+    def _marked_in(self, op: Open, path: Path) -> bool | None:
+        """Whether an open folder has `path` marked for deletion, by what it
+        carries while zv hides the video. None when it doesn't have it."""
+        st = op.state
+        if path in self._full_list(st):
+            return st.is_delete(path)
+        if st.lists(path) and not _shown(path):
+            return "x" in op.carried.get(st.rel(path), [""])[0]
+        return None
+
+    def _put_mark(self, op: Open, path: Path, on: bool) -> bool:
+        """Set or clear the delete mark there. False when that changes nothing."""
+        if self._marked_in(op, path) in (on, None):
+            return False
+        st, mark = op.state, Mark.DELETE if on else None
+        if path in self._full_list(st):
+            if on:
+                st.marks[path] = mark
+            else:
+                st.unmark(path)
+            return True
+        rec = op.carried.pop(st.rel(path), [""])
+        kept = session.record_for(path, mark, session._picked(rec[0]))
+        if kept:
+            op.carried[st.rel(path)] = kept
+        op.sig = None
+        return True
+
+    def _mark_original(self, path: Path, on: bool) -> set | None:
+        """Mark a trimmed video in every open folder that lists it, or take the
+        mark off. Returns the keys of the folders that had it marked, for the
+        undo, or None when nothing changed."""
+        held = self._held()
+        had = {op.key for op in held if self._marked_in(op, path)}   # some share their marks
+        if not any([self._put_mark(op, path, on) for op in held]):
+            return None
+        if on:
+            return had | (session.marking(path) - {op.key for op in held})
+        self._amend_records(path, _without_x, had.__contains__)
+        return had
+
+    def _restore_mark(self, rec: OpRecord) -> None:
+        """Give a trimmed video the mark it had before the save, or take off
+        the one that set, in closed folders too."""
+        path, had, held = rec.items[0].src, rec.before, self._held()
+        for op in held:
+            if (op.key in had) is not bool(rec.marked):
+                self._put_mark(op, path, not rec.marked)
+        if rec.marked:
+            self._amend_records(path, _without_x, lambda key: key not in had)
+        elif settings.persist_marks:
+            before = session._fingerprint()
+            session.mark(path, had - {op.key for op in held})
+            self._wrote_sessions(before)
+        self._repaint_mark_views()
+        self.thumb_bar.refresh_marks()
+        self._touch_session()
+
+    def _amend_records(self, path: Path, edit, where=lambda key: True) -> None:
+        """Change what is saved of `path` for any folder whose key passes
+        `where`, and what the open ones carry of it to their next save."""
+        before = session._fingerprint()
+        session.amend(path, edit, where)
+        self._wrote_sessions(before)
+        for op in self._held():
+            name = session.record_name(op.state, path)
+            if name in op.carried and where(op.key):
+                op.carried[name] = edit(op.carried[name])
+                if not op.carried[name][0]:
+                    del op.carried[name]
+                op.sig = None
+
+    def _trim_undone(self, rec: OpRecord, failed: list) -> None:
+        clip, made = rec.items[0].dst, rec.items[0].made
+        if failed:
+            there = os.path.isfile(clip)
+            if identity(clip) in (made, None) if there else not clip.parent.is_dir():
+                self._history.push_undo(rec)   # the clip is only out of reach
+                self._flash(f"Trim not undone — {failed[0][1]}.", 5000)
+                return
+            self._history.clear_redo()   # what came after the trim may name the clip
+            msg = f"Trim not undone — {failed[0][1] if there else 'the clip is gone'}"
+            if rec.marked and rec.before is not None:   # without the clip the original is all there is
+                self._restore_mark(rec)
+                msg += ", the original is no longer marked for deletion"
+            self._update_status()
+            self._flash(f"{msg}.", 5000)
+            return
+        listing = self._listing(clip)
+        if listing is not None:
+            self._files_left([clip], st=listing.state)
+        msg = f"Undid trim: {clip.name} trashed"
+        if rec.before is not None:
+            self._restore_mark(rec)
+            if not rec.marked:
+                msg += ", the original is marked for deletion again"
+        self._history.push_redo(rec)
+        self._update_status()
+        self._flash(f"{msg}.", 4000)
 
     # ── IPC / directory switching ─────────────────────────────────────────────
 
@@ -2189,6 +2543,8 @@ class MainWindow(QMainWindow):
             self._rename_prompt.close_prompt()   # its photo belongs to the view left behind
         if self._layout_prompt.is_up():
             self._layout_prompt._dismiss()   # the folders it offers are changing
+        if self._trim_prompt.is_up():
+            self._trim_prompt._dismiss()
         if self._pending_op or self._sidebar_pick_mode:
             self._cancel_pick_mode()
 
@@ -3247,6 +3603,7 @@ class MainWindow(QMainWindow):
         listing, so that folder keeps them, flags and all."""
         st = self.state if st is None else st
         looked = looked or {}
+        self._drop_ranges(gone)
         for path in gone:
             self.loader.invalidate(path)
         hit = []   # what each panel shows, taken before any list changes
@@ -3649,6 +4006,10 @@ class MainWindow(QMainWindow):
         live = self.state if st is None else self._live(st)
         chosen = paths if paths is not None else (st if live is None else live).get_selection(mark)
         moved = [p for p in chosen if p not in failed]
+        if op == "move":
+            self._drop_ranges(moved)
+            for path in moved:
+                self._history.moved(path, dest / path.name)
         landed = [dest / p.name for p in moved]
         # The newcomer takes the path of a file it overwrote, but none of its
         # marks or cached reads, in the source's own tree or a folder open elsewhere.
@@ -4159,6 +4520,9 @@ class MainWindow(QMainWindow):
         self.loader.rename(old, new)   # first: a fingerprint is read off the thumbnail at the new key
         exif.rename(old, new)
         similar.rename(old, new)
+        self._history.moved(old, new)
+        if old in self._ranges:
+            self._ranges[new] = self._ranges.pop(old)
         for browser in (self._sidebar, self._embedded_browser):
             browser.renamed(old, new)   # before the view moves: the sidebar follows by path
         # On disk first: the saves below then write each open folder's record
@@ -4245,7 +4609,15 @@ class MainWindow(QMainWindow):
             if forward:
                 return ("Redo rotate", f"Rotate {name} 90 CW again?", "")
             return ("Undo rotate", f"Rotate {name} back 270 CW?",
+                    "The picture itself is not re-encoded." if media.is_video_name(name) else
                     "Rewritten in place; lossless for JPEG where jpegtran is available.")
+        if rec.kind == "trim":
+            it = rec.items[0]
+            if forward:
+                return ("Redo trim", f"Trim {it.src.name} to a new clip again?",
+                        "It is marked for deletion again." if rec.marked else "")
+            mark = "" if rec.before is None else f", its delete mark comes {'off' if rec.marked else 'back'}"
+            return ("Undo trim", f"Trash {it.dst.name}?", f"The original is untouched{mark}.")
         if rec.kind == "move":
             if forward:
                 return ("Redo move", f"Move {files} to\n{rec.dest} again?", "")
@@ -4286,19 +4658,23 @@ class MainWindow(QMainWindow):
         if rec.kind == "rotate":
             self._replay_rotate(rec, forward)
             return
+        if rec.kind == "trim" and forward:
+            self._cut(rec, redo=True)
+            return
 
         if rec.kind in ("move", "rename"):
             pairs = [(it, it.dst, it.src) if not forward else (it, it.src, it.dst)
                      for it in rec.items]
             op = "move"
-        else:  # copy
+        else:  # copy, or a trim to undo
             pairs = ([(it, it.dst, it.src) for it in rec.items] if not forward
                      else [(it, it.src, it.dst) for it in rec.items])
             op = "trash" if not forward else "copy"
 
         self._ops_busy = True
         if rec.kind != "rename":   # a renamed video goes on
-            self._free_clip({p for it in rec.items for p in (it.src, it.dst)})
+            self._free_clip({p for it in rec.items for p in (it.src, it.dst)}
+                            - ({rec.items[0].src} if rec.kind == "trim" else set()))
         st = self.state   # only to tell when nothing open is left to update
         worker = HistoryWorker(pairs, op)
         worker.signals.done.connect(
@@ -4308,13 +4684,16 @@ class MainWindow(QMainWindow):
     def _replay_rotate(self, rec, forward: bool) -> None:
         item = rec.items[0]
         degrees = rec.degrees if forward else (360 - rec.degrees) % 360
+        if media.is_video_name(item.src.name):
+            self._turn_clip(item.src, degrees,
+                            lambda reason: self._rotate_replayed(rec, forward, reason))
+            return
         similar.invalidate(item.src)
         self.loader.invalidate(item.src)
         try:
             rotate_file(item.src, degrees)
         except (RotateError, OSError) as exc:
-            (self._history.push_redo if forward else self._history.push_undo)(rec)
-            self._flash(f"Rotate failed: {exc}", 4000)
+            self._rotate_replayed(rec, forward, str(exc))
             return
         self._restamp(item.src)
         self.loader.request_thumbnail(item.src)
@@ -4322,8 +4701,15 @@ class MainWindow(QMainWindow):
         self._refresh_all()
         self.thumb_bar.refresh_marks()
         self._rewrote(item.src)
+        self._rotate_replayed(rec, forward)
+
+    def _rotate_replayed(self, rec, forward: bool, reason: str = "") -> None:
+        if reason:
+            (self._history.push_redo if forward else self._history.push_undo)(rec)
+            self._flash(f"Rotate failed: {reason}", 4000)
+            return
         (self._history.push_undo if forward else self._history.push_redo)(rec)
-        self._flash(f"{'Redid' if forward else 'Undid'} rotate of {item.src.name}", 2500)
+        self._flash(f"{'Redid' if forward else 'Undid'} rotate of {rec.items[0].src.name}", 2500)
 
     def _on_history_done(self, rec, forward: bool, ok: list, failed: list, st=None) -> None:
         """A replayed move or copy is done. Every open folder a file left or
@@ -4332,11 +4718,20 @@ class MainWindow(QMainWindow):
         if rec.kind == "rename":   # ahead of the folder check: _renamed covers a folder left
             self._rename_replayed(rec, forward, ok, failed)
             return
+        if rec.kind == "trim":
+            self._trim_undone(rec, failed)
+            return
         for it in ok:
             self.loader.invalidate(it.src)
             self.loader.invalidate(it.dst)
         landed = [(it.dst if forward else it.src) for it in ok]
         gone = {(it.src if forward else it.dst) for it in ok}
+        removes = rec.kind == "move" or (rec.kind == "copy" and not forward)
+        if removes:
+            self._drop_ranges(gone)
+        if rec.kind == "move":
+            for it in ok:
+                self._history.moved(*((it.src, it.dst) if forward else (it.dst, it.src)))
         touched = [op for op in self._held()
                    if not gone.isdisjoint(self._full_list(op.state))
                    or any(op.state.lists(p) for p in landed)]
@@ -4347,7 +4742,6 @@ class MainWindow(QMainWindow):
         if self.state.focused:
             self._exit_focus()   # first: leaving a focus can put other folders back in panels
 
-        removes = rec.kind == "move" or (rec.kind == "copy" and not forward)
         for op in touched:
             st = op.state
             left = gone.intersection(self._full_list(st)) if removes else set()
@@ -5064,11 +5458,11 @@ class MainWindow(QMainWindow):
         path = self._current_path(slot)
         if path is None:
             return
-        if media.is_video_name(path.name):
-            self._flash("Videos can't be rotated yet", 2500)
-            return
         if self._ops_busy:
             self._flash("A file operation is still running.", 2500)
+            return
+        if media.is_video_name(path.name):
+            self._turn_clip(path, degrees, lambda reason: self._on_rotated(path, degrees, reason))
             return
         similar.invalidate(path)
         self.loader.invalidate(path)
@@ -5084,10 +5478,55 @@ class MainWindow(QMainWindow):
             if self._current_path(i) == path:
                 self._refresh_panel(i)
         self.thumb_bar.refresh_marks()
+        self._rewrote(path)
+        self._on_rotated(path, degrees)
+
+    def _on_rotated(self, path: Path, degrees: int, reason: str = "") -> None:
+        if reason:
+            self._flash(f"Rotate failed: {reason}", 4000)
+            return
         self._history.push(OpRecord(kind="rotate", items=[Item(src=path, dst=path)],
                                     degrees=degrees))
-        self._rewrote(path)
         self._flash(f"Rotated {path.name} 90 CW  ·  Ctrl+U undoes it", 2500)
+
+    def _turn_clip(self, path: Path, degrees: int, done) -> None:
+        """Turn a video on a worker, as a plain copy of a big one takes
+        seconds. `done` gets why it failed."""
+        self._free_clip([path])
+        was, saved, made = _file_sig(path), session._stat(path), identity(path)
+
+        def finish(_, reason: str) -> None:
+            if not reason:
+                self._history.rewrote(path, made)
+                self._clip_turned(path, degrees, was, saved)
+            done(reason)
+
+        self._flash(f"Rotating {path.name}…", 60000)
+        self._run_edit(lambda stop: rotate_file(path, degrees, cancel=stop), finish)
+
+    def _clip_turned(self, path: Path, degrees: int, was: tuple | None, saved: tuple | None) -> None:
+        """Every view follows. A panel on it keeps its place in the video, its
+        picture turned until the new ones come."""
+        self.loader.invalidate(path, was)
+        similar.invalidate(path)
+        self._restamp(path)
+        sig, now = _file_sig(path), session._stat(path)
+        bounds = self._ranges.get(path)
+        if bounds is not None and bounds.sig == was:
+            self._ranges[path] = bounds._replace(sig=sig)
+        self.loader.request_thumbnail(path)
+        for slot, panel in enumerate(self._img_panels):
+            if panel.is_clip and panel.current_path == path:
+                self._clip_sigs[slot] = sig
+                panel.turn_clip(degrees)
+        for slot in range(self.mode):
+            if self._img_panels[slot].current_path == path:
+                self._refresh_panel(slot)
+            self._update_info_overlay(slot)
+        self.thumb_bar.refresh_marks()
+        # The folder may have been left meanwhile, its marks saved with the old stat.
+        self._amend_records(path, lambda rec: [rec[0], *now] if now and rec[1:] == list(saved or ()) else rec)
+        self._rewrote(path)
 
     def _toggle_delete(self) -> None:
         slot = self.active_panel
@@ -5279,6 +5718,10 @@ class MainWindow(QMainWindow):
             self._layout_prompt.keyPressEvent(event)
             return
 
+        if self._trim_prompt.is_up():
+            self._trim_prompt.keyPressEvent(event)
+            return
+
         # Ctrl chords are global: they must not be swallowed by an overlay or the
         # browser, and must never be read as a bare letter by the picker.
         if ctrl and key == Qt.Key.Key_D:
@@ -5437,8 +5880,19 @@ class MainWindow(QMainWindow):
             self._focus_toward(key)
             return
 
+        if ctrl and key == Qt.Key.Key_S:
+            self._last_grid_key = None
+            self._last_image_key = None
+            self._ask_trim()
+            return
+
         if not ctrl and self._handle_clip_key(event, shift):
             return
+
+        if key == Qt.Key.Key_R and shift and event.isAutoRepeat():
+            path = self._current_path(slot)
+            if path is not None and media.is_video_name(path.name):
+                return   # held, it would turn the video again as each turn ends
 
         if self._slot_mode[slot] == "grid":
             self._handle_grid_key(slot, key, shift)
@@ -5762,10 +6216,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._pause_clip()
         if self._ops_busy:
-            # Tearing down the interpreter under a running worker aborts the process.
-            QThreadPool.globalInstance().waitForDone(30000)
-            history_pool().waitForDone(30000)
-            self._ops_busy = False
+            self._cancel_edits()
+            QThreadPool.globalInstance().waitForDone()   # a move, copy or trash runs to its end
+            history_pool().waitForDone()
+            # What it reported counts now: it changes the lists and marks read below.
+            QApplication.sendPostedEvents(None, QEvent.Type.MetaCall.value)
         self._save_session()
         back = self._split_return
         main = self.state_for(0) if back is None else back.panels[0][0].state
@@ -5798,6 +6253,8 @@ class MainWindow(QMainWindow):
         box.setEscapeButton(cancel)
         box.exec()
         clicked = box.clickedButton()
+        marked &= self._marked_all()   # less those that lost their mark under the question
+        self._save_session()
         self._load_pending()
         if clicked is cancel:
             event.ignore()
@@ -5833,13 +6290,19 @@ class MainWindow(QMainWindow):
             settings.set_layout(layout)
         event.accept()
 
+    def _cancel_edits(self) -> None:
+        """End a cut, a turn or a look for a keyframe, so nothing waits for it."""
+        self._drop_snap()
+        if self._edit_stop is not None:
+            self._edit_stop.set()
+
     def _stop_work(self) -> None:
         # Only on an accepted close: a canceled quit keeps the find and the video.
         self._clip_look.stop()
         self._clip_rest.stop()
         self._release_clip()
+        self._cancel_edits()
         self.loader.shutdown()
-        if self._reading_rows:   # a worker outliving the interpreter aborts the process
-            QThreadPool.globalInstance().waitForDone()
+        QThreadPool.globalInstance().waitForDone()   # a worker outliving the interpreter aborts the process
         for browser in (self._sidebar, self._embedded_browser):
             browser.stop_walk()

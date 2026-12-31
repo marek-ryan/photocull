@@ -236,6 +236,60 @@ def rename(old: Path, new: Path) -> None:
         _save(dirs)
 
 
+def marking(path: Path) -> set:
+    """The keys of the records that have `path` marked for deletion."""
+    parent, found = os.path.realpath(path.parent), set()
+    for key, entry in _load().items():
+        recursive = key.startswith("r:")
+        name = _name_in(key[2:] if recursive else key, recursive, parent, path.name)
+        if "x" in entry.get("files", {}).get(name, [""])[0]:
+            found.add(key)
+    return found
+
+
+def mark(path: Path, keys) -> None:
+    """Put the delete mark on `path` in the records under `keys`, folders that
+    are closed."""
+    stat = _stat(path)
+    if stat is None or not keys:
+        return
+    parent = os.path.realpath(path.parent)
+    dirs = _load()
+    for key in keys:
+        recursive = key.startswith("r:")
+        name = _name_in(key[2:] if recursive else key, recursive, parent, path.name)
+        if name is None:
+            continue
+        files = dirs.setdefault(key, {"saved": int(time.time()), "files": {}})["files"]
+        flags, *was = files.get(name, [""])
+        files[name] = ["x" + (flags.replace("x", "") if was == [*stat] else ""), *stat]
+    _save(dirs)
+
+
+def amend(path: Path, edit, where=lambda key: True) -> None:
+    """Pass each record held of `path`, for its folder or a tree above it, open
+    or not, through `edit`, those under a key `where` leaves out aside. One left
+    without flags goes."""
+    parent = os.path.realpath(path.parent)
+    dirs = _load()
+    changed = False
+    for key, entry in dirs.items():
+        if not where(key):
+            continue
+        recursive = key.startswith("r:")
+        name = _name_in(key[2:] if recursive else key, recursive, parent, path.name)
+        files = entry.get("files", {})
+        if name not in files:
+            continue
+        rec = edit(files[name])
+        changed |= rec != files[name]
+        files[name] = rec
+        if not rec[0]:
+            del files[name]
+    if changed:
+        _save(dirs)
+
+
 def forget(directory: Path, recursive: bool = False) -> None:
     dirs = _load()
     if dirs.pop(_key(directory, recursive), None) is not None:
