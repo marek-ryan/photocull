@@ -15,6 +15,8 @@ from PIL import Image
 from . import media, similar
 
 CHUNK = 65536
+SAMPLES = 16             # read between the head and the tail
+WHOLE_MAX = 32 << 20     # matches up to this size are read in full, quick enough for the GUI thread
 NEAR_DISTANCE = 4       # fingerprint prefilter
 NEAR_PIXEL_DIFF = 3.0   # mean abs difference of the thumbnails, 0-255. A re-encode
                         # sits near 1; the next frame of a burst is well above 10.
@@ -30,21 +32,43 @@ def _identity(path: Path) -> tuple | None:
         return None
 
 
-def _content_key(path: Path) -> tuple | None:
-    """Size plus the head and tail of the file. Cheap, and no two photos of a
-    different scene collide on all three."""
-    try:
-        size = path.stat().st_size
-        with path.open("rb") as fh:
-            head = fh.read(CHUNK)
-            if size > CHUNK * 2:
-                fh.seek(-CHUNK, 2)
-                tail = fh.read(CHUNK)
-            else:
-                tail = b""
-        return size, hashlib.sha1(head).digest(), hashlib.sha1(tail).digest()
-    except OSError:
-        return None
+def _size(path: Path) -> int:
+    return path.stat().st_size
+
+
+def _samples(path: Path) -> bytes:
+    """The head, the tail and pieces spread evenly between them, which is all
+    of a file up to a megabyte."""
+    last = max(0, _size(path) - CHUNK)
+    digest = hashlib.sha1()
+    with path.open("rb") as fh:
+        for at in sorted({last * i // (SAMPLES + 1) for i in range(SAMPLES + 2)}):
+            fh.seek(at)
+            digest.update(fh.read(CHUNK))
+    return digest.digest()
+
+
+def _whole(path: Path) -> bytes:
+    if _size(path) > WHOLE_MAX:
+        return b""   # the samples have to do
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha1").digest()
+
+
+def _identical(paths: list[Path]) -> list[list[Path]]:
+    """Sets of files with the same bytes. Each look costs more than the one
+    before and only goes to the files still alike, so most are never opened."""
+    groups = [paths]
+    for look in (_size, _samples, _whole):
+        alike: dict[tuple, list[Path]] = {}
+        for i, group in enumerate(groups):
+            for path in group:
+                try:
+                    alike.setdefault((i, look(path)), []).append(path)
+                except OSError:
+                    pass
+        groups = [group for group in alike.values() if len(group) > 1]
+    return groups
 
 
 def _dimensions(path: Path) -> tuple[int, int] | None:
@@ -98,12 +122,7 @@ def find(paths: list[Path], marked: set[Path] | None = None) -> list[list[Path]]
             parent[rb] = ra
 
     # Byte-identical files.
-    by_content: dict[tuple, list[Path]] = {}
-    for path in unique:
-        key = _content_key(path)
-        if key is not None:
-            by_content.setdefault(key, []).append(path)
-    for group in by_content.values():
+    for group in _identical(unique):
         for other in group[1:]:
             union(group[0], other)
 
