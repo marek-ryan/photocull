@@ -282,6 +282,9 @@ class ThumbBar(QScrollArea):
                   if bar.value() and first < len(self._paths) else None)
         for idx in sorted(at[p] for p in paths if p in at):
             self._paths.insert(idx, images[idx])
+        if self._paths != images:   # the new ones moved some of the rest
+            self.rebuild()
+            return
         self._at = {p: i for i, p in enumerate(self._paths)}
         self._listed.update(self._paths)
         self._fit_width()

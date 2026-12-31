@@ -98,7 +98,7 @@ def test_the_day_follows_the_date_sort(folder: Path, monkeypatch):
     assert exif.day_of(shot) == date.fromtimestamp(1_800_000_000)
 
 
-# The "turned" clip runs from 07:42:08 to 07:42:10 UTC on 15 June 2025.
+# The "turned" clip starts at 07:42:10 UTC on 15 June 2025.
 
 def test_a_clip_takes_its_offset_from_the_photo_shot_nearest_to_it(folder: Path, clip):
     shot = clip("a.mp4", "turned")
@@ -106,15 +106,15 @@ def test_a_clip_takes_its_offset_from_the_photo_shot_nearest_to_it(folder: Path,
     far = zoned_photo(folder / "far.jpg", "2025:06:15 07:42:00", "+10:00")
     near = zoned_photo(folder / "near.jpg", "2025:06:15 13:20:00", "+05:30")
     exif.load_dir([shot, far, near])   # listed ahead of the photos it needs
-    assert exif.stamp(shot) == 20250615131208
+    assert exif.stamp(shot) == 20250615131210
     assert exif.day_of(shot) == date(2025, 6, 15)
 
 
 @pytest.mark.parametrize("taken, zone, stamp", [
-    ("2025:06:16 09:42:08", "+02:00", 20250615094208),   # 24 h later to the second
-    ("2025:06:16 09:42:09", "+02:00", 20250615024208),   # one second too far
-    ("2025:06:14 09:42:07", "+02:00", 20250615024208),
-    ("2025:06:15 07:42:08", "local", 20250615024208),    # near, but no usable zone
+    ("2025:06:16 09:42:10", "+02:00", 20250615094210),   # 24 h later to the second
+    ("2025:06:16 09:42:11", "+02:00", 20250615024210),   # one second too far
+    ("2025:06:14 09:42:09", "+02:00", 20250615024210),
+    ("2025:06:15 07:42:08", "local", 20250615024210),    # near, but no usable zone
 ])
 def test_only_a_photo_within_a_day_lends_its_offset(folder: Path, clip, taken, zone, stamp):
     shot = clip("a.mp4", "turned")
@@ -127,7 +127,7 @@ def test_a_photo_below_or_beside_the_folder_lends_nothing(folder: Path, clip):
     shot = clip("a.mp4", "turned")
     other = zoned_photo(folder / "other" / "a.jpg", "2025:06:15 09:42:00", "+02:00")
     exif.load_dir([other, shot])
-    assert exif.stamp(shot) == 20250615024208
+    assert exif.stamp(shot) == 20250615024210
 
 
 def test_a_local_time_in_the_name_is_used_as_it_is(folder: Path, clip):
@@ -150,17 +150,17 @@ def test_a_later_session_reads_no_clip_again(folder: Path, clip, monkeypatch):
     exif.load_dir(paths)
     monkeypatch.setattr(media, "head", lambda path: (_ for _ in ()).throw(AssertionError))
     later_session(paths)
-    assert exif.stamp(paths[0]) == 20250615094208
+    assert exif.stamp(paths[0]) == 20250615094210
     assert exif.stamp(paths[1]) is None
 
 
 def test_photos_that_arrive_after_a_clip_still_set_its_offset(folder: Path, clip):
     shot = clip("a.mp4", "turned")
     exif.load_dir([shot])
-    assert exif.stamp(shot) == 20250615024208
+    assert exif.stamp(shot) == 20250615024210
     photo = zoned_photo(folder / "a.jpg", "2025:06:15 09:42:00", "+02:00")
     exif.load_dir([shot, photo])
-    assert exif.stamp(shot) == 20250615094208
+    assert exif.stamp(shot) == 20250615094210
 
 
 def test_culling_the_photos_leaves_the_clip_where_it_was(folder: Path, clip):
@@ -169,11 +169,52 @@ def test_culling_the_photos_leaves_the_clip_where_it_was(folder: Path, clip):
     exif.load_dir([shot, photo])
     photo.unlink()
     later_session([shot])
-    assert exif.stamp(shot) == 20250615094208
+    assert exif.stamp(shot) == 20250615094210
     # Nor does a new photo from another trip pull it back to this machine's zone.
     trip = zoned_photo(folder / "b.jpg", "2025:09:01 12:00:00", "+09:00")
     later_session([shot, trip])
-    assert exif.stamp(shot) == 20250615094208
+    assert exif.stamp(shot) == 20250615094210
+
+
+def test_hidden_clips_keep_the_zone_of_photos_culled_since(folder: Path, clip, monkeypatch):
+    shot = clip("a.mp4", "turned")
+    photo = zoned_photo(folder / "a.jpg", "2025:06:15 09:42:00", "+02:00")
+    other = save_photo(scene(1), folder / "b.jpg")
+    exif.load_dir([shot, photo, other])
+    monkeypatch.setattr(settings, "show_videos", False)
+    photo.unlink()
+    later_session([other])
+    monkeypatch.setattr(settings, "show_videos", True)
+    later_session([shot, other])
+    assert exif.stamp(shot) == 20250615094210
+
+
+def test_a_hidden_clip_takes_the_zone_of_a_photo_that_arrives(folder: Path, clip, monkeypatch):
+    shot = clip("a.mp4", "turned")
+    exif.load_dir([shot])
+    monkeypatch.setattr(settings, "show_videos", False)
+    photo = zoned_photo(folder / "a.jpg", "2025:06:15 09:42:00", "+02:00")
+    later_session([photo])
+    monkeypatch.setattr(settings, "show_videos", True)
+    later_session([shot, photo])
+    assert exif.stamp(shot) == 20250615094210
+
+
+def test_a_clip_deleted_while_hidden_leaves_the_store(folder: Path, clip, monkeypatch):
+    shot, photo = clip("a.mp4", "turned"), save_photo(scene(1), folder / "b.jpg")
+    exif.load_dir([shot, photo])
+    monkeypatch.setattr(settings, "show_videos", False)
+    shot.unlink()
+    later_session([photo])
+    assert list(json.loads(exif._cache_file(folder).read_text())["files"]) == ["b.jpg"]
+
+
+def test_a_load_names_the_clips_a_new_photo_moved(folder: Path, clip):
+    shot, named = clip("a.mp4", "turned"), clip("VID_20250615_094208.mp4", "turned")
+    assert exif.load_dir([shot, named]) == []   # neither had a time before
+    photo = zoned_photo(folder / "a.jpg", "2025:06:15 09:42:00", "+02:00")
+    assert exif.load_dir([shot, named, photo]) == [shot]
+    assert exif.load_dir([shot, named, photo]) == []
 
 
 def test_a_clip_that_cannot_be_read_is_tried_again(clip, monkeypatch):
@@ -184,7 +225,7 @@ def test_a_clip_that_cannot_be_read_is_tried_again(clip, monkeypatch):
         exif.load_dir([shot])
         assert exif.stamp(shot) is None
     exif.load_dir([shot])
-    assert exif.stamp(shot) == 20250615024208
+    assert exif.stamp(shot) == 20250615024210
 
 
 def test_a_cache_from_before_videos_is_read_afresh(folder: Path, clip):
@@ -194,4 +235,4 @@ def test_a_cache_from_before_videos_is_read_afresh(folder: Path, clip):
     exif._CACHE_DIR.mkdir(parents=True, exist_ok=True)
     exif._cache_file(folder).write_text(json.dumps({"v": 1, "files": old}))
     exif.load_dir(paths)
-    assert [exif.stamp(p) for p in paths] == [20250615094208, 20250615094200]
+    assert [exif.stamp(p) for p in paths] == [20250615094210, 20250615094200]

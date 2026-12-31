@@ -12,7 +12,7 @@ from photocull.media import Head
 
 from conftest import save_clip, save_photo, scene
 
-ENDED = 1749973330   # 2025-06-15 07:42:10 UTC, when the "turned" clip stopped
+STAMPED = 1749973330   # 2025-06-15 07:42:10 UTC, the clock in the "turned" clip's header
 
 
 @pytest.fixture
@@ -26,8 +26,30 @@ def machine_zone(monkeypatch):
     time.tzset()
 
 
-def recorded(created=None, duration=None) -> Head:
-    return Head(created, duration, 160, 120, 0, True)
+def recorded(started=None, duration=None, local=None) -> Head:
+    return Head(started, duration, 160, 120, 0, True, local)
+
+
+def box(kind: bytes, content: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(content), kind) + content
+
+
+def tag(path: Path, tags: dict[bytes, bytes], where: str = "moov", keys: int = 0) -> Path:
+    """Writes the key and value tags phones leave into a "turned" clip, in a
+    plain box as they do or under udta as ffmpeg does, after `keys` others."""
+    names = [b"x"] * keys + list(tags)
+    listed = b"".join(box(b"mdta", name) for name in names)
+    values = b"".join(box(struct.pack(">I", i), box(b"data", struct.pack(">II", 1, 0) + value))
+                      for i, value in enumerate(tags.values(), keys + 1))
+    meta = (box(b"hdlr", bytes(8) + b"mdta" + bytes(13))
+            + box(b"keys", struct.pack(">II", 0, len(names)) + listed) + box(b"ilst", values))
+    added = box(b"meta", meta) if where == "moov" else box(b"udta", box(b"meta", bytes(4) + meta))
+    data = path.read_bytes()
+    at = data.index(b"moov")
+    size = struct.unpack_from(">I", data, at - 4)[0]
+    path.write_bytes(data[:at - 4] + struct.pack(">I", size + len(added)) + b"moov"
+                     + added + data[at + 4:])
+    return path
 
 
 # ── names ─────────────────────────────────────────────────────────────────────
@@ -57,7 +79,7 @@ def test_a_header_gives_length_size_and_shot_time(clip):
 
 
 def test_a_turned_clip_gives_the_size_as_shown(clip):
-    assert media.head(clip("a.MOV", "turned")) == Head(ENDED, 2.0, 120, 160, 90, True)
+    assert media.head(clip("a.MOV", "turned")) == Head(STAMPED, 2.0, 120, 160, 90, True)
 
 
 def test_a_clip_still_being_copied_is_not_complete(clip):
@@ -111,6 +133,28 @@ def test_a_damaged_header_never_raises(clip):
             assert found is None or found.width >= 0
 
 
+@pytest.mark.parametrize("where", ["the file", "the header", "a track"])
+def test_a_file_of_countless_tiny_boxes_is_given_up_on(clip, monkeypatch, where):
+    path = clip(kind="turned")
+    data, tiny = path.read_bytes(), struct.pack(">I4s", 8, b"free") * 200_000
+    if where == "the file":
+        data = tiny + data
+    else:
+        at = data.index(b"moov" if where == "the header" else b"trak") + 4
+        data = data[:at] + tiny + data[at:]
+        for kind in (b"moov", b"trak")[:1 if where == "the header" else 2]:
+            size = data.index(kind) - 4
+            grown = struct.unpack_from(">I", data, size)[0] + len(tiny)
+            data = data[:size] + struct.pack(">I", grown) + data[size + 4:]
+    path.write_bytes(data)
+    looked = []
+    real = media._box
+    monkeypatch.setattr(media, "_box", lambda *a: looked.append(1) or real(*a))
+    assert media.head(path) is None and len(looked) < 10_000
+    looked.clear()
+    assert media.head(path) is None and not looked   # and remembered
+
+
 @pytest.mark.parametrize("made, length", [(0, 0), (5, 0xFFFFFFFF)])
 def test_an_unset_clock_or_length_reads_as_unknown(clip, made, length):
     path = clip(kind="turned")
@@ -120,7 +164,7 @@ def test_an_unset_clock_or_length_reads_as_unknown(clip, made, length):
     struct.pack_into(">IIII", data, at, made, 0, scale, length)
     path.write_bytes(data)
     found = media.head(path)
-    assert (found.created, found.duration) == (None, None) and found.width == 120
+    assert (found.started, found.duration) == (None, None) and found.width == 120
 
 
 def test_a_header_is_read_once_until_the_file_changes(clip, monkeypatch):
@@ -132,6 +176,18 @@ def test_a_header_is_read_once_until_the_file_changes(clip, monkeypatch):
     assert len(reads) == 1
     save_clip(path, "turned")
     assert media.duration(path) == 2.0 and len(reads) == 2
+
+
+def test_a_file_that_takes_the_name_is_read_even_when_it_looks_the_same(clip, monkeypatch):
+    path, other = clip(), clip("other.mp4")
+    for p in (path, other):
+        os.utime(p, ns=(7, 7))
+    media.head(path)
+    reads = []
+    real = media._find_moov
+    monkeypatch.setattr(media, "_find_moov", lambda *a: reads.append(1) or real(*a))
+    os.replace(other, path)
+    assert media.head(path) and len(reads) == 1
 
 
 def test_a_failed_read_is_tried_again(clip, monkeypatch):
@@ -153,7 +209,7 @@ def test_a_failed_read_is_tried_again(clip, monkeypatch):
     "VID_20250614_101500_01.mp4",
 ])
 def test_a_local_time_in_the_name_is_taken_as_it_is(name):
-    head = recorded(ENDED, 2.0)
+    head = recorded(STAMPED, 2.0)
     assert media.shot_local(Path(name), head, 540) == 20250614101500
     assert media.shot_local(Path(name), None, None) == 20250614101500
     assert media.shot_utc(Path(name), head) is None
@@ -161,25 +217,57 @@ def test_a_local_time_in_the_name_is_taken_as_it_is(name):
 
 def test_a_pixel_name_is_utc_and_beats_the_header():
     path = Path("PXL_20250614_231500123.mp4")
-    assert media.shot_local(path, recorded(ENDED, 2.0), 120) == 20250615011500
+    assert media.shot_local(path, recorded(STAMPED, 2.0), 120) == 20250615011500
     assert media.shot_local(path, None, -60) == 20250614221500
     assert media.shot_utc(path, None) == 1749942900
 
 
-def test_the_header_marks_the_end_so_the_length_comes_off():
-    path = Path("clip.mp4")
-    assert media.shot_utc(path, recorded(ENDED, 130.0)) == ENDED - 130
-    assert media.shot_local(path, recorded(ENDED, 130.0), 60) == 20250615084000
-    assert media.shot_local(path, recorded(ENDED), 0) == 20250615074210
+def test_the_header_of_a_camera_marks_the_start(clip):
+    path = clip(kind="turned")
+    assert media.shot_utc(path, media.head(path)) == STAMPED
+    assert media.shot_local(path, media.head(path), 60) == 20250615084210
+
+
+@pytest.mark.parametrize("where", ["moov", "udta"])
+def test_android_marks_the_end_so_the_length_comes_off(clip, where):
+    path = tag(clip(kind="turned"), {b"com.android.version": b"14"}, where)
+    assert media.shot_utc(path, media.head(path)) == STAMPED - 2
+    assert media.shot_local(path, media.head(path), 60) == 20250615084208
+
+
+@pytest.mark.parametrize("where", ["moov", "udta"])
+def test_an_iphone_says_the_local_start_itself(clip, where):
+    path = tag(clip("IMG_1.MOV", "turned"),
+               {b"com.apple.quicktime.make": b"Apple",
+                b"com.apple.quicktime.creationdate": b"2025-06-15T16:42:03+0900"}, where)
+    head = media.head(path)
+    assert head.duration == 2.0 and head.complete
+    assert media.shot_local(path, head, 60) == media.shot_local(path, head, None) == 20250615164203
+    assert media.shot_utc(path, head) is None   # it needs no offset
+
+
+@pytest.mark.parametrize("value", [b"", b"\xff\xfe", b"2025-13-99T00:00:00+0200",
+                                   b"2025-06-15T01:02:03", b"2025-06-15T01:02:03Z"])
+def test_a_start_that_is_no_local_time_is_left_to_the_header(clip, value):
+    path = tag(clip(kind="turned"), {b"com.apple.quicktime.creationdate": value})
+    assert media.shot_local(path, media.head(path), 0) == 20250615074210
+
+
+def test_countless_tags_are_given_up_on(clip, monkeypatch):
+    path = tag(clip(kind="turned"), {b"com.android.version": b"14"}, keys=100_000)
+    looked = []
+    real = media._box
+    monkeypatch.setattr(media, "_box", lambda *a: looked.append(1) or real(*a))
+    assert media.head(path) is None and len(looked) < 10_000
 
 
 def test_without_an_offset_the_zone_of_the_machine_counts(machine_zone):
     path = Path("clip.mp4")
     machine_zone("Europe/London")
-    assert media.shot_local(path, recorded(ENDED, 10.0), None) == 20250615084200   # summer time
-    winter = ENDED + 184 * 86400
-    assert media.shot_local(path, recorded(winter, 10.0), None) == 20251216074200
-    assert media.shot_local(path, recorded(ENDED, 10.0), 0) == 20250615074200
+    assert media.shot_local(path, recorded(STAMPED), None) == 20250615084210   # summer time
+    winter = STAMPED + 184 * 86400
+    assert media.shot_local(path, recorded(winter), None) == 20251216074210
+    assert media.shot_local(path, recorded(STAMPED), 0) == 20250615074210
 
 
 def test_a_clip_that_says_nothing_has_no_shot_time():
@@ -192,7 +280,7 @@ def test_a_clip_that_says_nothing_has_no_shot_time():
 
 @pytest.mark.parametrize("seconds, text", [
     (0, "0:00"), (-1, "0:00"), (15.9, "0:15"), (60, "1:00"), (724, "12:04"),
-    (3599.9, "59:59"), (3723, "1:02:03"),
+    (3599.9, "59:59"), (3723, "1:02:03"), (0.04, "0:01"), (0.99, "0:01"),
 ])
 def test_a_length_reads_as_a_clock(seconds, text):
     assert media.length_text(seconds) == text

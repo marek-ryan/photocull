@@ -3544,7 +3544,7 @@ class MainWindow(QMainWindow):
         back, full = op.focus_return, st.full_images
         run_from = (full[back.run_start] if back and back.run_start is not None
                     and full and back.run_start < len(full) else None)
-        st.add_images(paths)
+        moved = set(st.add_images(paths))
         restored = self._restore_arrived(paths, op)
         self._ensure_exif(st)
         if run_from is not None:
@@ -3570,6 +3570,9 @@ class MainWindow(QMainWindow):
             self._refresh_file_selection()
         self._sync_thumb_selection()
         self._update_status()
+        for other in self._held():
+            if other is not op and moved.intersection(self._full_list(other.state)):
+                self._resort(other.state.sort_key, other.state)
 
     def _restore_arrived(self, paths: list, op: Open) -> bool:
         """Files back in the folder get the flags saved for them, as a reopen

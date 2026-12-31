@@ -6,7 +6,7 @@ import pytest
 from photocull import exif, settings, state
 from photocull.state import AppState, Mark, SortKey
 
-from conftest import save_photo, scene
+from conftest import save_clip, save_photo, scene
 
 
 @pytest.fixture
@@ -158,6 +158,18 @@ def test_new_photos_slot_in_where_a_reopen_would_put_them(folder, shots, key):
     fresh.sort(key)
     assert st.images == fresh.images
     assert [p for p in st.images if p not in new] == before
+
+
+def test_a_photo_that_moves_a_clip_has_all_sorted_again(folder, shots, monkeypatch):
+    zone = {"minutes": 0}
+    monkeypatch.setattr(exif, "_offset_near", lambda *_: zone["minutes"])
+    clip = save_clip(folder / "v.mp4", "turned")   # 07:42 UTC on the 15th
+    st = AppState.from_directory(folder)
+    assert names(st.images) == ["a.jpg", "c.jpg", "v.mp4", "b.jpg", "d.png"]
+    zone["minutes"] = 9 * 60
+    new = save_photo(scene(6), folder / "e.jpg", taken="2025:06:15 14:00:00")
+    assert st.add_images([new]) == [clip]
+    assert names(st.images) == ["a.jpg", "v.mp4", "e.jpg", "c.jpg", "b.jpg", "d.png"]
 
 
 def test_new_photos_wait_in_the_full_list_while_focused(folder, shots):

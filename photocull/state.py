@@ -270,19 +270,25 @@ class AppState:
         root = self.directory
         return in_tree(path, root) if self.recursive else path.parent == root
 
-    def add_images(self, paths) -> None:
+    def add_images(self, paths) -> list[Path]:
         """Slot new paths in at their sort place, leaving the rest where they
-        are. While focused they wait in the full list."""
+        are. While focused they wait in the full list. Returns the files whose
+        shot time the new ones changed, after sorting all again for them."""
         target = self.full_images if self.full_images is not None else self.images
         if (self.sort_key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST)
                 and settings.date_source == "capture"):
-            exif.load_dir(target + list(paths))
+            moved = exif.load_dir(target + list(paths))
+            if moved:
+                target.extend(paths)
+                self.sort(self.sort_key)
+                return moved
         key_fn = _key_fn(self.sort_key, self.directory)
         if self.recursive and settings.grouping(True) == "folder":
             _insert_banded(target, paths, key_fn)
-            return
+            return []
         for path in paths:
             bisect.insort(target, path, key=key_fn)
+        return []
 
     def remove_images(self, paths, keep=()) -> None:
         """Drop paths from the visible list and the stashed full list, and

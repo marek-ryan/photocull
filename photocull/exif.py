@@ -121,17 +121,19 @@ def _read_clip(path: Path, zones: list[tuple[int, int]],
     return True, media.shot_local(path, head, offset), offset
 
 
-def load_dir(paths: list[Path]) -> None:
+def load_dir(paths: list[Path]) -> list[Path]:
     """Fill the cache for `paths`, which may sit in several folders. Each
-    folder keeps its own store. Cheap to call repeatedly."""
-    for folder, group in per_folder(paths).items():
-        _load_folder(folder, group)
+    folder keeps its own store. Cheap to call repeatedly. Returns the files
+    already held whose time is another now: a photo that arrives can set the
+    zone of the clips around it."""
+    return [path for folder, group in per_folder(paths).items()
+            for path in _load_folder(folder, group)]
 
 
-def _load_folder(directory: Path, paths: list[Path]) -> None:
+def _load_folder(directory: Path, paths: list[Path]) -> list[Path]:
     cached = _LOADED.get(directory)
     if cached is not None and all(p.name in cached for p in paths):
-        return   # a file added since the first scan must not be left undated
+        return []   # a file added since the first scan must not be left undated
     stored: dict[str, list] = {}
     try:
         data = json.loads(_cache_file(directory).read_text())
@@ -139,6 +141,13 @@ def _load_folder(directory: Path, paths: list[Path]) -> None:
             stored = data.get("files", {})
     except Exception:
         pass
+
+    if not settings.show_videos:
+        # Hidden clips stay in the store: the photos that lent one its offset
+        # may be culled by the time it shows again.
+        names = {p.name for p in paths}
+        paths = paths + [directory / name for name in stored
+                         if media.is_video_name(name) and name not in names]
 
     entries: dict[str, list] = {}
     dirty = False
@@ -169,6 +178,8 @@ def _load_folder(directory: Path, paths: list[Path]) -> None:
     _LOADED[directory] = entries
     if dirty or len(entries) != len(stored):
         _write(directory, entries)
+    return [directory / name for name, entry in entries.items()
+            if cached and name in cached and cached[name][2] != entry[2]]
 
 
 def _write(directory: Path, entries: dict[str, list]) -> None:
