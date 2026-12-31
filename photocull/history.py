@@ -87,7 +87,8 @@ def pool() -> QThreadPool:
 
 class HistoryWorker(QRunnable):
     """Replays file moves. Never overwrites: a taken name is skipped, reported
-    and left for the user rather than silently clobbered."""
+    and left for the user rather than silently clobbered. A folder that took
+    the file's name since is never moved or trashed in its place."""
 
     def __init__(self, pairs: list[tuple[Item, Path, Path]], op: str):
         super().__init__()
@@ -103,13 +104,13 @@ class HistoryWorker(QRunnable):
                     if not item.created:
                         failed.append((item, "already existed here"))
                         continue
-                    if not frm.exists():
+                    if not frm.is_file():
                         failed.append((item, "source is gone"))
                         continue
                     send2trash(str(frm))
                     ok.append(item)
                     continue
-                if not frm.exists():
+                if not frm.is_file():
                     failed.append((item, "source is gone"))
                     continue
                 if name_taken(frm, to):

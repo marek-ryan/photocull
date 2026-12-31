@@ -3139,6 +3139,8 @@ class MainWindow(QMainWindow):
         if not paths:
             self._flash("Destination is the folder you are already in.", 3000)
             return
+        blocked = {p for p in paths if (dest / p.name).is_dir()}   # refused by the worker
+        paths = [p for p in paths if p not in blocked]
         # The worker refuses a second file of one name. A batch file already
         # in dest holds its name first.
         held = {p.name for p in here}
@@ -3149,7 +3151,8 @@ class MainWindow(QMainWindow):
             names.add(path.name)
         going = [p for p in paths if p not in twins]
         if not going:
-            self._flash("That folder already holds files of those names.", 3000)
+            self._flash(f"That folder already holds {'files' if twins else 'folders'} "
+                        "of those names.", 3000)
             return
         self._op_dest = dest
         op_name = "Move" if op == "move" else "Copy"
@@ -3162,6 +3165,9 @@ class MainWindow(QMainWindow):
         if twins:
             notes.append(f"{len(twins)} with the same name as another in the selection "
                          f"{'are' if len(twins) != 1 else 'is'} skipped.")
+        if blocked:
+            notes.append(f"{len(blocked)} with the name of a folder there "
+                         f"{'are' if len(blocked) != 1 else 'is'} skipped.")
         if here:
             notes.append(f"{len(here)} already in that folder "
                          f"stay{'s' if len(here) == 1 else ''} put.")

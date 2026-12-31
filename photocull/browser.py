@@ -107,7 +107,8 @@ class FileOpWorker(QRunnable):
     """Executes a move or copy operation in a thread pool. Every file lands
     straight in dest, so of two with one name (rounds of a subfolder open)
     only the first goes and the second is refused. `taken` holds the names
-    of batch files already in dest, so their namesakes are refused too."""
+    of batch files already in dest, so their namesakes are refused too. So is
+    a file whose name a folder in dest has: it would land inside that one."""
 
     def __init__(self, paths: list[Path], dest: Path, op: str, taken=()):
         super().__init__()
@@ -126,6 +127,9 @@ class FileOpWorker(QRunnable):
             taken.add(src.name)
             try:
                 target = self._dest / src.name
+                if target.is_dir():
+                    failed.append(src)
+                    continue
                 if self._op == "move":
                     shutil.move(str(src), str(target))
                 else:
