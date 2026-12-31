@@ -5,6 +5,7 @@ import os
 import time
 
 import pytest
+from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import QApplication
 
 from photocull import player as player_module
@@ -229,6 +230,26 @@ def test_a_seek_past_the_last_picture_backs_off_to_one(player, heard, clip):
     landed(player, heard)
     assert player._times[0] >= 1_800_000
     assert not player.playing and player.position < 2000
+
+
+def test_a_paused_seek_is_settled_by_its_own_frame_only(player, heard, clip):
+    opened(player, clip())
+    player.seek(100)
+    landed(player, heard)
+    qt = player_module._multimedia()
+
+    def frame(start: int):
+        out = qt.QVideoFrame(qt.QVideoFrameFormat(QSize(2, 2), qt.QVideoFrameFormat.PixelFormat.Format_RGBX8888))
+        out.setStartTime(start * 1000)
+        out.setEndTime((start + 100) * 1000)
+        return out
+
+    player._sent = 750
+    for start in (200, 300):   # still on their way from before it
+        player._on_frame(frame(start))
+        assert not player.settled
+    player._on_frame(frame(700))
+    assert player.settled and player.position == 750
 
 
 @pytest.mark.parametrize("target", [1700, 2300, 99_999])

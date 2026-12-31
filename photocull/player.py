@@ -37,12 +37,19 @@ def available() -> bool:
     return _multimedia() is not None
 
 
+def _inside(times: tuple[int, int], ms: int) -> int:
+    """`ms` moved off the edges of its frame, where trim.cut may take the next one."""
+    first, last = -(-times[0] // 1000), times[1] // 1000 - 2
+    return max(first, min(ms, last))
+
+
 class ClipPlayer(QObject):
     """A loaded clip keeps quiet until the first play, seek or step, so the
     still stays up. `position` is where the clip is headed while a seek runs."""
 
     frame = pyqtSignal(object)         # QImage
     clock = pyqtSignal(int, int)       # position, duration in ms
+    landed = pyqtSignal(int, int)      # a seek's target, and its place on the frame that came when they differ
     playing_changed = pyqtSignal(bool)
     failed = pyqtSignal(str)
 
@@ -106,6 +113,11 @@ class ClipPlayer(QObject):
         return self._position
 
     @property
+    def settled(self) -> bool:
+        """Whether no seek runs, so `position` is that of the frame sent last."""
+        return all(ms is None for ms in (self._wanted, self._sent, self._unseen, self._blank))
+
+    @property
     def duration(self) -> int:
         return self._duration
 
@@ -155,11 +167,16 @@ class ClipPlayer(QObject):
         self._acted = True
         self._restart = False
         self._blank = None
-        self._wanted = self._clamped(ms)
+        self._wanted = self.clamped(ms)
         self._past_range = self._ends_before(self._wanted * 1000)
         if self._ready and self._sent is None:
             self._send()
         self.clock.emit(self.position, self._duration)
+
+    def clamped(self, ms: int) -> int:
+        """`ms` held between the first and the last frame, once the length is known."""
+        last = self._last_ms()
+        return max(0, ms if last is None else min(ms, last))
 
     def nudge(self, ms: int) -> None:
         self.seek(self.position + ms)
@@ -253,10 +270,6 @@ class ClipPlayer(QObject):
             return None
         return max(0, self._duration - (round(self._span() / 2) or 20))
 
-    def _clamped(self, ms: int) -> int:
-        last = self._last_ms()
-        return max(0, ms if last is None else min(ms, last))
-
     def _at_end(self) -> bool:
         if self._blank is not None or (self._ended and self._wanted is None and self._sent is None):
             return True
@@ -293,7 +306,7 @@ class ClipPlayer(QObject):
 
     def _send(self) -> None:
         self._turn.stop()
-        self._sent, self._wanted = self._clamped(self._wanted), None
+        self._sent, self._wanted = self.clamped(self._wanted), None
         self._unseen = None
         if self._ended:
             self._ended = False
@@ -460,13 +473,14 @@ class ClipPlayer(QObject):
             self._last = None
         if not self._acted:
             return
-        landed, self._position = self._sent, sum(times) // 2000
+        landed, target = self._sent, self._unseen if self._sent is None else self._sent
+        # Asked for the ms after it, Qt gives either frame when that is the edge between two
+        here = target is not None and target * 1000 < times[1] and times[0] <= (target + 1) * 1000
+        self._position = _inside(times, target) if here else sum(times) // 2000
         if landed is None:
-            self._unseen = None
+            if here or self._playing:   # a paused one may get more from before the seek
+                self._unseen = None
         else:
-            here = times[0] <= landed * 1000 < times[1]
-            if here:
-                self._position = landed
             self._sent = None
             self._restart = False
             self._seek_over()
@@ -478,6 +492,8 @@ class ClipPlayer(QObject):
         if self._unseen is None and not self._ends_before(times[0]):
             self._past_range = False
         self._time_end()
+        if here and target != self._position:
+            self.landed.emit(target, self._position)
         self._latest = _multimedia().QVideoFrame(frame)   # the argument dies with this slot
         if not self._paint.isActive():
             size = frame.size()

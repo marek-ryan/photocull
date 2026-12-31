@@ -38,7 +38,7 @@ photocull "demo/Pictures/Trip 2025"
 Optional:
 
 - `jpegtran` (libjpeg-turbo) for lossless JPEG rotation. Without it JPEG rotation re-encodes at quality 95.
-- `ffmpeg` for video posters, the full video details under `i`, trimming, and rotating MKV and WebM. Videos play without it.
+- `ffmpeg` for video posters, the full video details under `i`, the sound on the track, trimming, and rotating MKV and WebM. Videos play without it.
 - QtMultimedia plays the videos. The PyQt6 wheel includes it; a distro PyQt6 needs `qt6-multimedia`.
 - `./scripts/install-desktop.sh` adds a `.desktop` entry and icon so photocull shows up in app launchers. To make it the default image viewer:
 
@@ -101,9 +101,10 @@ A video shows a still with its length until you play it. These keys work in the 
 - `;` or a click on the picture plays and pauses, in any panel with the first click.
 - Left / Right seek 5 s, Shift+Left / Shift+Right 30 s. Zoomed in, the arrows pan.
 - `,` / `.` step one frame back or forward.
-- The bar at the bottom of the panel seeks on click or drag.
+- The bar at the bottom of the panel seeks on click or drag. Once you play or seek, it grows into a track with the video's sound. In a small panel it stays thin.
 - Shift+M mutes. The setting is remembered.
 - `[` / `]` set where a trim starts and ends, at the frame in view. Play then loops inside it, and `\` clears it. One of them alone keeps the rest of the video on its other side.
+- The handles at the two ends of the track do the same with the mouse. The picture follows the handle, Esc takes a drag back, and `Save` and `×` on the right do what Ctrl+S and `\` do.
 - Ctrl+S saves the trim as `name_trim.mp4` beside the original, and asks whether to keep the original or mark it for deletion. Keeping it takes off a delete mark it had. Undo trashes the new clip and puts the marks back.
 - Shift+R rotates 90 degrees, as on a photo. The picture is not re-encoded.
 - `zv` hides or shows videos in the open folders.
@@ -114,7 +115,7 @@ A video shows a still with its length until you play it. These keys work in the 
 - 4K shows at up to about 30 fps.
 - One video plays at a time.
 - A trimmed clip keeps up to about a second from before its start in the file. Players skip it, but it is there.
-- MKV, WebM and AVI can only be cut on a keyframe, so `[` moves the start back to one. The clip can run a few frames past its end.
+- MKV, WebM and AVI can only be cut on a keyframe, so `[` or the left handle moves the start back to one. The clip can run a few frames past its end.
 - AVI videos can't be rotated, nor MP4s in fragments, which may still be recording.
 
 ## Stack

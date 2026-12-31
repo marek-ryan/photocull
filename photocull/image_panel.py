@@ -1,11 +1,12 @@
+from dataclasses import dataclass
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PyQt6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .state import AppState, Mark
-from . import media, theme
+from . import clip_track, theme
 
 _DELETE_TINT    = theme.delete_tint
 _ZOOM_FG        = QColor(220, 220, 220, 200)
@@ -23,33 +24,19 @@ _ZOOM_MAX  = 12.0
 _ZOOM_STEP = 1.3
 _HOLD_MS   = 400   # press and hold this long when zoomed to drag the file instead
 
-_NAME_MARGIN = 8
-_NAME_PAD_X  = 7
-_NAME_PAD_Y  = 3
+_NAME_MARGIN = clip_track.MARGIN
+_NAME_PAD_X  = clip_track.PAD_X
+_NAME_PAD_Y  = clip_track.PAD_Y
 
 _BAR_GAP    = 4    # between the name pill and the seek bar under it
-_BAR_LINE   = 4
-_BAR_KNOB   = 5    # radius
-_BAR_MIN    = 40   # a shorter line than this and the time gives way
-_BAR_BOUND  = 7    # a trim bound's reach above and below the line's middle
-_BAR_FOOT   = 3    # its hooks, turned toward the range
-_BAR_DIM    = 0.65 # how far the line outside the bounds fades
+_SLIP       = 3    # px a press on a trim handle may move and still set nothing
+_SHORTEST   = 100  # ms between the two handles, less in a very short clip
 _GLYPH_MAX  = 34   # radius
-
-
-def _name_font() -> QFont:
-    font = QFont()
-    font.setPointSize(10)
-    return font
 
 
 def name_band() -> int:
     """Height of the strip along a panel's bottom edge that the name pill takes."""
-    return _NAME_MARGIN + QFontMetrics(_name_font()).height() + 2 * _NAME_PAD_Y
-
-
-def _bar_height() -> int:
-    return QFontMetrics(_name_font()).height() + 2 * _NAME_PAD_Y
+    return _NAME_MARGIN + QFontMetrics(clip_track.label_font()).height() + 2 * _NAME_PAD_Y
 
 
 def _fit_name(fm: QFontMetrics, rel: str, room: int) -> tuple[str, str]:
@@ -69,11 +56,27 @@ def _fit_name(fm: QFontMetrics, rel: str, room: int) -> tuple[str, str]:
     return folder, fm.elidedText(name, Qt.TextElideMode.ElideMiddle, left)
 
 
+@dataclass
+class _Grab:
+    """A press on a trim handle or a button of the seek bar."""
+    part: str
+    at: int                # x of the press
+    off: float             # from the handle to there
+    moved: bool = False
+    ms: int | None = None  # where a moved handle is, None on its own end of the clip
+
+
 class ImagePanel(QWidget):
     panel_clicked = pyqtSignal()
     drag_wanted = pyqtSignal(object, object)   # path, keyboard modifiers
     clip_clicked = pyqtSignal()
     clip_seek = pyqtSignal(int)                # ms
+    # A trim handle: whether it is the start's, and its ms, None on its own end of the clip
+    bound_moved = pyqtSignal(bool, object)
+    bound_set = pyqtSignal(bool, object)
+    bound_left = pyqtSignal()                  # let go of with nothing set
+    trim_save = pyqtSignal()
+    trim_clear = pyqtSignal()
 
     def __init__(self, state: AppState, parent=None):
         super().__init__(parent)
@@ -98,13 +101,17 @@ class ImagePanel(QWidget):
         self._hold.timeout.connect(self._hold_done)
         # A clip shows its still in _pixmap until the player sends a frame.
         self._clip = False
+        self._grab: _Grab | None = None
+        self._pointer: QPoint | None = None
         self._clear_clip()
+        self.setMouseTracking(True)   # for the pointer's shape over the seek bar
         self.setMinimumSize(160, 120)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     # ── public API ────────────────────────────────────────────────────────────
 
     def set_image(self, path: Path | None, pixmap: QPixmap | None) -> None:
+        self.end_grab()
         self._hold.stop()          # the zoom a held press was panning is gone
         self._drag_start = None
         self._path = path
@@ -130,11 +137,24 @@ class ImagePanel(QWidget):
     def restart_clip(self) -> None:
         """The clip's file was written over: back to its start, on the picture
         in view until the new still comes."""
-        picture = self._picture()
+        picture, opened = self._picture(), self._opened
         if isinstance(picture, QImage):
             picture = QPixmap.fromImage(picture)
         self.set_image(self._path, picture)
-        self._clip = True
+        self._clip, self._opened = True, opened
+
+    def open_track(self) -> None:
+        """The clip is in the player: the tall track takes the seek bar's place,
+        until the panel shows another file."""
+        self._opened = True
+        self._update_cursor()
+        self.update()
+
+    def set_clip_sound(self, peaks: bytes | None) -> None:
+        """How loud the clip is, by waveform.peaks. With None the track stays as it is."""
+        if peaks is not None and peaks is not self._sound.peaks:
+            self._sound = clip_track.Sound(peaks)
+            self.update()
 
     def set_clip_frame(self, image: QImage) -> None:
         if self._clip:
@@ -157,7 +177,31 @@ class ImagePanel(QWidget):
         None twice no range."""
         if self._clip:
             self._clip_range = None if start_ms is None and end_ms is None else (start_ms or 0, end_ms)
+            self._update_cursor()
             self.update()
+
+    def hold_start(self, ms: int | None) -> None:
+        """Show the range's start at `ms` while its keyframe is looked for, or
+        with None where the range has it."""
+        if self._clip and self._held_start != ms:
+            self._held_start = ms
+            self._update_cursor()
+            self.update()
+
+    def end_grab(self, keep: bool = False) -> None:
+        """Let go of a trim handle ahead of the mouse, setting it where it is
+        or leaving the range as it was."""
+        grab, self._grab = self._grab, None
+        if grab is None:
+            return
+        self._update_cursor()
+        if not grab.moved:
+            return
+        self.update()
+        if keep:
+            self.bound_set.emit(grab.part == clip_track.START, grab.ms)
+        else:
+            self.bound_left.emit()
 
     def turn_clip(self, degrees: int) -> None:
         """The clip's file was turned: so is what shows, until the new still comes."""
@@ -173,6 +217,10 @@ class ImagePanel(QWidget):
         return self._clip
 
     @property
+    def has_track(self) -> bool:
+        return self._opened
+
+    @property
     def clip_position(self) -> int:
         return self._clip_pos
 
@@ -185,9 +233,12 @@ class ImagePanel(QWidget):
     def is_zoomed(self) -> bool:
         return self._zoom > 1.0
 
-    def bottom_band(self) -> int:
-        """Height along the bottom edge that the name pill and a seek bar take."""
-        return name_band() + (_bar_height() + _BAR_GAP if self._clip else 0)
+    def bottom_band(self, size: QSize | None = None) -> int:
+        """Height along the bottom edge that the name pill and a seek bar take,
+        at the panel's own size or at `size`."""
+        if not self._clip:
+            return name_band()
+        return name_band() + clip_track.height(size or self.size(), self._opened) + _BAR_GAP
 
     def set_active(self, active: bool) -> None:
         if self._active != active:
@@ -242,7 +293,10 @@ class ImagePanel(QWidget):
         self._clip_dur = 0
         self._clip_playing = False
         self._clip_range: tuple[int, int | None] | None = None
-        self._bar_press = False
+        self._held_start: int | None = None
+        self._opened = False   # it was in the player since the panel shows it
+        self._sound = clip_track.Sound()
+        self._bar_press: int | None = None   # x of a press that seeks
         self._click = False   # the press may still turn out to be a click on the clip
 
     def _picture(self) -> QPixmap | QImage | None:
@@ -251,7 +305,12 @@ class ImagePanel(QWidget):
         return self._pixmap if self._pixmap and not self._pixmap.isNull() else None
 
     def _update_cursor(self) -> None:
-        if self._zoom > 1.0:
+        part = self._grab.part if self._grab is not None else self._part_at(self._pointer)
+        if part in clip_track.HANDLES:
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif part in clip_track.BUTTONS:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._zoom > 1.0:
             self.setCursor(Qt.CursorShape.OpenHandCursor)
         else:
             self.unsetCursor()
@@ -354,7 +413,7 @@ class ImagePanel(QWidget):
         if self._path:
             self._paint_name(p, w, h)
         if self._clip:
-            self._paint_bar(p)
+            clip_track.paint(p, self._bar_geometry(), self._view(), self._sound)
 
         p.end()
 
@@ -384,83 +443,65 @@ class ImagePanel(QWidget):
                                  QPointF(r * 0.51, 0)]))
         p.restore()
 
-    def _bar_geometry(self) -> tuple[QRectF, QRectF, str, str]:
-        """(pill, line, position, length) of the seek bar. The texts are empty
-        on a panel too narrow for them."""
-        fm = QFontMetrics(_name_font())
-        bar_h = _bar_height()
-        pill = QRectF(_NAME_MARGIN, self.height() - _NAME_MARGIN - bar_h,
-                      max(0, self.width() - 2 * _NAME_MARGIN), bar_h)
-        inner = pill.adjusted(_NAME_PAD_X + _BAR_KNOB, 0, -_NAME_PAD_X, 0)
-        now = media.length_text(self._clip_pos // 1000)
-        total = " / " + media.length_text(self._clip_dur / 1000) if self._clip_dur else ""
-        # Room for the longest position, so the line keeps its length while it plays.
-        widest = media.length_text(max(self._clip_pos, self._clip_dur) / 1000)
-        text_w = fm.horizontalAdvance("0" * len(widest) + total) + 2 * _NAME_PAD_X
-        if inner.width() - text_w < _BAR_MIN:
-            now, total, text_w = "", "", _BAR_KNOB
-        line = QRectF(inner.left(), pill.center().y() - _BAR_LINE / 2,
-                      max(0.0, inner.width() - text_w), _BAR_LINE)
-        return pill, line, now, total
+    # ── seek bar ──────────────────────────────────────────────────────────────
 
-    def _paint_bar(self, p: QPainter) -> None:
-        pill, line, now, total = self._bar_geometry()
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.bg_panel_name)
-        p.drawRoundedRect(pill, 5, 5)
-        p.setBrush(theme.bg_seek)
-        p.drawRoundedRect(line, 2, 2)
-        if self._clip_dur:
-            done = QRectF(line)
-            done.setWidth(line.width() * min(1.0, self._clip_pos / self._clip_dur))
-            p.setBrush(theme.accent)
-            p.drawRoundedRect(done, 2, 2)
-            if self._clip_range:
-                self._dim_outside(p, line)
-                p.setBrush(theme.accent)
-            p.drawEllipse(QPointF(done.right(), line.center().y()), _BAR_KNOB, _BAR_KNOB)
-            if self._clip_range:   # over the knob, which sits on a bound just set
-                self._paint_bounds(p, line)
-        p.setFont(_name_font())
-        fm = p.fontMetrics()
-        right = pill.right() - _NAME_PAD_X
-        top, bar_h = pill.top(), pill.height()
-        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        total_w = fm.horizontalAdvance(total)
-        p.setPen(theme.fg_panel_folder)
-        p.drawText(QRectF(right - total_w, top, total_w, bar_h), align, total)
-        now_w = fm.horizontalAdvance(now)
-        p.setPen(theme.fg_panel_name)
-        p.drawText(QRectF(right - total_w - now_w, top, now_w, bar_h), align, now)
-        p.restore()
+    def _view(self) -> clip_track.View:
+        return clip_track.View(self._clip_pos, self._clip_dur, self._shown_range(), self._opened,
+                               self._grab is not None and self._grab.moved)
 
-    def _bounds(self, line: QRectF) -> tuple[float, float]:
-        """Where the range starts and ends on the seek bar's line."""
-        start, end = self._clip_range
-        if end is None:
-            end = self._clip_dur
-        return tuple(line.left() + line.width() * min(1.0, ms / self._clip_dur) for ms in (start, end))
+    def _bar_geometry(self) -> clip_track.Bar:
+        return clip_track.lay_out(self.size(), self._view())
 
-    def _dim_outside(self, p: QPainter, line: QRectF) -> None:
-        left, right = self._bounds(line)
-        p.setBrush(theme.bg_panel_name)
-        p.setOpacity(_BAR_DIM)
-        p.drawRect(QRectF(line.left(), line.top(), left - line.left(), line.height()))
-        p.drawRect(QRectF(right, line.top(), line.right() - right, line.height()))
-        p.setOpacity(1.0)
+    def _shown_range(self) -> tuple[int, int | None] | None:
+        """The range with a handle where it is dragged to, and a start that
+        waits for its keyframe where it was put."""
+        (start, end), grab = self._clip_range or (0, None), self._grab
+        if self._held_start is not None:
+            start = self._held_start
+        if grab is not None and grab.moved:
+            if grab.part == clip_track.START:
+                start = grab.ms or 0
+            else:
+                end = grab.ms
+        if end is not None and end <= start:
+            end = None   # as it will be once the start is set
+        return None if (start, end) == (0, None) else (start, end)
 
-    def _paint_bounds(self, p: QPainter, line: QRectF) -> None:
-        p.setBrush(theme.fg_panel_name)
-        middle = line.center().y()
-        for x, foot in zip(self._bounds(line), (_BAR_FOOT, -_BAR_FOOT)):
-            p.drawRect(QRectF(x - 1, middle - _BAR_BOUND, 2, 2 * _BAR_BOUND))
-            for y in (middle - _BAR_BOUND, middle + _BAR_BOUND - 2):
-                p.drawRect(QRectF(x, y, foot, 2).normalized())
+    def _part_at(self, pos: QPoint | None) -> str | None:
+        if not self._clip or pos is None:
+            return None
+        return clip_track.part_at(self._bar_geometry(), self._view(), pos.x(), pos.y())
+
+    def _press_bar(self, part: str, pos: QPoint) -> None:
+        if part == clip_track.SEEK:
+            self._bar_press = pos.x()
+            self._seek_to(pos.x())
+        elif part:
+            off = 0.0
+            if part in clip_track.HANDLES:
+                off = pos.x() - clip_track.grab_x(self._bar_geometry(), self._view(), part)
+            self._grab = _Grab(part, pos.x(), off)
+
+    def _pull(self, x: int) -> None:
+        """The pointer moved with a handle or a button held."""
+        grab = self._grab
+        if grab.part in clip_track.BUTTONS or not (grab.moved or abs(x - grab.at) >= _SLIP):
+            return
+        view = self._view()
+        ms = round(self._bar_geometry().share_at(x - grab.off) * view.dur)
+        (start, end), apart = clip_track.span(view), min(_SHORTEST, view.dur // 4)
+        if grab.part == clip_track.START:
+            ms = max(0, min(ms, end - apart)) or None
+        else:
+            ms = max(ms, start + apart)
+            ms = ms if ms < view.dur else None
+        if not grab.moved or ms != grab.ms:
+            grab.ms, grab.moved = ms, True
+            self.update()
+            self.bound_moved.emit(grab.part == clip_track.START, ms)
 
     def _paint_name(self, p: QPainter, w: int, h: int) -> None:
-        p.setFont(_name_font())
+        p.setFont(clip_track.label_font())
         fm = p.fontMetrics()
         room = w - 2 * (_NAME_MARGIN + _NAME_PAD_X)
         if room <= 0:
@@ -500,9 +541,11 @@ class ImagePanel(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self._end_press()   # one whose release never came
             self.panel_clicked.emit()
-            if self._clip and event.pos().y() >= self._bar_geometry()[0].top():
-                self._bar_press = True
-                self._seek_to(event.pos(), press=True)
+            self._pointer = event.pos()
+            part = self._part_at(event.pos())
+            if part is not None:
+                self._press_bar(part, event.pos())
+                self._update_cursor()
                 super().mousePressEvent(event)
                 return
             self._click = self._clip
@@ -518,8 +561,17 @@ class ImagePanel(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._bar_press:
-            self._seek_to(event.pos())
+        self._pointer = event.pos()
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            self._end_press()   # only passing by, or a release never came
+            return
+        if self._grab is not None:
+            self._pull(event.pos().x())
+            return
+        if self._bar_press is not None:
+            if event.pos().x() != self._bar_press:   # the line under it may be another length now
+                self._bar_press = event.pos().x()
+                self._seek_to(self._bar_press)
             return
         moved = (self._press is not None and
                  (event.pos() - self._press[0]).manhattanLength() >= QApplication.startDragDistance())
@@ -544,12 +596,27 @@ class ImagePanel(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             clicked = self._click and self._press is not None and self._press[1] == self._path
+            self._pointer = event.pos()
+            button = None
+            if self._grab is not None:
+                self._pull(event.pos().x())   # no move may have come with it
+            if self._grab is not None and self._grab.part == self._part_at(event.pos()):
+                button = self._grab.part
             self._end_press()
             if clicked:
                 self.clip_clicked.emit()
+            elif button == clip_track.SAVE:
+                self.trim_save.emit()
+            elif button == clip_track.CLEAR:
+                self.trim_clear.emit()
         super().mouseReleaseEvent(event)
 
+    def leaveEvent(self, event):
+        self._pointer = None
+        super().leaveEvent(event)
+
     def hideEvent(self, event):
+        self.end_grab()
         self._end_press()   # the release goes to whatever shows instead
         super().hideEvent(event)
 
@@ -564,20 +631,16 @@ class ImagePanel(QWidget):
         self.update()
 
     def _end_press(self) -> None:
+        self.end_grab(keep=True)
         self._hold.stop()
         self._press = None
         self._drag_start = None
         self._file_drag = False
-        self._bar_press = False
+        self._bar_press = None
         self._click = False
         self._update_cursor()
 
-    def _seek_to(self, pos: QPoint, press: bool = False) -> None:
-        line = self._bar_geometry()[1]
-        if not self._clip_dur or line.width() <= 0:
-            return
-        if press and pos.x() > line.right() + _BAR_KNOB:   # on the time, not the line
-            self._bar_press = False
-            return
-        share = min(1.0, max(0.0, (pos.x() - line.left()) / line.width()))
-        self.clip_seek.emit(round(share * self._clip_dur))
+    def _seek_to(self, x: int) -> None:
+        bar = self._bar_geometry()
+        if self._clip_dur and bar.line.width() > 0:
+            self.clip_seek.emit(round(bar.share_at(x) * self._clip_dur))
