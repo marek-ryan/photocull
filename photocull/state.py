@@ -6,7 +6,7 @@ from pathlib import Path
 
 from send2trash import send2trash
 
-from . import exif, settings
+from . import exif, media, settings
 from .paths import per_folder
 
 
@@ -24,14 +24,13 @@ def trash(paths) -> list[Path]:
     return failed
 
 
-SUPPORTED_EXTS = {
-    ".jpg", ".jpeg", ".png", ".tiff", ".tif",
-    ".webp", ".bmp", ".heic", ".heif",
-}
+SUPPORTED_EXTS = media.PHOTO_EXTS | media.VIDEO_EXTS
 
 
-def is_image_name(name: str) -> bool:
-    return os.path.splitext(name)[1].lower() in SUPPORTED_EXTS
+def listed_name(name: str) -> bool:
+    """Whether the app lists a file of this name: a photo, or a video unless
+    videos are hidden."""
+    return media.is_photo_name(name) or (settings.show_videos and media.is_video_name(name))
 
 
 def name_taken(path: Path, target: Path) -> bool:
@@ -174,12 +173,13 @@ def _images(directory: Path, recursive: bool):
     for root, files in _walk(directory, recursive):
         for name in files:
             path = root / name
-            if is_image_name(name) and settings.visible(path) and path.is_file():
+            if listed_name(name) and settings.visible(path) and path.is_file():
                 yield path
 
 
 def list_images(directory: Path, recursive: bool = False) -> list[Path]:
-    """Photos in `directory`, and with `recursive` in every folder below it."""
+    """Photos and videos in `directory`, and with `recursive` in every folder
+    below it."""
     return list(_images(directory, recursive))
 
 
@@ -228,7 +228,7 @@ class AppState:
     @classmethod
     def from_files(cls, files: list[Path]) -> "AppState":
         valid = [
-            f for f in files if is_image_name(f.name) and settings.visible(f)
+            f for f in files if listed_name(f.name) and settings.visible(f)
         ]
         directory = valid[0].parent if valid else Path.cwd()
         state = cls(directory=directory, images=valid)
@@ -270,19 +270,25 @@ class AppState:
         root = self.directory
         return in_tree(path, root) if self.recursive else path.parent == root
 
-    def add_images(self, paths) -> None:
+    def add_images(self, paths) -> list[Path]:
         """Slot new paths in at their sort place, leaving the rest where they
-        are. While focused they wait in the full list."""
+        are. While focused they wait in the full list. Returns the files whose
+        shot time the new ones changed, after sorting all again for them."""
         target = self.full_images if self.full_images is not None else self.images
         if (self.sort_key in (SortKey.DATE_OLDEST, SortKey.DATE_NEWEST)
                 and settings.date_source == "capture"):
-            exif.load_dir(target + list(paths))
+            moved = exif.load_dir(target + list(paths))
+            if moved:
+                target.extend(paths)
+                self.sort(self.sort_key)
+                return moved
         key_fn = _key_fn(self.sort_key, self.directory)
         if self.recursive and settings.grouping(True) == "folder":
             _insert_banded(target, paths, key_fn)
-            return
+            return []
         for path in paths:
             bisect.insort(target, path, key=key_fn)
+        return []
 
     def remove_images(self, paths, keep=()) -> None:
         """Drop paths from the visible list and the stashed full list, and

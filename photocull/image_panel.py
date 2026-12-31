@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .state import AppState, Mark
-from . import theme
+from . import media, theme
 
 _DELETE_TINT    = theme.delete_tint
 _ZOOM_FG        = QColor(220, 220, 220, 200)
@@ -27,6 +27,12 @@ _NAME_MARGIN = 8
 _NAME_PAD_X  = 7
 _NAME_PAD_Y  = 3
 
+_BAR_GAP    = 4    # between the name pill and the seek bar under it
+_BAR_LINE   = 4
+_BAR_KNOB   = 5    # radius
+_BAR_MIN    = 40   # a shorter line than this and the time gives way
+_GLYPH_MAX  = 34   # radius
+
 
 def _name_font() -> QFont:
     font = QFont()
@@ -37,6 +43,10 @@ def _name_font() -> QFont:
 def name_band() -> int:
     """Height of the strip along a panel's bottom edge that the name pill takes."""
     return _NAME_MARGIN + QFontMetrics(_name_font()).height() + 2 * _NAME_PAD_Y
+
+
+def _bar_height() -> int:
+    return QFontMetrics(_name_font()).height() + 2 * _NAME_PAD_Y
 
 
 def _fit_name(fm: QFontMetrics, rel: str, room: int) -> tuple[str, str]:
@@ -59,6 +69,8 @@ def _fit_name(fm: QFontMetrics, rel: str, room: int) -> tuple[str, str]:
 class ImagePanel(QWidget):
     panel_clicked = pyqtSignal()
     drag_wanted = pyqtSignal(object, object)   # path, keyboard modifiers
+    clip_clicked = pyqtSignal()
+    clip_seek = pyqtSignal(int)                # ms
 
     def __init__(self, state: AppState, parent=None):
         super().__init__(parent)
@@ -81,6 +93,9 @@ class ImagePanel(QWidget):
         self._hold.setSingleShot(True)
         self._hold.setInterval(_HOLD_MS)
         self._hold.timeout.connect(self._hold_done)
+        # A clip shows its still in _pixmap until the player sends a frame.
+        self._clip = False
+        self._clear_clip()
         self.setMinimumSize(160, 120)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -91,11 +106,64 @@ class ImagePanel(QWidget):
         self._drag_start = None
         self._path = path
         self._pixmap = pixmap
+        self._clip = False
+        self._clear_clip()
         self._zoom = 1.0
         self._pan_x = 0.0
         self._pan_y = 0.0
         self._update_cursor()
         self.update()
+
+    def set_clip(self, path: Path, still: QPixmap | None, duration_ms: int | None) -> None:
+        """Show a video by its still. For the clip already here only the still
+        changes, so a refresh never interrupts it."""
+        if not self._clip or path != self._path:
+            self.set_image(path, still)
+            self._clip = True
+        self._pixmap = still or self._pixmap
+        self._clip_dur = duration_ms or self._clip_dur
+        self.update()
+
+    def restart_clip(self) -> None:
+        """The clip's file was written over: back to its start, on the picture
+        in view until the new still comes."""
+        picture = self._picture()
+        if isinstance(picture, QImage):
+            picture = QPixmap.fromImage(picture)
+        self.set_image(self._path, picture)
+        self._clip = True
+
+    def set_clip_frame(self, image: QImage) -> None:
+        if self._clip:
+            self._frame = image
+            self.update()
+
+    def set_clip_clock(self, pos_ms: int, dur_ms: int) -> None:
+        if self._clip:
+            self._clip_pos = pos_ms
+            self._clip_dur = dur_ms or self._clip_dur
+            self.update()
+
+    def set_clip_playing(self, playing: bool) -> None:
+        if self._clip and self._clip_playing != playing:
+            self._clip_playing = playing
+            self.update()
+
+    @property
+    def is_clip(self) -> bool:
+        return self._clip
+
+    @property
+    def clip_position(self) -> int:
+        return self._clip_pos
+
+    @property
+    def is_zoomed(self) -> bool:
+        return self._zoom > 1.0
+
+    def bottom_band(self) -> int:
+        """Height along the bottom edge that the name pill and a seek bar take."""
+        return name_band() + (_bar_height() + _BAR_GAP if self._clip else 0)
 
     def set_active(self, active: bool) -> None:
         if self._active != active:
@@ -123,7 +191,8 @@ class ImagePanel(QWidget):
 
     def zoom_out(self) -> None:
         self._zoom = max(_ZOOM_MIN, self._zoom / _ZOOM_STEP)
-        if self._zoom <= 1.0:
+        if self._zoom < 1.005:   # rounding leaves a hair over 1.0
+            self._zoom = 1.0
             self._pan_x = 0.0
             self._pan_y = 0.0
         self._update_cursor()
@@ -143,6 +212,19 @@ class ImagePanel(QWidget):
 
     # ── internal ──────────────────────────────────────────────────────────────
 
+    def _clear_clip(self) -> None:
+        self._frame: QImage | None = None
+        self._clip_pos = 0
+        self._clip_dur = 0
+        self._clip_playing = False
+        self._bar_press = False
+        self._click = False   # the press may still turn out to be a click on the clip
+
+    def _picture(self) -> QPixmap | QImage | None:
+        if self._frame is not None:
+            return self._frame
+        return self._pixmap if self._pixmap and not self._pixmap.isNull() else None
+
     def _update_cursor(self) -> None:
         if self._zoom > 1.0:
             self.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -152,7 +234,8 @@ class ImagePanel(QWidget):
     def _clamped_geometry(self) -> tuple[float, float, float, float]:
         """Return (tx, ty, dw, dh) — draw position and display size in screen px."""
         w, h = self.width(), self.height()
-        iw, ih = self._pixmap.width(), self._pixmap.height()
+        picture = self._picture()
+        iw, ih = picture.width(), picture.height()
         fit_scale = min(w / iw, h / ih)
         scale = fit_scale * self._zoom
         dw, dh = iw * scale, ih * scale
@@ -168,14 +251,16 @@ class ImagePanel(QWidget):
 
     def paintEvent(self, _event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        # Smoothing a 4K frame takes longer than the frame lasts.
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not self._clip_playing)
         rect = self.rect()
         w, h = rect.width(), rect.height()
 
         p.fillRect(rect, theme.bg_photo)
 
-        if self._pixmap and not self._pixmap.isNull():
-            iw, ih = self._pixmap.width(), self._pixmap.height()
+        picture = self._picture()
+        if picture is not None:
+            iw, ih = picture.width(), picture.height()
             fit_scale = min(w / iw, h / ih)
             scale = fit_scale * self._zoom
             tx, ty, dw, dh = self._clamped_geometry()
@@ -184,22 +269,15 @@ class ImagePanel(QWidget):
             p.save()
             p.translate(tx, ty)
             p.scale(scale, scale)
-            p.drawPixmap(0, 0, self._pixmap)
+            if self._frame is not None:
+                p.drawImage(0, 0, self._frame)
+            else:
+                p.drawPixmap(0, 0, self._pixmap)
             p.restore()
 
             if self._path and self.state.is_delete(self._path):
                 img_rect = QRect(int(tx), int(ty), int(dw), int(dh))
-                p.fillRect(img_rect.intersected(rect), _DELETE_TINT)
-                font = QFont()
-                font.setPointSize(13)
-                font.setBold(True)
-                p.setFont(font)
-                p.setPen(QColor(255, 75, 75))
-                p.drawText(
-                    rect.adjusted(0, 0, -10, -8),
-                    Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
-                    "DELETE",
-                )
+                self._paint_delete(p, img_rect.intersected(rect), rect)
 
             # Zoom badge — top-left corner
             if self._zoom > 1.005:
@@ -215,9 +293,16 @@ class ImagePanel(QWidget):
                 p.setPen(_ZOOM_FG)
                 p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, zoom_text)
 
+        elif self._clip:   # no still without ffmpeg
+            if self.state.is_delete(self._path):
+                self._paint_delete(p, rect, rect)
+
         else:
             p.setPen(theme.fg_dim)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "—")
+
+        if self._clip and self._frame is None and not self._clip_playing:
+            self._paint_glyph(p, w, h)
 
         if self._active:
             pen = QPen(theme.accent, 3)
@@ -243,8 +328,83 @@ class ImagePanel(QWidget):
 
         if self._path:
             self._paint_name(p, w, h)
+        if self._clip:
+            self._paint_bar(p)
 
         p.end()
+
+    def _paint_delete(self, p: QPainter, tinted: QRect, rect: QRect) -> None:
+        p.fillRect(tinted, _DELETE_TINT)
+        font = QFont()
+        font.setPointSize(13)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(255, 75, 75))
+        p.drawText(
+            rect.adjusted(0, 0, -10, -8),
+            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
+            "DELETE",
+        )
+
+    def _paint_glyph(self, p: QPainter, w: int, h: int) -> None:
+        r = min(_GLYPH_MAX, min(w, h) / 8)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.bg_play)
+        p.translate(w / 2, h / 2)
+        p.drawEllipse(QPointF(0, 0), r, r)
+        p.setBrush(theme.fg_play)
+        p.drawPolygon(QPolygonF([QPointF(-r * 0.29, -r * 0.46), QPointF(-r * 0.29, r * 0.46),
+                                 QPointF(r * 0.51, 0)]))
+        p.restore()
+
+    def _bar_geometry(self) -> tuple[QRectF, QRectF, str, str]:
+        """(pill, line, position, length) of the seek bar. The texts are empty
+        on a panel too narrow for them."""
+        fm = QFontMetrics(_name_font())
+        bar_h = _bar_height()
+        pill = QRectF(_NAME_MARGIN, self.height() - _NAME_MARGIN - bar_h,
+                      max(0, self.width() - 2 * _NAME_MARGIN), bar_h)
+        inner = pill.adjusted(_NAME_PAD_X + _BAR_KNOB, 0, -_NAME_PAD_X, 0)
+        now = media.length_text(self._clip_pos // 1000)
+        total = " / " + media.length_text(self._clip_dur / 1000) if self._clip_dur else ""
+        # Room for the longest position, so the line keeps its length while it plays.
+        widest = media.length_text(max(self._clip_pos, self._clip_dur) / 1000)
+        text_w = fm.horizontalAdvance("0" * len(widest) + total) + 2 * _NAME_PAD_X
+        if inner.width() - text_w < _BAR_MIN:
+            now, total, text_w = "", "", _BAR_KNOB
+        line = QRectF(inner.left(), pill.center().y() - _BAR_LINE / 2,
+                      max(0.0, inner.width() - text_w), _BAR_LINE)
+        return pill, line, now, total
+
+    def _paint_bar(self, p: QPainter) -> None:
+        pill, line, now, total = self._bar_geometry()
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.bg_panel_name)
+        p.drawRoundedRect(pill, 5, 5)
+        p.setBrush(theme.bg_seek)
+        p.drawRoundedRect(line, 2, 2)
+        if self._clip_dur:
+            done = QRectF(line)
+            done.setWidth(line.width() * min(1.0, self._clip_pos / self._clip_dur))
+            p.setBrush(theme.accent)
+            p.drawRoundedRect(done, 2, 2)
+            p.drawEllipse(QPointF(done.right(), line.center().y()), _BAR_KNOB, _BAR_KNOB)
+        p.setFont(_name_font())
+        fm = p.fontMetrics()
+        right = pill.right() - _NAME_PAD_X
+        top, bar_h = pill.top(), pill.height()
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        total_w = fm.horizontalAdvance(total)
+        p.setPen(theme.fg_panel_folder)
+        p.drawText(QRectF(right - total_w, top, total_w, bar_h), align, total)
+        now_w = fm.horizontalAdvance(now)
+        p.setPen(theme.fg_panel_name)
+        p.drawText(QRectF(right - total_w - now_w, top, now_w, bar_h), align, now)
+        p.restore()
 
     def _paint_name(self, p: QPainter, w: int, h: int) -> None:
         p.setFont(_name_font())
@@ -255,7 +415,7 @@ class ImagePanel(QWidget):
         folder, name = _fit_name(fm, self._folder_tag + self.state.rel(self._path), room)
         folder_w = fm.horizontalAdvance(folder)
         pill_h = fm.height() + 2 * _NAME_PAD_Y
-        pill = QRectF(_NAME_MARGIN, h - _NAME_MARGIN - pill_h,
+        pill = QRectF(_NAME_MARGIN, h - self.bottom_band(),
                       folder_w + fm.horizontalAdvance(name) + 2 * _NAME_PAD_X, pill_h)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -275,7 +435,7 @@ class ImagePanel(QWidget):
     # ── interaction ───────────────────────────────────────────────────────────
 
     def wheelEvent(self, event):
-        if self._pixmap and not self._pixmap.isNull():
+        if self._picture() is not None:
             if event.angleDelta().y() > 0:
                 self.zoom_in()
             else:
@@ -285,7 +445,14 @@ class ImagePanel(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self._end_press()   # one whose release never came
             self.panel_clicked.emit()
+            if self._clip and event.pos().y() >= self._bar_geometry()[0].top():
+                self._bar_press = True
+                self._seek_to(event.pos(), press=True)
+                super().mousePressEvent(event)
+                return
+            self._click = self._clip
             self._press = (event.pos(), self._path) if self._path else None
             self._file_drag = False
             if self._zoom > 1.0:
@@ -298,8 +465,13 @@ class ImagePanel(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._bar_press:
+            self._seek_to(event.pos())
+            return
         moved = (self._press is not None and
                  (event.pos() - self._press[0]).manhattanLength() >= QApplication.startDragDistance())
+        if moved:
+            self._click = False
         if self._file_drag:
             if moved and event.buttons() & Qt.MouseButton.LeftButton:
                 path = self._press[1]
@@ -318,14 +490,22 @@ class ImagePanel(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            clicked = self._click and self._press is not None and self._press[1] == self._path
             self._end_press()
+            if clicked:
+                self.clip_clicked.emit()
         super().mouseReleaseEvent(event)
+
+    def hideEvent(self, event):
+        self._end_press()   # the release goes to whatever shows instead
+        super().hideEvent(event)
 
     def _hold_done(self) -> None:
         if self._drag_start is None or self._press is None:
             return
         self._pan_x, self._pan_y = self._drag_pan   # drop the jitter of the hold
         self._drag_start = None
+        self._click = False
         self._file_drag = True
         self.setCursor(Qt.CursorShape.DragCopyCursor)
         self.update()
@@ -335,4 +515,16 @@ class ImagePanel(QWidget):
         self._press = None
         self._drag_start = None
         self._file_drag = False
+        self._bar_press = False
+        self._click = False
         self._update_cursor()
+
+    def _seek_to(self, pos: QPoint, press: bool = False) -> None:
+        line = self._bar_geometry()[1]
+        if not self._clip_dur or line.width() <= 0:
+            return
+        if press and pos.x() > line.right() + _BAR_KNOB:   # on the time, not the line
+            self._bar_press = False
+            return
+        share = min(1.0, max(0.0, (pos.x() - line.left()) / line.width()))
+        self.clip_seek.emit(round(share * self._clip_dur))

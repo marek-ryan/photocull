@@ -366,6 +366,39 @@ def test_the_worker_refuses_a_second_file_of_the_same_name(tree, tmp_path):
     assert (dest / "A-1-morning.png").read_bytes() == first
 
 
+@pytest.mark.parametrize("op", ["move", "copy"])
+def test_the_worker_refuses_a_name_a_folder_has(folder, tmp_path, op):
+    from photocull.browser import FileOpWorker
+    photo = save_photo(scene(1), folder / "a.jpg")
+    inside = tmp_path / "picked" / "a.jpg"
+    inside.mkdir(parents=True)
+    got = []
+    worker = FileOpWorker([photo], inside.parent, op)
+    worker.signals.done.connect(lambda n, failed: got.append((n, failed)))
+    worker.run()
+    assert got == [(0, [photo])] and photo.exists() and not any(inside.iterdir())
+
+
+@pytest.mark.parametrize("op", ["move", "copy", "trash"])
+def test_a_replay_leaves_a_folder_that_took_the_name_alone(folder, tmp_path, monkeypatch, op):
+    from photocull import history
+    trashed = []
+    monkeypatch.setattr(history, "send2trash", trashed.append)
+    photo, away = folder / "a.jpg", tmp_path / "away" / "a.jpg"
+    keep = save_photo(scene(1), folder / "b.jpg")
+    away.mkdir(parents=True)
+    to_folder = history.Item(src=keep, dst=away)
+    from_folder = history.Item(src=photo, dst=away)
+    pairs = [(from_folder, away, photo)] + [(to_folder, keep, away)] * (op != "trash")
+    got = []
+    worker = history.HistoryWorker(pairs, op)
+    worker.signals.done.connect(lambda ok, failed: got.append((ok, [r for _, r in failed])))
+    worker.run()
+    assert got == [([], ["source is gone", "name already taken"][:len(pairs)])]
+    assert away.is_dir() and not any(away.iterdir()) and keep.exists()
+    assert not photo.exists() and not trashed
+
+
 def test_a_move_of_two_same_named_files_moves_the_first_and_keeps_the_second(
         win, tree, tmp_path, monkeypatch):
     asked = []
@@ -451,6 +484,26 @@ def test_a_selection_whose_names_are_all_taken_in_dest_does_nothing(win, tree):
     win._execute_file_op(tree / "round-2", "move", Mark.SELECT_A)
     assert not win._ops_busy and win._history.peek_undo() is None
     assert one.exists() and two.exists()
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+def test_a_file_named_like_a_folder_there_is_left_out_and_said_so(win, tree, tmp_path, monkeypatch, op):
+    asked = []
+    monkeypatch.setattr(win, "_ask", lambda *args: asked.append(args) or True)
+    top, other = tree / "top.png", tree / "round-1" / "B-2-noon.png"
+    (tmp_path / "keep" / "top.png").mkdir(parents=True)
+    win.state.toggle_select(top, Mark.SELECT_A)
+    win._execute_file_op(tmp_path / "keep", op, Mark.SELECT_A)
+    assert asked == [] and not win._ops_busy
+    assert win._status.currentMessage() == "That folder already holds folders of those names."
+    win.state.toggle_select(other, Mark.SELECT_A)
+    win._execute_file_op(tmp_path / "keep", op, Mark.SELECT_A)
+    settle(win)
+    assert "1 image" in asked[0][1]
+    assert asked[0][2] == "1 with the name of a folder there is skipped."
+    assert top.exists() and win.state.selections == {top: Mark.SELECT_A}
+    assert (tmp_path / "keep" / other.name).exists()
+    assert "failed" not in win._status.currentMessage()
 
 
 def shown(win) -> Path:

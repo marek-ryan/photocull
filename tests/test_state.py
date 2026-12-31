@@ -6,7 +6,7 @@ import pytest
 from photocull import exif, settings, state
 from photocull.state import AppState, Mark, SortKey
 
-from conftest import save_photo, scene
+from conftest import save_clip, save_photo, scene
 
 
 @pytest.fixture
@@ -160,6 +160,18 @@ def test_new_photos_slot_in_where_a_reopen_would_put_them(folder, shots, key):
     assert [p for p in st.images if p not in new] == before
 
 
+def test_a_photo_that_moves_a_clip_has_all_sorted_again(folder, shots, monkeypatch):
+    zone = {"minutes": 0}
+    monkeypatch.setattr(exif, "_offset_near", lambda *_: zone["minutes"])
+    clip = save_clip(folder / "v.mp4", "turned")   # 07:42 UTC on the 15th
+    st = AppState.from_directory(folder)
+    assert names(st.images) == ["a.jpg", "c.jpg", "v.mp4", "b.jpg", "d.png"]
+    zone["minutes"] = 9 * 60
+    new = save_photo(scene(6), folder / "e.jpg", taken="2025:06:15 14:00:00")
+    assert st.add_images([new]) == [clip]
+    assert names(st.images) == ["a.jpg", "v.mp4", "e.jpg", "c.jpg", "b.jpg", "d.png"]
+
+
 def test_new_photos_wait_in_the_full_list_while_focused(folder, shots):
     st = AppState.from_directory(folder)
     picked = st.images[1]
@@ -292,11 +304,40 @@ def test_the_folders_a_walk_looks_in_include_empty_ones(tree):
     assert state.list_folders(tree) == [tree]
 
 
-def test_one_rule_says_what_is_a_photo_and_what_is_shown(tmp_path, monkeypatch):
-    from photocull.state import is_image_name
-    assert is_image_name("IMG_1.JPG") and is_image_name("a.b.heic")
-    assert not is_image_name("notes.txt") and not is_image_name(".jpg")
+def test_one_rule_says_what_is_listed_and_what_is_shown(tmp_path, monkeypatch):
+    from photocull.state import listed_name
+    assert listed_name("IMG_1.JPG") and listed_name("a.b.heic") and listed_name("MVI_1.MOV")
+    assert not listed_name("notes.txt") and not listed_name(".jpg")
+    monkeypatch.setattr(settings, "show_videos", False)
+    assert listed_name("IMG_1.JPG") and not listed_name("MVI_1.MOV")
     monkeypatch.setattr(settings, "show_hidden", False)
     assert settings.visible(tmp_path / "a.jpg") and not settings.visible(tmp_path / ".a.jpg")
     monkeypatch.setattr(settings, "show_hidden", True)
     assert settings.visible(tmp_path / ".a.jpg")
+
+
+def test_videos_are_listed_among_the_photos_unless_they_are_hidden(folder, clip, monkeypatch):
+    photo = save_photo(scene(1), folder / "b.jpg")
+    video = clip("a.MP4")
+    assert set(state.list_images(folder)) == {photo, video}
+    assert set(AppState.from_directory(folder).images) == {photo, video}
+    assert set(AppState.from_files([photo, video]).images) == {photo, video}
+    monkeypatch.setattr(settings, "show_videos", False)
+    assert state.list_images(folder) == [photo]
+    assert AppState.from_files([photo, video]).images == [photo]
+
+
+def test_a_folder_of_only_videos_has_something_to_open(folder, clip, monkeypatch):
+    clip()
+    assert state.has_images(folder)
+    monkeypatch.setattr(settings, "show_videos", False)
+    assert not state.has_images(folder)
+
+
+@pytest.mark.parametrize("name, default", [("show_videos", True), ("muted", False)])
+def test_the_video_settings_survive_a_restart(monkeypatch, name, default):
+    monkeypatch.setattr(settings, name, default)
+    assert getattr(settings, f"toggle_{name}")() is not default
+    setattr(settings, name, default)
+    settings.load_persisted()
+    assert getattr(settings, name) is not default

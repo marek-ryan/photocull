@@ -3,6 +3,7 @@ before photocull is imported, since its paths are fixed at import time."""
 
 import os
 import random
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -17,14 +18,16 @@ for var, sub in (
     ("XDG_RUNTIME_DIR", "run"),
 ):
     os.environ[var] = str(_ROOT / sub)
+os.environ["PULSE_SERVER"] = "unix:/dev/null"   # and none finds a sound device
 os.environ["QT_QPA_PLATFORM"] = "offscreen"   # widget tests never open a window
 os.environ["THEME_CURRENT"] = str(_ROOT / "theme")   # photocull's own palette, whatever the desktop theme
 
-from photocull import loader  # noqa: E402
+from photocull import loader, media  # noqa: E402
 
 EXIF_IFD = 0x8769
 DATETIME_ORIGINAL = 0x9003
 ORIENTATION = 0x0112
+CLIPS = Path(__file__).parent / "clips"
 
 
 def scene(seed: int, size: tuple[int, int] = (640, 480)) -> Image.Image:
@@ -72,11 +75,22 @@ def save_photo(img: Image.Image, path: Path, *, taken: str | None = None,
     return path
 
 
+def save_clip(path: Path, kind: str = "silent") -> Path:
+    """A real clip under any name. "silent": 64x48, 1 s, no sound, no shot
+    time, header last. "turned": 2 s with sound, 160x120 shown as 120x160,
+    recording started 2025-06-15 07:42:10 UTC, header first. "tail": 64x48,
+    1 s of picture under 3 s of sound. "endless": 64x48, 1 s, a webm that
+    stores no length. All 10 fps, h264 but for the webm."""
+    shutil.copyfile(next(CLIPS.glob(f"{kind}.*")), path)
+    return path
+
+
 def cache_thumb(path: Path) -> None:
-    """Write the thumbnail the loader would, which is what fingerprints read."""
+    """Write the thumbnail the loader would, which is what fingerprints read.
+    A video gets a stand-in picture, so no test needs ffmpeg for one."""
     target = loader._disk_key(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(path) as img:
+    with scene(0) if media.is_video_name(path.name) else Image.open(path) as img:
         img.thumbnail(loader.THUMB_SIZE, Image.Resampling.LANCZOS)
         img.convert("RGB").save(target, "JPEG", quality=82)
 
@@ -86,6 +100,14 @@ def folder(tmp_path: Path) -> Path:
     path = tmp_path / "photos"
     path.mkdir()
     return path
+
+
+@pytest.fixture
+def clip(folder):
+    """Copies a checked-in clip into the test's folder: clip("a.mov", "turned")."""
+    def copy(name: str = "clip.mp4", kind: str = "silent") -> Path:
+        return save_clip(folder / name, kind)
+    return copy
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +125,8 @@ def saved_settings(monkeypatch):
     from PyQt6.QtCore import QSettings
     from photocull import settings
     monkeypatch.setattr(settings, "layout", None)
+    monkeypatch.setattr(settings, "show_videos", True)
+    monkeypatch.setattr(settings, "muted", False)
     qs = QSettings("photocull", "photocull")
     before = {key: qs.value(key) for key in qs.allKeys()}
     yield
@@ -149,13 +173,14 @@ def open_window(qapp):
 
     yield open_
     for win in made:
+        win._stop_work()   # or an event below starts a worker the window doesn't outlive
+        win.loader._thumb_pool.waitForDone(10000)
+        win.loader._full_pool.waitForDone(10000)
         win._leave_watch.clear()
         win._folder_watch.blockSignals(True)
         win._relist_timer.stop()
         win._folder_check.stop()
         win.thumb_bar._feeder.stop()
-        win.loader._thumb_pool.waitForDone(10000)
-        win.loader._full_pool.waitForDone(10000)
     if made:
         # A file op that lands after the window is gone would call into it.
         QThreadPool.globalInstance().waitForDone(10000)

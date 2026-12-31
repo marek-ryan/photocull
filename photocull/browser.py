@@ -19,10 +19,11 @@ from PyQt6.QtWidgets import (
     QAbstractScrollArea, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from .clip_badge import paint_badge
 from .exif import _EXIF_EXTS
 from .finder import Finder, Search
-from .state import has_images, is_image_name, trash
-from . import paths, settings, theme
+from .state import has_images, listed_name, trash
+from . import media, paths, settings, theme
 
 
 # ── Shared browser state ──────────────────────────────────────────────────────
@@ -106,7 +107,8 @@ class FileOpWorker(QRunnable):
     """Executes a move or copy operation in a thread pool. Every file lands
     straight in dest, so of two with one name (rounds of a subfolder open)
     only the first goes and the second is refused. `taken` holds the names
-    of batch files already in dest, so their namesakes are refused too."""
+    of batch files already in dest, so their namesakes are refused too. So is
+    a file whose name a folder in dest has: it would land inside that one."""
 
     def __init__(self, paths: list[Path], dest: Path, op: str, taken=()):
         super().__init__()
@@ -125,6 +127,9 @@ class FileOpWorker(QRunnable):
             taken.add(src.name)
             try:
                 target = self._dest / src.name
+                if target.is_dir():
+                    failed.append(src)
+                    continue
                 if self._op == "move":
                     shutil.move(str(src), str(target))
                 else:
@@ -157,7 +162,7 @@ class Entry(NamedTuple):
 
 
 def _is_image(entry: os.DirEntry) -> bool:
-    return is_image_name(entry.name) and entry.is_file()
+    return listed_name(entry.name) and entry.is_file()
 
 
 def _by_name(path: Path) -> tuple[str, str]:
@@ -205,13 +210,23 @@ def _counted(dirs: list[Path], count: bool) -> list[Entry]:
 
 def _size_text(size: int) -> str:
     kb = size / 1024
+    if kb >= 1024 ** 2:
+        return f"{kb / 1024 ** 2:.1f} GB"
     return f"{kb / 1024:.1f} MB" if kb >= 1024 else f"{kb:.0f} KB"
 
 
 @lru_cache(maxsize=4096)
 def _pixel_size(path: Path, mtime_ns: int, size: int) -> str:
-    """Width x height as shown, from the file header. The mtime and size key
-    out stale entries; a rotation keeps the mtime."""
+    """Width x height as shown, from the file header, and a video's length
+    after it. The mtime and size key out stale entries; a rotation keeps the
+    mtime."""
+    if media.is_video_name(path.name):
+        head = media.head(path)
+        if head is None:
+            return ""
+        return "  ·  ".join(filter(None, (
+            f"{head.width} × {head.height}" if head.width and head.height else "",
+            media.length_text(head.duration) if head.duration else "")))
     try:
         with Image.open(path) as img:
             w, h = img.size
@@ -275,7 +290,7 @@ def _entry_time(entry: Entry) -> float | None:
         return None
     if not entry.is_dir:
         return st.st_mtime
-    newest = _newest_photo(entry.path, st.st_mtime_ns, settings.show_hidden)
+    newest = _newest_photo(entry.path, st.st_mtime_ns, settings.show_hidden, settings.show_videos)
     return st.st_mtime if newest is None else newest
 
 
@@ -287,9 +302,10 @@ def folder_mtime(path: Path) -> float:
 
 
 @lru_cache(maxsize=4096)
-def _newest_photo(path: Path, mtime_ns: int, show_hidden: bool) -> float | None:
+def _newest_photo(path: Path, mtime_ns: int, show_hidden: bool,
+                  show_videos: bool) -> float | None:
     """mtime of the newest photo directly in path. The folder's own mtime and
-    the hidden files setting key out stale entries; a photo rewritten in place
+    the two settings key out stale entries; a photo rewritten in place
     moves neither, so its folder keeps the old time until an entry comes or goes."""
     newest = None
     try:
@@ -686,7 +702,8 @@ class _Elided(QLabel):
 
 
 class _Preview(QWidget):
-    """The hovered image fit to the pane, the name and sizes under it."""
+    """The hovered image fit to the pane, the name and sizes under it. A
+    video shows its still with the badge, or a dark cell while it has none."""
 
     _PAD = 12
     _GAP = 10   # between the image and the name
@@ -695,12 +712,14 @@ class _Preview(QWidget):
         super().__init__()
         self._name = ""
         self._info = ""
+        self._clip: Path | None = None        # the file, when it is a video
         self._pixmap: QPixmap | None = None
         self._scaled: QPixmap | None = None   # the pixmap at the size drawn
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-    def show_image(self, name: str, info: str, pixmap: QPixmap | None) -> None:
-        self._name, self._info = name, info
+    def show_image(self, path: Path, info: str, pixmap: QPixmap | None) -> None:
+        self._name, self._info = path.name, info
+        self._clip = path if media.is_video_name(path.name) else None
         self.set_pixmap(pixmap)
 
     def set_pixmap(self, pixmap: QPixmap | None) -> None:
@@ -721,14 +740,22 @@ class _Preview(QWidget):
     def _text_h(self) -> int:
         return _metrics(14).height() + 4 + _metrics(12).height()
 
+    def _has_still(self) -> bool:
+        return self._pixmap is not None and not self._pixmap.isNull()
+
     def _image_rect(self) -> QRect:
-        if self._pixmap is None or self._pixmap.isNull():
+        if self._has_still():
+            shape = self._pixmap.size()
+        elif self._clip is not None:
+            head = media.head(self._clip)
+            shape = QSize(head.width, head.height) if head and head.width and head.height else QSize(16, 9)
+        else:
             return QRect()
         room = QSize(self.width() - 2 * self._PAD,
                      self.height() - 2 * self._PAD - self._GAP - self._text_h())
         if room.width() <= 0 or room.height() <= 0:
             return QRect()
-        size = self._pixmap.size().scaled(room, Qt.AspectRatioMode.KeepAspectRatio)
+        size = shape.scaled(room, Qt.AspectRatioMode.KeepAspectRatio)
         return QRect((self.width() - size.width()) // 2, self._PAD, size.width(), size.height())
 
     def paintEvent(self, _event) -> None:
@@ -737,7 +764,12 @@ class _Preview(QWidget):
         img = self._image_rect()
         y = self._PAD
         if not img.isEmpty():
-            p.drawPixmap(img.topLeft(), self._fitted(img.size()))
+            if self._has_still():
+                p.drawPixmap(img.topLeft(), self._fitted(img.size()))
+            else:
+                p.fillRect(img, theme.bg_cell)
+            if self._clip is not None:
+                paint_badge(p, img, media.duration(self._clip))
             y = img.bottom() + 1 + self._GAP
         width = self.width() - 2 * self._PAD
         center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
@@ -926,8 +958,8 @@ class KeyPopup(QWidget):
 # ── Find panel ────────────────────────────────────────────────────────────────
 
 class _FolderPeek(QWidget):
-    """A found folder as tree lists it: its subfolders with their photo
-    counts, its photos with their sizes, and the first few photos under them."""
+    """A found folder as tree lists it: its subfolders with their counts, its
+    photos and videos with their sizes, and the first few of those under them."""
 
     _PAD = 16
     _ROW_H = 24
@@ -961,7 +993,7 @@ class _FolderPeek(QWidget):
                       for e in entries[:self._LISTED]]
         self._more = len(entries) - len(self._rows)
         self._title = title
-        self._count = f"{len(images)} photo{'' if len(images) == 1 else 's'}"
+        self._count = media.counted(images, "photo")
         get = self._loader.get_thumbnail if self._loader else lambda _: None
         shots = [e.path for e in entries if not e.is_dir]
         self._thumbs = {img: get(img) for img in shots[:self._THUMBS]}
@@ -1008,7 +1040,7 @@ class _FolderPeek(QWidget):
         if more:
             self._line(p, y, "└── ", f"… {more} more", theme.fg_dim_hex, "")
             y += self._ROW_H
-        for i, pixmap in enumerate(self._thumbs.values() if not tile.isEmpty() else ()):
+        for i, (path, pixmap) in enumerate(self._thumbs.items() if not tile.isEmpty() else ()):
             rect = QRect(QPoint(self._PAD + i * (tile.width() + self._THUMB_GAP), y + 12), tile)
             p.fillRect(rect, theme.bg_thumb)
             if pixmap is not None and not pixmap.isNull():
@@ -1016,6 +1048,8 @@ class _FolderPeek(QWidget):
                 at = QRect(QPoint(0, 0), fit)
                 at.moveCenter(rect.center())
                 p.drawPixmap(at, pixmap)
+            if media.is_video_name(path.name):
+                paint_badge(p, rect, media.duration(path))
 
     def _line(self, p: QPainter, y: int, branch: str, text: str, color: str, right: str) -> None:
         fm = _metrics(self._PX)
@@ -1195,7 +1229,7 @@ class FindPanel(QWidget):
             full = self._loader.get_full(path)
             thumb = self._loader.get_thumbnail(path) if full is None else None
         self._full = full is not None
-        self._image.show_image(path.name, info, full if full is not None else thumb)
+        self._image.show_image(path, info, full if full is not None else thumb)
         self._side.setCurrentWidget(self._image)
         if self._loader is not None and full is None:
             if thumb is None:
@@ -1282,7 +1316,7 @@ class FindPanel(QWidget):
         rect = QRect(12, 0, self.width() - 24, self._HDR_H)
         p.drawText(rect, _ALIGN, "FIND")
         x = 12 + QFontMetrics(title).horizontalAdvance("FIND") + 12
-        what = "folders below" if self._dirs_only else "folders and photos below"
+        what = "folders below" if self._dirs_only else "folders, photos and videos below"
         for text, color in ((paths.tilde(self._root), theme.fg_dim_hex), (what, theme.fg_find_what_hex)):
             p.setFont(_font(13))
             p.setPen(QColor(color))
@@ -1381,7 +1415,7 @@ class _BrowserBase(QWidget):
       j / k    move cursor down / up
       gg / G   first / last entry
       h        go to parent directory
-      l        enter directory, or open the hovered image
+      l        enter directory, or open the hovered photo or video
       H / L    back / forward through visited directories
       gj / gk  next / previous folder beside this one, as ranger's ] and [
       o{c}     sort by n name, m mtime, s size, e extension (capital: reversed), r reverse
@@ -1391,9 +1425,9 @@ class _BrowserBase(QWidget):
       m{c}     set mark, '{c} jump to mark, '' previous dir, gh home
       um{c}    delete mark
       n        new directory
-      A / F2   rename the hovered photo
+      A / F2   rename the hovered photo or video
       f        filter this folder by name
-      /        find folders and images below this folder
+      /        find folders, photos and videos below this folder
       Esc / q  emit dismissed
     """
 
@@ -1559,8 +1593,12 @@ class _BrowserBase(QWidget):
         self._render()
         if view[1] == -1:
             self._list_pane().restore_view(view)   # scrolled by hand: it stays put
-        if self._finding and self._search.index.hidden != settings.show_hidden:
-            self._open_find(self._search.query)
+        index = self._finder.index
+        if index is not None and (index.hidden, index.videos) != (settings.show_hidden, settings.show_videos):
+            if self._finding:
+                self._open_find(self._search.query)
+            else:
+                self._finder.stop()   # a walk still running would mix the two settings
         self._update_watch()
 
     def renamed(self, old: Path, new: Path) -> None:
@@ -2279,7 +2317,7 @@ class FileBrowserWidget(_BrowserBase):
 
     _POPUP_SPAN = True
 
-    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show photo  gg/G first/last  ↵ as l  "
+    _HINTS = ("h/l parent/child  H/L back/fwd  j/k move, show file  gg/G first/last  ↵ as l  "
               "⇧↵/E +subfolders  o sort  m{c} mark  um{c} unmark  '{c} jump  "
               "'' prev  gh home  gj/gk sibling  A/F2 rename  f filter  / find  zh hidden  "
               "Esc/q close")
@@ -2488,7 +2526,7 @@ class ThreePaneBrowser(_BrowserBase):
         if pixmap is None and again:
             pixmap = self._preview._pixmap   # rewritten: the old pixels hold until the new load
         self._preview_full = full is not None
-        self._preview.show_image(path.name, info, pixmap)
+        self._preview.show_image(path, info, pixmap)
         self._side.setCurrentWidget(self._preview)
         if self._loader and full is None:
             if thumb is None:

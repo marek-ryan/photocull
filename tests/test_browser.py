@@ -17,7 +17,7 @@ from photocull.browser import Entry, FileBrowserWidget, ThreePaneBrowser
 from photocull.state import Mark
 from photocull.loader import THUMB_SIZE
 
-from conftest import save_photo, scene
+from conftest import save_clip, save_photo, scene
 
 NONE = Qt.KeyboardModifier.NoModifier
 CTRL = Qt.KeyboardModifier.ControlModifier
@@ -560,6 +560,16 @@ def test_a_folder_s_time_is_read_again_when_its_entries_change(culled, monkeypat
     assert by_time(culled) == ["old", "new", "empty"]
     monkeypatch.setattr(settings, "show_hidden", True)
     assert by_time(culled) == ["empty", "old", "new"]
+
+
+def test_a_folder_s_time_leaves_out_hidden_videos(culled, monkeypatch):
+    video = culled / "old" / "a.mp4"
+    video.touch()
+    os.utime(video, (5000, 5000))
+    os.utime(culled / "old", (1000, 1000))
+    assert by_time(culled) == ["old", "new", "empty"]
+    monkeypatch.setattr(settings, "show_videos", False)
+    assert by_time(culled) == ["new", "empty", "old"]
 
 
 def test_the_browser_lists_photos_in_the_order_they_open(browser, tmp_path, monkeypatch):
@@ -1288,7 +1298,7 @@ def test_uppercase_camera_extensions_count_as_images(browser, tree):
     opened = []
     browser.directory_selected.connect(opened.append)
     (tree / "camera").mkdir()
-    for name in ("IMG_0001.JPG", "IMG_0002.HEIC", "MVI_0003.MOV"):
+    for name in ("IMG_0001.JPG", "IMG_0002.HEIC", "MVI_0003.THM"):
         (tree / "camera" / name).touch()
     browser.set_directory(tree)
     assert count(browser, tree / "camera") == 2
@@ -1298,12 +1308,24 @@ def test_uppercase_camera_extensions_count_as_images(browser, tree):
 
 
 def test_images_list_under_the_folders_by_name(browser, tree):
-    for name in ("b.PNG", "A.jpg", "c.HEIC", "notes.txt", "clip.mov"):
+    for name in ("b.PNG", "A.jpg", "c.HEIC", "notes.txt", "clip.srt"):
         (tree / name).touch()
     browser.set_directory(tree)
     assert listed(browser) == ["alpha", "beta", "gamma", "A.jpg", "b.PNG", "c.HEIC"]
     assert [e for e in browser._entries if not e.is_dir] == [
         Entry(tree / n, 0, is_dir=False) for n in ("A.jpg", "b.PNG", "c.HEIC")]
+
+
+@pytest.mark.parametrize("show", [False, True])
+def test_videos_list_and_count_with_the_photos_unless_hidden(browser, tree, monkeypatch, show):
+    monkeypatch.setattr(settings, "show_videos", show)
+    for name in ("MVI_0003.MOV", "a.mp4"):
+        (tree / "alpha" / name).touch()
+    browser.set_directory(tree)
+    assert count(browser, tree / "alpha") == (4 if show else 2)
+    browser.set_directory(tree / "alpha")
+    photos = ["IMG_0.jpg", "IMG_1.jpg"]
+    assert listed(browser) == (["a.mp4", *photos, "MVI_0003.MOV"] if show else photos)
 
 
 @pytest.mark.parametrize("show", [False, True])
@@ -1828,6 +1850,63 @@ def test_overlay_preview_shows_the_hovered_image_name_and_sizes(browser, photos)
     assert browser._side.currentWidget() is browser._right
 
 
+@pytest.fixture
+def badges(monkeypatch):
+    """The lengths drawn on videos."""
+    drawn = []
+    monkeypatch.setattr(browser_module, "paint_badge", lambda _p, _rect, seconds: drawn.append(seconds))
+    return drawn
+
+
+@overlay_only
+def test_overlay_preview_of_a_video_adds_its_length_and_badge(browser, photos, badges):
+    clip = save_clip(photos / "clip.mp4", "turned")
+    browser.set_directory(photos)
+    hover(browser, clip)
+    preview = browser._preview
+    assert preview._info == f"{size_text(clip)}  ·  120 × 160  ·  0:02"
+    badges.clear()
+    preview.grab()   # no picture yet: a dark cell in the video's shape
+    cell = preview._image_rect()
+    assert badges == [2.0] and abs(cell.width() / cell.height() - 0.75) < 0.02
+    preview.set_pixmap(QPixmap(30, 40))
+    preview.grab()
+    assert badges == [2.0, 2.0]
+    hover(browser, photos / "IMG_1.jpg")
+    preview.grab()
+    assert len(badges) == 2 and preview._image_rect().isEmpty()
+
+
+@overlay_only
+def test_overlay_preview_of_a_video_that_says_nothing_shows_its_size(browser, photos, badges):
+    clip = photos / "clip.mkv"
+    clip.write_bytes(b"x" * 2048)
+    browser.set_directory(photos)
+    hover(browser, clip)
+    browser._preview.grab()
+    assert browser._preview._info == "2 KB" and badges[-1] is None
+
+
+def test_the_find_preview_badges_a_video_and_counts_it_in_its_folder(tree, badges, qapp):
+    clip = save_clip(tree / "alpha" / "clip.mp4", "turned")
+    still = browser_module._Preview()
+    still.resize(300, 300)
+    still.show_image(clip, "", None)
+    still.grab()
+    assert badges == [2.0]
+    folder = browser_module._FolderPeek()
+    folder.resize(500, 400)
+    folder.show_folder(tree / "alpha", "alpha/")
+    folder.grab()
+    assert folder._count == "3 files" and badges == [2.0, 2.0]
+
+
+@pytest.mark.parametrize("size, text", [
+    (900, "1 KB"), (3 * 1024 ** 2, "3.0 MB"), (int(2.3 * 1024 ** 3), "2.3 GB")])
+def test_sizes_step_up_to_gigabytes(size, text):
+    assert browser_module._size_text(size) == text
+
+
 @overlay_only
 @pytest.mark.parametrize("ext", [".jpg", ".tif"])
 @pytest.mark.parametrize("orientation, size", [
@@ -2081,12 +2160,12 @@ def test_z_in_the_overlay_opens_its_popup_where_the_browser_keys_go(win, folder)
     browser = win._embedded_browser
     send(browser, Qt.Key.Key_Z, "z")
     menu = win._chord_menu
-    assert menu.isVisible() and menu._title == "SETTINGS" and chord_menu(win) == ["hidden files"]
+    assert menu.isVisible() and menu._title == "SETTINGS" and chord_menu(win) == ["hidden files", "videos"]
     assert menu.geometry().bottomLeft() == browser.popup_area(win).bottomLeft()
 
 
 @pytest.mark.parametrize("key, title, keys", [
-    (Qt.Key.Key_Z, "SETTINGS", "hdsmgbfl"), (Qt.Key.Key_Y, "COPY TO CLIPBOARD", "ynp")])
+    (Qt.Key.Key_Z, "SETTINGS", "hvdsmgbfl"), (Qt.Key.Key_Y, "COPY TO CLIPBOARD", "ynp")])
 def test_z_and_y_list_their_keys_over_the_panels(win, key, title, keys):
     win.setFocus()
     settle()

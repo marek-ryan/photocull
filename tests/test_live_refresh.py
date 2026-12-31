@@ -16,7 +16,8 @@ from photocull.loader import ImageLoader
 from photocull.state import AppState, Mark
 from photocull.window import _FocusReturn
 
-from conftest import save_photo, scene
+from conftest import save_clip, save_photo, scene
+from test_split_panels import split
 
 TICK_MS = 30
 
@@ -128,7 +129,9 @@ def test_the_grid_cursor_stays_on_its_photo(win, photos, preview):
         assert win._current_path(1) == on
 
 
-def test_the_first_photo_in_an_empty_folder_fills_the_panel(live, open_window, folder):
+def test_the_first_photo_in_an_empty_folder_fills_the_panel(live, open_window, folder, monkeypatch):
+    # An empty folder opens the browser by itself 150 ms in, which holds the list.
+    monkeypatch.setattr(window_module.MainWindow, "_open_overlay", lambda *_: None)
     win = open_window(folder)
     new = shot(folder, "IMG_0.jpg", 0)
     assert wait_for(lambda: win.state.images == [new])
@@ -328,6 +331,38 @@ def test_the_apps_own_rename_is_not_done_twice(win, photos, monkeypatch):
     assert strip(win) == st.images
 
 
+def test_a_photo_that_moves_the_clips_leaves_list_and_strip_in_order(win, photos, monkeypatch):
+    monkeypatch.setattr(settings, "date_source", "capture")
+    zone = {"minutes": 60}
+    monkeypatch.setattr(exif, "_offset_near", lambda *_: zone["minutes"])
+    clip = save_clip(photos / "VID.mp4", "turned")   # 07:42 UTC on the 15th
+    win._files_arrived([clip])
+    assert win.state.images[0] == clip and strip(win) == win.state.images
+    seen = win._current_path(0)
+    zone["minutes"] = -23 * 60   # 08:42 on the 14th
+    new = shot(photos, "IMG_9.jpg", 59)
+    win._files_arrived([new])
+    assert win.state.images[0] == new and win.state.images[-1] == clip
+    assert strip(win) == win.state.images and win._current_path(0) == seen
+
+
+def test_a_tree_beside_the_folder_sorts_the_moved_clips_again_too(open_window, rounds, monkeypatch):
+    zone = {"minutes": 60}
+    monkeypatch.setattr(exif, "_offset_near", lambda *_: zone["minutes"])
+    inner = rounds / "round-1"
+    clip = save_clip(inner / "VID.mp4", "turned")   # 07:42 UTC on the 15th
+    win = open_window(rounds, recursive=True)
+    split(win, inner)
+    tree, sub = win.state_for(0), win.state_for(1)
+    assert tree is not sub and tree.images.index(clip) < tree.images.index(inner / "A-1.jpg")
+    win._jump_panel(0, tree.images.index(clip))
+    zone["minutes"] = -23 * 60   # 08:42 on the 14th
+    win._files_arrived([shot(inner, "A-9.jpg", 59)], sub)
+    assert sub.images[-1] == clip
+    assert tree.images.index(clip) > tree.images.index(inner / "A-0.jpg")
+    assert win._current_path(0) == clip
+
+
 def test_a_rewrite_held_back_by_the_rename_prompt_still_reloads(win, photos, monkeypatch):
     old = photos / "IMG_2.jpg"
     redone = []
@@ -450,6 +485,24 @@ def test_a_photo_that_never_decodes_shows_up_in_the_end(win, photos, monkeypatch
     target.write_bytes(b"\x89PNG\r\n\x1a\n not really")
     assert not wait_for(lambda: target in win.state.images, 0.15)
     assert wait_for(lambda: target in win.state.images)   # as a reopen would list it
+
+
+@pytest.mark.parametrize("kind", ["silent", "turned"])   # header last, header first
+def test_a_video_being_copied_in_waits_until_it_is_whole(win, photos, tmp_path, kind):
+    data = save_clip(tmp_path / "source.mp4", kind).read_bytes()
+    target = photos / "clip.mp4"
+    target.write_bytes(data[:len(data) * 2 // 3])
+    assert not wait_for(lambda: target in win.state.images, 0.5)
+    target.write_bytes(data)
+    assert wait_for(lambda: target in win.state.images, 1.5)   # well ahead of the give-up time
+
+
+def test_a_video_without_an_mp4_header_shows_up_once_its_time_is_up(win, photos, monkeypatch):
+    monkeypatch.setattr(window_module, "SETTLE_GIVE_UP", 0.4)
+    target = photos / "clip.mkv"
+    target.write_bytes(b"\x1a\x45\xdf\xa3 not an mp4")
+    assert not wait_for(lambda: target in win.state.images, 0.2)
+    assert wait_for(lambda: target in win.state.images)
 
 
 def test_a_photo_arriving_during_a_focus_waits_in_the_full_list(win, photos):

@@ -5,6 +5,8 @@ from pathlib import Path
 from PyQt6.QtCore import QSettings
 
 show_hidden: bool = False
+show_videos: bool = True      # list videos among the photos
+muted: bool = False           # videos play without sound
 dynamic_select: bool = False  # marking an image also advances to the next one
 date_source: str = "mtime"    # "mtime" or "capture" (EXIF) for date sorting
 persist_marks: bool = True    # remember marks/selections per directory
@@ -56,10 +58,12 @@ def _layout(raw) -> dict | None:
 def load_persisted() -> None:
     global show_hidden, dynamic_select, date_source, persist_marks, group_mode
     global group_similar, last_dir, last_recursive, browser_sort, browser_sort_reverse
-    global live_refresh, link_names, layout
+    global live_refresh, link_names, layout, show_videos, muted
     try:
         s = QSettings("photocull", "photocull")
         show_hidden = s.value("show_hidden", False) in (True, "true")
+        show_videos = s.value("show_videos", True) not in (False, "false")
+        muted = s.value("muted", False) in (True, "true")
         dynamic_select = s.value("dynamic_select", False) in (True, "true")
         date_source = "capture" if s.value("date_source", "mtime") == "capture" else "mtime"
         persist_marks = s.value("persist_marks", True) not in (False, "false")
@@ -92,6 +96,34 @@ def set_show_hidden(value: bool) -> None:
 def toggle_show_hidden() -> bool:
     set_show_hidden(not show_hidden)
     return show_hidden
+
+
+def set_show_videos(value: bool) -> None:
+    global show_videos
+    show_videos = value
+    try:
+        QSettings("photocull", "photocull").setValue("show_videos", value)
+    except Exception:
+        pass
+
+
+def toggle_show_videos() -> bool:
+    set_show_videos(not show_videos)
+    return show_videos
+
+
+def set_muted(value: bool) -> None:
+    global muted
+    muted = value
+    try:
+        QSettings("photocull", "photocull").setValue("muted", value)
+    except Exception:
+        pass
+
+
+def toggle_muted() -> bool:
+    set_muted(not muted)
+    return muted
 
 
 def set_dynamic_select(value: bool) -> None:

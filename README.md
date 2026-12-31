@@ -10,6 +10,7 @@ Keyboard-driven photo culler. Open a folder straight off a camera or phone, reje
 - Finds bursts, runs of near-identical shots next to each other, and tints them with a count badge such as x4.
 - Finds duplicate copies, byte-identical or the same picture re-encoded.
 - Compares up to four photos side by side, also from two different folders.
+- Lists videos among the photos and plays them in the panel, with sound. They are marked, selected, moved and trashed like photos.
 - Puts delete marks on the bad shots and sorts the keepers into three named selections, A, B and C.
 - Moves, copies or trashes a whole selection. Every move, copy, trash, undo and quit asks first with a y/n prompt that defaults to no.
 - Undoes and redoes the last 5 moves, copies, rotations and renames.
@@ -18,7 +19,7 @@ Keyboard-driven photo culler. Open a folder straight off a camera or phone, reje
 
 ## Run it
 
-Python 3.11+. Linux only so far, developed under Wayland. Reads JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF.
+Python 3.11+. Linux only so far, developed under Wayland. Reads JPEG, PNG, TIFF, WebP, BMP and HEIC/HEIF photos, and MP4, MOV, M4V, 3GP, MKV, WebM and AVI video.
 
 ```sh
 pipx install git+https://github.com/marek-ryan/photocull
@@ -36,15 +37,23 @@ photocull "demo/Pictures/Trip 2025"
 Optional:
 
 - `jpegtran` (libjpeg-turbo) for lossless JPEG rotation. Without it JPEG rotation re-encodes at quality 95.
+- `ffmpeg` for video posters and the full video details under `i`. Videos play without it.
+- QtMultimedia plays the videos. The PyQt6 wheel includes it; a distro PyQt6 needs `qt6-multimedia`.
 - `./scripts/install-desktop.sh` adds a `.desktop` entry and icon so photocull shows up in app launchers. To make it the default image viewer:
 
 ```sh
 xdg-mime default photocull.desktop image/jpeg image/heic image/heif image/png image/webp
 ```
 
+To open videos with it too:
+
+```sh
+xdg-mime default photocull.desktop video/mp4 video/quicktime video/3gpp video/matroska video/x-matroska video/webm video/vnd.avi
+```
+
 ## The culling workflow
 
-The steps below name only the main keys. `?` shows all 88 bindings and `/` searches them.
+The steps below name only the main keys. `?` shows every binding and `/` searches them.
 
 ### 1. Open a folder
 
@@ -84,12 +93,26 @@ The steps below name only the main keys. `?` shows all 88 bindings and `/` searc
 
 ![Keyboard shortcut sheet](images/help.png)
 
+## Videos
+
+A video shows a still with its length until you play it. These keys work in the image view and in preview mode:
+
+- `;` or a click on the picture plays and pauses, in any panel with the first click.
+- Left / Right seek 5 s, Shift+Left / Shift+Right 30 s. Zoomed in, the arrows pan.
+- `,` / `.` step one frame back or forward.
+- The bar at the bottom of the panel seeks on click or drag.
+- Shift+M mutes. The setting is remembered.
+- `zv` hides or shows videos in the open folders.
+
 ## Limits
 
 - Bursts only join neighbors in the current sort order, so a burst split by another photo shows as two bursts.
+- 4K shows at up to about 30 fps.
+- One video plays at a time.
+- Videos can't be rotated.
 
 ## Stack
 
-Python, PyQt6, Pillow, pillow-heif, Send2Trash. jpegtran optional.
+Python, PyQt6, Pillow, pillow-heif, Send2Trash. jpegtran and ffmpeg optional.
 
 Screenshot photos are from [Unsplash](https://unsplash.com/license) via [Lorem Picsum](https://picsum.photos), used under the Unsplash License. The burst frames and the duplicate were made from those photos for the demo. `scripts/build_demo.py` rebuilds the folder and writes each photographer's name to `demo/.sources.json`.
