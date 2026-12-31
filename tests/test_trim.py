@@ -187,7 +187,7 @@ def test_mkv_and_webm_start_on_the_keyframe_before(source, name):
     assert snap_start(path, 1500) == key
     assert snap_start(path, key) == key
     assert snap_start(path, key - 1) == first
-    got, want = frames(cut(path, 1500, 2700)), frames(path)[30:81]
+    got, want = frames(cut(path, 1500, key + 1700)), frames(path)[30:81]
     assert got[:len(want)] == want
     assert len(got) - len(want) <= 5
 
