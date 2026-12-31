@@ -344,7 +344,7 @@ def test_a_handle_sets_its_bound_on_release_and_the_picture_follows(win, panel, 
     assert win._player.position == near(ms) and bounds(win) == (None, None)
     assert wait_for(lambda: win._player.settled and panel.clip_position == near(ms))
     first, last = win._player._times
-    assert first <= ms * 1000 < last   # the frame [ or ] would set it on
+    assert first <= (panel._grab.ms + 1) * 1000 and panel._grab.ms * 1000 < last   # the frame [ or ] would set it on
     assert panel._shown_range() == tuple(near(v) if v else v for v in (want[0] or 0, want[1]))
     mouse(panel, "release", end)
     assert bounds(win) == tuple(v if v is None else near(v) for v in want)
@@ -391,7 +391,7 @@ def at_edges(win) -> tuple[int, int]:
     return -(-first // 1000), last // 1000 - 2
 
 
-@pytest.mark.parametrize("ms", [799, 800, 1198, 1199])
+@pytest.mark.parametrize("ms", [799, 800, 999, 1198, 1199, 1499])   # a keyframe every 500 ms
 @pytest.mark.parametrize("key", [K.Key_BracketLeft, K.Key_BracketRight])
 @pytest.mark.parametrize("wait", [True, False])
 def test_a_bracket_at_the_edge_of_a_frame_keeps_the_one_shown(win, panel, ms, key, wait):
@@ -406,18 +406,16 @@ def test_a_bracket_at_the_edge_of_a_frame_keeps_the_one_shown(win, panel, ms, ke
 
 @pytest.mark.parametrize("part", [START, END])
 @pytest.mark.parametrize("wait", [True, False])
-def test_a_handle_at_the_edge_of_a_frame_keeps_the_one_shown(win, panel, part, wait):
-    bar, dur = panel._bar_geometry(), panel.clip_duration
-    edge = next(ms for ms in range(299, dur - 200, 100)   # one that a pixel stands for
-                if round(bar.share_at(round(on_track(panel, ms).x())) * dur) == ms)
-    mouse(panel, "press", QPointF(clip_track.grab_x(bar, panel._view(), part), bar.line.center().y()))
-    panel._grab.off = 0
-    end = QPointF(round(on_track(panel, edge).x()), bar.line.center().y())
-    mouse(panel, "move", end)
+@pytest.mark.parametrize("edge", [699, 999, 1499])   # the last two before a keyframe
+def test_a_handle_at_the_edge_of_a_frame_keeps_the_one_shown(win, panel, monkeypatch, part, wait, edge):
+    end = grip(panel, part)
+    mouse(panel, "press", end)
+    monkeypatch.setattr(clip_track.Bar, "share_at", lambda *_: edge / panel.clip_duration)   # on any pixel
+    mouse(panel, "move", end + QPointF(20, 0))
     assert panel._grab.ms == edge
     if wait:
         assert wait_for(lambda: win._player.settled)
-    mouse(panel, "release", end)
+    mouse(panel, "release", end + QPointF(20, 0))
     assert wait_for(lambda: win._player.settled)
     first, last = at_edges(win)
     assert first <= bounds(win)[part == END] <= last

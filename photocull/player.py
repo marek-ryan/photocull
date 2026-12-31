@@ -459,11 +459,13 @@ class ClipPlayer(QObject):
             return
         start = frame.startTime()
         times = start, max(start, frame.endTime())
+        landed, target = self._sent, self._unseen if self._sent is None else self._sent
+        # Asked for the ms after it, Qt gives either frame when that is the edge between two
+        here = target is not None and target * 1000 < times[1] and times[0] <= (target + 1) * 1000
         if self._sent is not None:
-            target = self._sent * 1000
-            if self._playing and not times[0] - _NEAR_US <= target <= times[1] + _NEAR_US:
+            if self._playing and not times[0] - _NEAR_US <= target * 1000 <= times[1] + _NEAR_US:
                 return
-            if self._ends_before(times[0]) and not self._ends_before(target):
+            if self._ends_before(times[0]) and not self._ends_before(target * 1000) and not here:
                 return   # on its way back into the range
         elif self._playing and not self._past_range and self._ends_before(times[0]):
             self._start_over()
@@ -473,9 +475,6 @@ class ClipPlayer(QObject):
             self._last = None
         if not self._acted:
             return
-        landed, target = self._sent, self._unseen if self._sent is None else self._sent
-        # Asked for the ms after it, Qt gives either frame when that is the edge between two
-        here = target is not None and target * 1000 < times[1] and times[0] <= (target + 1) * 1000
         self._position = _inside(times, target) if here else sum(times) // 2000
         if landed is None:
             if here or self._playing:   # a paused one may get more from before the seek
